@@ -1,13 +1,9 @@
 /*
- * opendroid-su: Guest-side container Root bridge (PRD R04 / DEV §4)
+ * Guest setuid su bridge (PRD R04 / DEV §4)
  *
  * Installed at /system/xbin/su (mode 04755) only when containerRootEnabled=true at boot.
- * Under tawcroot, setuid ELF binaries run with authentic caller ruid (getuid()) and virtual euid=0.
- * For any non-root caller, opendroid-su queries the host HardwareBridgeServer (ROOT_REQUEST) over
- * 127.0.0.1 so OpenDroid's PermissionPolicyManager resolves (packageName, signatureSha256, uid) on
- * the host and prompts the user (DENIED / ONCE / THIS_RUN) before elevating to virtual uid 0.
- *
- * Container Root NEVER escalates the host Android process or bypasses host hardware share toggles.
+ * Queries the host bridge descriptor (/data/vendor/.hw_bridge) with the authentic caller UID
+ * enforced by tawcroot so the host PermissionPolicyManager validates package & signing cert.
  */
 #include "../common/bridge_client.h"
 
@@ -53,12 +49,12 @@ static void json_escape(const char *in, char *out, size_t out_sz) {
 }
 
 static bool authorize_with_host(uid_t caller_uid, uid_t target_uid, const char *cmd_preview) {
-    opendroid_bridge_desc_t desc;
-    if (!od_read_bridge_descriptor(&desc)) {
+    hw_bridge_desc_t desc;
+    if (!hw_read_bridge_descriptor(&desc)) {
         return false;
     }
 
-    int fd = od_connect_loopback(desc.port, 60 /* wait up to 60s for host approval dialog */, 5);
+    int fd = hw_connect_loopback(desc.port, 60, 5);
     if (fd < 0) {
         return false;
     }
@@ -83,13 +79,13 @@ static bool authorize_with_host(uid_t caller_uid, uid_t target_uid, const char *
         return false;
     }
 
-    if (!od_write_all(fd, req, (size_t)req_len)) {
+    if (!hw_write_all(fd, req, (size_t)req_len)) {
         close(fd);
         return false;
     }
 
     char resp[2048];
-    ssize_t n = od_read_line(fd, resp, sizeof(resp));
+    ssize_t n = hw_read_line(fd, resp, sizeof(resp));
     close(fd);
     if (n <= 0) {
         return false;
@@ -98,11 +94,11 @@ static bool authorize_with_host(uid_t caller_uid, uid_t target_uid, const char *
     char type[64] = {0};
     char resp_run[128] = {0};
     bool ok = false;
-    if (!od_json_extract_string(resp, "type", type, sizeof(type))) return false;
+    if (!hw_json_extract_string(resp, "type", type, sizeof(type))) return false;
     if (strcmp(type, "ROOT_DECISION") != 0) return false;
-    if (!od_json_extract_string(resp, "runId", resp_run, sizeof(resp_run))) return false;
+    if (!hw_json_extract_string(resp, "runId", resp_run, sizeof(resp_run))) return false;
     if (strcmp(resp_run, desc.run_id) != 0) return false;
-    if (!od_json_extract_bool(resp, "ok", &ok)) return false;
+    if (!hw_json_extract_bool(resp, "ok", &ok)) return false;
     return ok;
 }
 
@@ -127,7 +123,7 @@ int main(int argc, char **argv) {
         } else if (!strcmp(a, "-s") || !strcmp(a, "--shell")) {
             if (i + 1 < argc) shell = argv[++i];
         } else if (!strcmp(a, "-v") || !strcmp(a, "--version")) {
-            puts("1.0:OpenDroid");
+            puts("1.0:su");
             return 0;
         } else if (!strcmp(a, "-V")) {
             puts("1");

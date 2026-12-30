@@ -84,4 +84,68 @@ class BridgeWireProtocolTest {
         assertEquals(false, (decodedDec as BridgeDecodeResult.Valid).message.ok)
         assertEquals(EngineErrorCode.DENIED, decodedDec.message.errorCode)
     }
+
+    @Test
+    fun roundTripsBatteryVibratorAndMultiSensorQuaternionMessages() {
+        val battMsg = BridgeWireMessage(
+            version = BridgeWireProtocol.PROTOCOL_VERSION,
+            type = BridgeWireProtocol.TYPE_BATTERY,
+            runId = "run-42",
+            ok = true,
+            battery = BatterySnapshot(
+                acOnline = false,
+                usbOnline = true,
+                status = 2,
+                health = 2,
+                present = true,
+                level = 73,
+                voltageMv = 4120,
+                temperatureTenthsC = 325,
+                chargeCounterUah = 3500000,
+                currentNowUa = 950000,
+                technology = "Li-ion",
+            ),
+        )
+        val decodedBatt = BridgeWireProtocol.decode(BridgeWireProtocol.encode(battMsg), expectedRunId = "run-42")
+        assertTrue(decodedBatt is BridgeDecodeResult.Valid)
+        val b = (decodedBatt as BridgeDecodeResult.Valid).message.battery!!
+        assertEquals(73, b.level)
+        assertEquals(true, b.usbOnline)
+        assertEquals("Li-ion", b.technology)
+
+        val vibMsg = BridgeWireMessage(
+            version = BridgeWireProtocol.PROTOCOL_VERSION,
+            type = BridgeWireProtocol.TYPE_VIBRATOR,
+            runId = "run-42",
+            params = mapOf("action" to "perform", "durationMs" to "35", "amplitude" to "180", "effect" to "5"),
+        )
+        val decodedVib = BridgeWireProtocol.decode(BridgeWireProtocol.encode(vibMsg), expectedRunId = "run-42")
+        assertTrue(decodedVib is BridgeDecodeResult.Valid)
+        assertEquals("5", (decodedVib as BridgeDecodeResult.Valid).message.params["effect"])
+
+        val rotMsg = BridgeWireMessage(
+            version = BridgeWireProtocol.PROTOCOL_VERSION,
+            type = BridgeWireProtocol.TYPE_MOTION,
+            runId = "run-42",
+            sessionId = "s-1",
+            channel = BridgeChannel.MOTION_SENSORS,
+            sequence = 9L,
+            motion = MotionSample(
+                sensor = MotionSensorKind.ROTATION_VECTOR,
+                sensorType = 11,
+                x = 0.1f,
+                y = 0.2f,
+                z = 0.3f,
+                w = 0.92f,
+                v5 = 0.01f,
+                accuracy = 3,
+                timestampNs = 123456789L,
+            ),
+        )
+        val decodedRot = BridgeWireProtocol.decode(BridgeWireProtocol.encode(rotMsg), expectedRunId = "run-42")
+        assertTrue(decodedRot is BridgeDecodeResult.Valid)
+        val m = (decodedRot as BridgeDecodeResult.Valid).message.motion!!
+        assertEquals(11, m.sensorType)
+        assertEquals(0.92f, m.w, 1e-4f)
+    }
 }

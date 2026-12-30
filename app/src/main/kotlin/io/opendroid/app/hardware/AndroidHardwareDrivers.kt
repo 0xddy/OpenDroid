@@ -3,6 +3,8 @@ package io.opendroid.app.hardware
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.graphics.ImageFormat
 import android.graphics.Rect
@@ -28,14 +30,20 @@ import android.media.AudioRecord
 import android.media.Image
 import android.media.ImageReader
 import android.media.MediaRecorder
+import android.os.BatteryManager
+import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import androidx.core.content.ContextCompat
 import io.opendroid.bridge.audio.HostMicrophoneSource
 import io.opendroid.bridge.camera.CameraPreviewBuffer
 import io.opendroid.bridge.camera.HostCameraSource
 import io.opendroid.bridge.location.HostLocationSource
 import io.opendroid.bridge.sensors.HostMotionSensorSource
+import io.opendroid.engine.api.BatterySnapshot
 import io.opendroid.engine.api.CameraFrameSummary
 import io.opendroid.engine.api.CameraLensFacing
 import io.opendroid.engine.api.CameraLensInfo
@@ -177,19 +185,32 @@ class AndroidMotionSensorSource(private val context: Context) : HostMotionSensor
             val sensorListener = object : SensorEventListener {
                 override fun onSensorChanged(event: SensorEvent) {
                     val kind = when (event.sensor.type) {
-                        Sensor.TYPE_GYROSCOPE -> MotionSensorKind.GYROSCOPE
                         Sensor.TYPE_ACCELEROMETER -> MotionSensorKind.ACCELEROMETER
+                        Sensor.TYPE_MAGNETIC_FIELD -> MotionSensorKind.MAGNETOMETER
+                        Sensor.TYPE_GYROSCOPE -> MotionSensorKind.GYROSCOPE
+                        Sensor.TYPE_LIGHT -> MotionSensorKind.LIGHT
+                        Sensor.TYPE_PRESSURE -> MotionSensorKind.PRESSURE
+                        Sensor.TYPE_PROXIMITY -> MotionSensorKind.PROXIMITY
+                        Sensor.TYPE_GRAVITY -> MotionSensorKind.GRAVITY
+                        Sensor.TYPE_LINEAR_ACCELERATION -> MotionSensorKind.LINEAR_ACCELERATION
+                        Sensor.TYPE_ROTATION_VECTOR -> MotionSensorKind.ROTATION_VECTOR
+                        Sensor.TYPE_GAME_ROTATION_VECTOR -> MotionSensorKind.GAME_ROTATION_VECTOR
+                        Sensor.TYPE_STEP_COUNTER -> MotionSensorKind.STEP_COUNTER
+                        Sensor.TYPE_GEOMAGNETIC_ROTATION_VECTOR -> MotionSensorKind.GEOMAGNETIC_ROTATION_VECTOR
                         else -> return
                     }
-                    if (event.values.size < 3) return
+                    if (event.values.isEmpty()) return
                     onSample(
                         MotionSample(
                             sensor = kind,
                             x = event.values[0],
-                            y = event.values[1],
-                            z = event.values[2],
+                            y = if (event.values.size > 1) event.values[1] else 0f,
+                            z = if (event.values.size > 2) event.values[2] else 0f,
                             accuracy = event.accuracy,
                             timestampNs = event.timestamp,
+                            sensorType = event.sensor.type,
+                            w = if (event.values.size > 3) event.values[3] else 0f,
+                            v5 = if (event.values.size > 4) event.values[4] else 0f,
                         ),
                     )
                 }
@@ -198,11 +219,24 @@ class AndroidMotionSensorSource(private val context: Context) : HostMotionSensor
             }
 
             var registered = false
-            sm.getDefaultSensor(Sensor.TYPE_GYROSCOPE)?.let { gyro ->
-                if (sm.registerListener(sensorListener, gyro, periodUs, handler)) registered = true
-            }
-            sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)?.let { accel ->
-                if (sm.registerListener(sensorListener, accel, periodUs, handler)) registered = true
+            val allTypes = intArrayOf(
+                Sensor.TYPE_ACCELEROMETER,
+                Sensor.TYPE_GYROSCOPE,
+                Sensor.TYPE_MAGNETIC_FIELD,
+                Sensor.TYPE_LIGHT,
+                Sensor.TYPE_PRESSURE,
+                Sensor.TYPE_PROXIMITY,
+                Sensor.TYPE_GRAVITY,
+                Sensor.TYPE_LINEAR_ACCELERATION,
+                Sensor.TYPE_ROTATION_VECTOR,
+                Sensor.TYPE_GAME_ROTATION_VECTOR,
+                Sensor.TYPE_STEP_COUNTER,
+                Sensor.TYPE_GEOMAGNETIC_ROTATION_VECTOR,
+            )
+            for (sensorType in allTypes) {
+                sm.getDefaultSensor(sensorType)?.let { s ->
+                    if (sm.registerListener(sensorListener, s, periodUs, handler)) registered = true
+                }
             }
             if (!registered) {
                 ht.quitSafely()
@@ -272,12 +306,29 @@ class AndroidCamera2Source(private val context: Context) : HostCameraSource {
                     .maxByOrNull { it.width * it.height }
                     ?: sizes.minByOrNull { it.width * it.height }
                     ?: return@mapNotNull null
+                val focal = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
+                    ?.firstOrNull()?.takeIf { it > 0.5f } ?: if (facing == CameraLensFacing.FRONT) 2.8f else 4.2f
+                val phys = chars.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
+                val activeRect = chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
+                val hasFlash = chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+                val extras = sizes
+                    .filter { it.width in 160..1280 && it.height in 120..960 && (it.width != preferred.width || it.height != preferred.height) }
+                    .sortedByDescending { it.width * it.height }
+                    .take(3)
+                    .map { "${it.width}x${it.height}" }
                 CameraLensInfo(
                     cameraId = id,
                     facing = facing,
                     previewWidth = preferred.width,
                     previewHeight = preferred.height,
                     sensorOrientation = orientation,
+                    focalLengthMm = focal,
+                    sensorSizeW = phys?.width?.takeIf { it > 0.5f } ?: 4.8f,
+                    sensorSizeH = phys?.height?.takeIf { it > 0.5f } ?: 3.6f,
+                    pixelArrayW = activeRect?.width()?.takeIf { it > 0 } ?: preferred.width,
+                    pixelArrayH = activeRect?.height()?.takeIf { it > 0 } ?: preferred.height,
+                    flashAvailable = hasFlash,
+                    extraPreviewSizes = extras,
                 )
             }
         }.getOrDefault(emptyList())
@@ -664,5 +715,93 @@ class AndroidMicrophoneSource(private val context: Context) : HostMicrophoneSour
         runCatching { rec?.release() }
         readerThread?.interrupt()
         readerThread = null
+    }
+}
+
+/**
+ * Host BatteryManager mirror supplying real battery percentage, charging state, voltage,
+ * temperature, and technology to guest AIDL IHealth/default HAL.
+ */
+class AndroidBatterySource(private val context: Context) {
+    fun readLiveSnapshot(): BatterySnapshot {
+        val intent = runCatching {
+            context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        }.getOrNull() ?: return BatterySnapshot()
+
+        val rawLevel = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, 82)
+        val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1)
+        val pct = ((rawLevel * 100) / scale).coerceIn(1, 100)
+        val plugged = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0)
+        val ac = (plugged and BatteryManager.BATTERY_PLUGGED_AC) != 0
+        val usb = (plugged and BatteryManager.BATTERY_PLUGGED_USB) != 0
+        val wireless = (plugged and BatteryManager.BATTERY_PLUGGED_WIRELESS) != 0
+        val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, BatteryManager.BATTERY_STATUS_DISCHARGING)
+        val health = intent.getIntExtra(BatteryManager.EXTRA_HEALTH, BatteryManager.BATTERY_HEALTH_GOOD)
+        val present = intent.getBooleanExtra(BatteryManager.EXTRA_PRESENT, true)
+        val voltage = intent.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 4050).let { if (it > 10_000) it / 1000 else it }
+        val temp = intent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 310)
+        val tech = intent.getStringExtra(BatteryManager.EXTRA_TECHNOLOGY)?.takeIf { it.isNotBlank() } ?: "Li-poly"
+
+        val bm = runCatching { context.getSystemService(BatteryManager::class.java) }.getOrNull()
+        val chargeCounter = runCatching {
+            bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER)?.takeIf { it > 0 }
+        }.getOrNull() ?: (pct * 45_000)
+        val currentNow = runCatching {
+            bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW)?.takeIf { it != Int.MIN_VALUE && it != 0 }
+        }.getOrNull() ?: if (ac || usb || wireless) 850_000 else -240_000
+
+        return BatterySnapshot(
+            acOnline = ac,
+            usbOnline = usb,
+            wirelessOnline = wireless,
+            status = status.coerceIn(1, 5),
+            health = health.coerceIn(1, 7),
+            present = present,
+            level = pct,
+            voltageMv = voltage.coerceIn(3000, 4600),
+            temperatureTenthsC = temp.coerceIn(50, 650),
+            chargeCounterUah = chargeCounter,
+            currentNowUa = currentNow,
+            technology = tech,
+        )
+    }
+}
+
+/**
+ * Host VibratorManager / Vibrator sink forwarding guest AIDL IVibrator/default haptics cleanly.
+ */
+class AndroidVibratorSink(private val context: Context) {
+    private fun vibrator(): Vibrator? = runCatching {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            context.getSystemService(VibratorManager::class.java)?.defaultVibrator
+        } else {
+            @Suppress("DEPRECATION")
+            context.getSystemService(Vibrator::class.java)
+        }
+    }.getOrNull()
+
+    fun handleCommand(action: String, durationMs: Int, amplitude: Int, effectId: Int) {
+        val vib = vibrator() ?: return
+        if (!vib.hasVibrator()) return
+        runCatching {
+            when (action) {
+                "off" -> vib.cancel()
+                "perform" -> {
+                    val predefined = when (effectId) {
+                        0 -> VibrationEffect.EFFECT_CLICK
+                        1 -> VibrationEffect.EFFECT_DOUBLE_CLICK
+                        2 -> VibrationEffect.EFFECT_TICK
+                        5 -> VibrationEffect.EFFECT_HEAVY_CLICK
+                        else -> VibrationEffect.EFFECT_CLICK
+                    }
+                    vib.vibrate(VibrationEffect.createPredefined(predefined))
+                }
+                else -> {
+                    val ms = durationMs.coerceIn(5, 5000).toLong()
+                    val amp = if (vib.hasAmplitudeControl()) amplitude.coerceIn(1, 255) else VibrationEffect.DEFAULT_AMPLITUDE
+                    vib.vibrate(VibrationEffect.createOneShot(ms, amp))
+                }
+            }
+        }
     }
 }

@@ -3,6 +3,8 @@ package io.opendroid.probe
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.graphics.ImageFormat
 import android.hardware.Sensor
@@ -24,37 +26,38 @@ import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.ImageReader
 import android.media.MediaRecorder
+import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
-import java.io.BufferedReader
-import java.io.BufferedWriter
 import java.io.File
-import java.io.InputStreamReader
-import java.io.OutputStreamWriter
-import java.net.Socket
 import java.util.Locale
+import java.util.TimeZone
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.sqrt
-import org.json.JSONObject
 
 /**
- * Shared native/guest probe APK verifying R03 persistence, R04 container su, and R05–R08 hardware channels
- * via standard Android framework APIs (LocationManager, SensorManager, Camera2, AudioRecord).
+ * Shared native/guest probe APK verifying anti-fingerprint cleanliness, R03 persistence,
+ * R04 container su, and full hardware HAL bridges (GNSS, All-Sensors, Camera2, Audio, Battery, Vibrator)
+ * exclusively via standard Android framework APIs.
  */
 class ProbeActivity : Activity() {
     private lateinit var infoView: TextView
+    private lateinit var envView: TextView
+    private lateinit var hwSysView: TextView
     private lateinit var rootView: TextView
     private lateinit var locationView: TextView
     private lateinit var sensorView: TextView
@@ -68,8 +71,6 @@ class ProbeActivity : Activity() {
     private var sensorListener: SensorEventListener? = null
     private var standardSensorCount: Int = 0
 
-    private val bridgeRunning = AtomicBoolean(false)
-    private var bridgeSocket: Socket? = null
     private var lastRecordedPcm: ShortArray? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -85,7 +86,7 @@ class ProbeActivity : Activity() {
         fun refreshRecord() {
             val saved = if (recordFile.isFile) recordFile.readText() else "(暂无持久化记录)"
             infoView.text = buildString {
-                appendLine("OpenDroid Probe (R03–R08 全链路验收探针)")
+                appendLine("Android 硬件与环境验收探针（全标准 API）")
                 appendLine("Android: ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) · ABI: ${Build.SUPPORTED_ABIS.joinToString()}")
                 appendLine("UID: ${android.os.Process.myUid()}")
                 appendLine("持久化记录: $saved")
@@ -99,6 +100,21 @@ class ProbeActivity : Activity() {
             }
         }
 
+        // Anti-fingerprint environment & all-hardware summary
+        envView = TextView(this)
+        hwSysView = TextView(this)
+        val refreshEnvButton = Button(this).apply {
+            text = "刷新环境零特征 & 电池/马达/传感器体检"
+            setOnClickListener {
+                refreshEnvAudit()
+                refreshSystemHardware()
+            }
+        }
+        val vibrateButton = Button(this).apply {
+            text = "测试震动马达（标准 Vibrator API）"
+            setOnClickListener { triggerVibrationProbe() }
+        }
+
         // R04 Container Root (su)
         rootView = TextView(this).apply { text = "\n[R04 容器 Root] 未测试" }
         val testRootButton = Button(this).apply {
@@ -106,10 +122,10 @@ class ProbeActivity : Activity() {
             setOnClickListener { probeContainerRoot() }
         }
 
-        // R05 Location
+        // R05 Location (Standard IGnss HAL -> non-mock GPS)
         locationView = TextView(this).apply { text = "\n[R05 定位] 未订阅" }
         val startLocButton = Button(this).apply {
-            text = "R05 开始定位订阅（标准 LocationManager）"
+            text = "R05 开始定位订阅（标准 LocationManager / 非模拟）"
             setOnClickListener { startLocationProbe() }
         }
         val stopLocButton = Button(this).apply {
@@ -117,8 +133,8 @@ class ProbeActivity : Activity() {
             setOnClickListener { stopLocationProbe() }
         }
 
-        // R06 Sensors
-        sensorView = TextView(this).apply { text = "\n[R06 运动传感器] 未检测" }
+        // R06 All Sensors (Standard ISensors HAL)
+        sensorView = TextView(this).apply { text = "\n[R06 全传感器] 未检测" }
         val startSensorButton = Button(this).apply {
             text = "R06 开始传感器采样（标准 SensorManager）"
             setOnClickListener { startSensorProbe() }
@@ -128,7 +144,7 @@ class ProbeActivity : Activity() {
             setOnClickListener { stopSensorProbe() }
         }
 
-        // R07 Camera
+        // R07 Camera (Standard ICameraProvider HAL)
         cameraView = TextView(this).apply { text = "\n[R07 相机] 未枚举" }
         val checkCamButton = Button(this).apply {
             text = "R07 标准 Camera2 预览 + 拍照测试"
@@ -147,9 +163,16 @@ class ProbeActivity : Activity() {
         }
 
         refreshRecord()
+        refreshEnvAudit()
+        refreshSystemHardware()
+
         listOf(
             infoView,
             writeButton,
+            envView,
+            hwSysView,
+            refreshEnvButton,
+            vibrateButton,
             rootView,
             testRootButton,
             locationView,
@@ -173,6 +196,107 @@ class ProbeActivity : Activity() {
         stopLocationProbe()
         stopSensorProbe()
         super.onDestroy()
+    }
+
+    private fun refreshEnvAudit() {
+        val fields = listOf(
+            "BRAND" to Build.BRAND,
+            "MANUFACTURER" to Build.MANUFACTURER,
+            "MODEL" to Build.MODEL,
+            "DEVICE" to Build.DEVICE,
+            "PRODUCT" to Build.PRODUCT,
+            "BOARD" to Build.BOARD,
+            "HARDWARE" to Build.HARDWARE,
+            "TYPE" to Build.TYPE,
+            "TAGS" to Build.TAGS,
+            "FINGERPRINT" to Build.FINGERPRINT,
+        )
+        val badTokens = listOf("waydroid", "opendroid", "lineage", "test-keys", "userdebug", "vos-")
+        val leaks = mutableListOf<String>()
+        for ((k, v) in fields) {
+            for (tok in badTokens) {
+                if (v.contains(tok, ignoreCase = true)) leaks.add("$k=$v")
+            }
+        }
+        val sm = getSystemService(SensorManager::class.java)
+        val allSensors = sm?.getSensorList(Sensor.TYPE_ALL).orEmpty()
+        for (s in allSensors) {
+            for (tok in listOf("waydroid", "opendroid", "lineage")) {
+                if (s.name.contains(tok, ignoreCase = true) || s.vendor.contains(tok, ignoreCase = true)) {
+                    leaks.add("SENSOR=${s.name}/${s.vendor}")
+                }
+            }
+        }
+
+        envView.text = buildString {
+            appendLine()
+            appendLine("[环境零特征体检]")
+            appendLine("设备: ${Build.BRAND} ${Build.MODEL} (${Build.DEVICE} / ${Build.BOARD} / ${Build.HARDWARE})")
+            appendLine("构建: ${Build.TYPE}/${Build.TAGS} · ${Build.FINGERPRINT}")
+            appendLine("时区/语言: ${TimeZone.getDefault().id} / ${Locale.getDefault().toLanguageTag()}")
+            appendLine("传感器列表(${allSensors.size}): ${allSensors.take(6).joinToString { "${it.name}(${it.vendor})" }}")
+            appendLine(
+                if (leaks.isEmpty()) "特征检测: PASS（零容器/模拟器标识）"
+                else "特征检测: WARN 发现残留 -> ${leaks.joinToString()}",
+            )
+        }
+    }
+
+    private fun refreshSystemHardware() {
+        val battIntent = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        val level = battIntent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+        val scale = battIntent?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
+        val pct = if (level >= 0 && scale > 0) (level * 100 / scale) else -1
+        val status = battIntent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
+        val plugged = battIntent?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0
+        val voltage = battIntent?.getIntExtra(BatteryManager.EXTRA_VOLTAGE, -1) ?: -1
+        val tempTenths = battIntent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -1) ?: -1
+        val tech = battIntent?.getStringExtra(BatteryManager.EXTRA_TECHNOLOGY) ?: "-"
+
+        val vib = resolveVibrator()
+        val hasVib = vib?.hasVibrator() == true
+        val hasAmp = vib?.hasAmplitudeControl() == true
+
+        hwSysView.text = buildString {
+            appendLine("[电池 & 马达 HAL 体检]")
+            appendLine(
+                String.format(
+                    Locale.ROOT,
+                    "Battery(IHealth): %d%% status=%d plugged=%d volt=%dmV temp=%.1f°C tech=%s",
+                    pct,
+                    status,
+                    plugged,
+                    voltage,
+                    tempTenths / 10.0,
+                    tech,
+                ),
+            )
+            appendLine("Vibrator(IVibrator): hasVibrator=$hasVib hasAmplitude=$hasAmp")
+        }
+    }
+
+    private fun resolveVibrator(): Vibrator? {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            getSystemService(VibratorManager::class.java)?.defaultVibrator
+        } else {
+            @Suppress("DEPRECATION")
+            getSystemService(Vibrator::class.java)
+        }
+    }
+
+    private fun triggerVibrationProbe() {
+        val vib = resolveVibrator()
+        if (vib == null || !vib.hasVibrator()) {
+            hwSysView.text = "[电池 & 马达 HAL 体检]\nVibrator 不可用"
+            return
+        }
+        runCatching {
+            vib.vibrate(VibrationEffect.createOneShot(80L, 180))
+            refreshSystemHardware()
+            hwSysView.append("已触发 80ms 震动（amp=180）\n")
+        }.onFailure { e ->
+            hwSysView.append("震动调用异常：${e.message}\n")
+        }
     }
 
     private fun probeContainerRoot() {
@@ -226,11 +350,18 @@ class ProbeActivity : Activity() {
         val listener = LocationListener { loc: Location ->
             if (loc.time > 0L && loc.time < locationSubscribeMs - 1000L) return@LocationListener
             locationCount++
+            val isMock = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                loc.isMock
+            } else {
+                @Suppress("DEPRECATION")
+                loc.isFromMockProvider
+            }
             val text = String.format(
                 Locale.ROOT,
-                "\n[R05 定位] #%d provider=%s lat=%.6f lon=%.6f acc=%.1fm ts=%d",
+                "\n[R05 定位] #%d provider=%s mock=%s lat=%.6f lon=%.6f acc=%.1fm ts=%d",
                 locationCount,
                 loc.provider,
+                isMock,
                 loc.latitude,
                 loc.longitude,
                 loc.accuracy,
@@ -249,7 +380,7 @@ class ProbeActivity : Activity() {
         }
         locationListener = listener
         locationView.text = if (registered > 0) {
-            "\n[R05 定位] 正在定位（等待新位置，已注册 $registered 个提供器）…"
+            "\n[R05 定位] 正在定位（等待原生 IGnss 定位，已注册 $registered 个提供器）…"
         } else {
             "\n[R05 定位] 当前无已启用的定位提供器（请确认宿主已开启 R05 定位共享）"
         }
@@ -264,119 +395,48 @@ class ProbeActivity : Activity() {
     private fun startSensorProbe() {
         stopSensorProbe()
         val sm = getSystemService(SensorManager::class.java)
-        val gyro = sm?.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
-        val accel = sm?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+        val targets = listOfNotNull(
+            sm?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER),
+            sm?.getDefaultSensor(Sensor.TYPE_GYROSCOPE),
+            sm?.getDefaultSensor(Sensor.TYPE_MAGNETIC_FIELD),
+            sm?.getDefaultSensor(Sensor.TYPE_LIGHT),
+            sm?.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR),
+        )
         standardSensorCount = 0
 
-        if (sm != null && (gyro != null || accel != null)) {
-            val l = object : SensorEventListener {
-                override fun onSensorChanged(event: SensorEvent) {
-                    standardSensorCount++
-                    val kind = if (event.sensor.type == Sensor.TYPE_GYROSCOPE) "GYRO(rad/s)" else "ACCEL(m/s^2)"
-                    val line = String.format(
-                        Locale.ROOT,
-                        "\n[R06 标准 SensorManager] #%d %s (%.3f, %.3f, %.3f) ts=%d",
-                        standardSensorCount,
-                        kind,
-                        event.values[0],
-                        event.values[1],
-                        event.values[2],
-                        event.timestamp,
-                    )
-                    runOnUiThread { sensorView.text = line }
-                }
-
-                override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
-            }
-            gyro?.let { sm.registerListener(l, it, 20_000) }
-            accel?.let { sm.registerListener(l, it, 20_000) }
-            sensorListener = l
-            sensorView.text = "\n[R06 运动传感器] 标准 SensorManager 已订阅（${accel?.name ?: "-"} / ${gyro?.name ?: "-"}）…"
+        if (sm == null || targets.isEmpty()) {
+            sensorView.text = "\n[R06 全传感器] 未枚举到标准传感器（请检查 ISensors HAL）"
             return
         }
 
-        // Fallback verification over OpenDroid hardware bridge socket when stock vendor ISensors is a stub
-        val descFile = File("/data/local/tmp/opendroid-hw-bridge.json")
-        if (!descFile.isFile) {
-            sensorView.text = "\n[R06 运动传感器] 容器无标准传感器且未发现 OpenDroid 硬件桥描述文件"
-            return
-        }
-        bridgeRunning.set(true)
-        sensorView.text = "\n[R06 硬件桥] 正在连接宿主运动传感器桥（50 Hz）…"
-        Thread {
-            var localSocket: Socket? = null
-            try {
-                val desc = JSONObject(descFile.readText())
-                val host = desc.getString("host")
-                val port = desc.getInt("port")
-                val runId = desc.getString("runId")
-                val sock = Socket(host, port)
-                localSocket = sock
-                bridgeSocket = sock
-                sock.use { s ->
-                    val writer = BufferedWriter(OutputStreamWriter(s.getOutputStream(), Charsets.UTF_8))
-                    val reader = BufferedReader(InputStreamReader(s.getInputStream(), Charsets.UTF_8))
-
-                    val openJson = JSONObject()
-                        .put("version", 1)
-                        .put("type", "OPEN")
-                        .put("runId", runId)
-                        .put("channel", "MOTION_SENSORS")
-                        .put("requestedRateHz", 50)
-                    writer.write(openJson.toString())
-                    writer.newLine()
-                    writer.flush()
-
-                    var count = 0
-                    while (bridgeRunning.get() && bridgeSocket === s) {
-                        val line = reader.readLine() ?: break
-                        val msg = JSONObject(line)
-                        val type = msg.optString("type")
-                        if (type == "ACK" && !msg.optBoolean("ok", false)) {
-                            val reason = msg.optString("message", "被拒绝")
-                            val code = msg.optString("errorCode", "DENIED")
-                            runOnUiThread { sensorView.text = "\n[R06 硬件桥] 拒绝 [$code]：$reason" }
-                            break
-                        }
-                        if (type == "MOTION") {
-                            count++
-                            val m = msg.optJSONObject("motion") ?: continue
-                            val seq = msg.optLong("sequence")
-                            val text = String.format(
-                                Locale.ROOT,
-                                "\n[R06 硬件桥] seq=%d #%d %s (%.3f, %.3f, %.3f) %s ts=%d",
-                                seq,
-                                count,
-                                m.optString("sensor"),
-                                m.optDouble("x"),
-                                m.optDouble("y"),
-                                m.optDouble("z"),
-                                m.optString("unit"),
-                                m.optLong("timestampNs"),
-                            )
-                            runOnUiThread { sensorView.text = text }
-                        }
-                    }
-                }
-            } catch (e: Exception) {
-                if (bridgeRunning.get() && bridgeSocket === localSocket) {
-                    runOnUiThread { sensorView.text = "\n[R06 硬件桥] 连接中断：${e.message}" }
-                }
-            } finally {
-                if (localSocket != null && bridgeSocket === localSocket) {
-                    bridgeSocket = null
-                }
+        val l = object : SensorEventListener {
+            override fun onSensorChanged(event: SensorEvent) {
+                standardSensorCount++
+                val vals = event.values.take(3).joinToString(", ") { String.format(Locale.ROOT, "%.3f", it) }
+                val line = String.format(
+                    Locale.ROOT,
+                    "\n[R06 标准 SensorManager] #%d %s (%s) ts=%d",
+                    standardSensorCount,
+                    event.sensor.name,
+                    vals,
+                    event.timestamp,
+                )
+                runOnUiThread { sensorView.text = line }
             }
-        }.start()
+
+            override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+        }
+        for (s in targets) {
+            sm.registerListener(l, s, 20_000)
+        }
+        sensorListener = l
+        sensorView.text = "\n[R06 全传感器] 标准 SensorManager 已订阅 ${targets.size} 类传感器（${targets.joinToString { it.name }}）…"
     }
 
     private fun stopSensorProbe() {
         val sm = getSystemService(SensorManager::class.java)
         sensorListener?.let { runCatching { sm?.unregisterListener(it) } }
         sensorListener = null
-        bridgeRunning.set(false)
-        runCatching { bridgeSocket?.close() }
-        bridgeSocket = null
     }
 
     @SuppressLint("MissingPermission")
@@ -389,7 +449,7 @@ class ProbeActivity : Activity() {
         val cm = getSystemService(CameraManager::class.java)
         val stdIds = runCatching { cm?.cameraIdList.orEmpty().toList() }.getOrDefault(emptyList())
         if (cm == null || stdIds.isEmpty()) {
-            cameraView.text = "\n[R07 相机] 标准 Camera2 数量=0（等待 opendroid-camera HAL 注册）"
+            cameraView.text = "\n[R07 相机] 标准 Camera2 数量=0（等待 ICameraProvider HAL 注册）"
             return
         }
 
@@ -406,6 +466,7 @@ class ProbeActivity : Activity() {
                         CameraCharacteristics.LENS_FACING_FRONT -> "FRONT"
                         else -> "OTHER"
                     }
+                    val focal = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull() ?: 0f
                     val devRef = AtomicReference<CameraDevice?>(null)
                     val openLatch = CountDownLatch(1)
                     val openErr = AtomicReference<String?>(null)
@@ -502,7 +563,17 @@ class ProbeActivity : Activity() {
                     runCatching { dev.close() }
                     runCatching { yuvReader.close() }
                     runCatching { jpegReader.close() }
-                    report.append("\n  - cam$camId($facing): previewFrames=${previewFrames.get()} jpeg=${jpegBytes.get()}B")
+                    report.append(
+                        String.format(
+                            Locale.ROOT,
+                            "\n  - cam%s(%s f=%.2fmm): previewFrames=%d jpeg=%dB",
+                            camId,
+                            facing,
+                            focal,
+                            previewFrames.get(),
+                            jpegBytes.get(),
+                        ),
+                    )
                 }
             } catch (e: Exception) {
                 report.append("\n  - 异常：${e.message}")

@@ -62,6 +62,7 @@ data class InstanceMetadata(
     val storagePath: String = "",
     val sourceVromPath: String = "",
     val containerRootEnabled: Boolean = false,
+    val environmentProfile: DeviceEnvironmentProfile = DeviceEnvironmentProfile(),
     val bootCount: Int = 0,
     val pendingCleanup: Boolean = false,
     val lastOperationPhase: String = "idle",
@@ -93,6 +94,8 @@ data class InstanceState(
     val hardwareMetrics: Map<BridgeChannel, HardwareChannelMetrics> = emptyMap(),
     val containerRootEnabled: Boolean = false,
     val containerRootPendingRestart: Boolean = false,
+    val environmentProfile: DeviceEnvironmentProfile = DeviceEnvironmentProfile(),
+    val environmentProfilePendingRestart: Boolean = false,
     val activeRootGrants: List<RootGrantRecord> = emptyList(),
     val installedApps: List<GuestAppInfo> = emptyList(),
 ) {
@@ -285,6 +288,12 @@ sealed interface InstanceCommand {
         override val operationId: String,
         override val instanceId: String,
         val enabled: Boolean,
+    ) : InstanceCommand
+
+    data class UpdateEnvironmentProfile(
+        override val operationId: String,
+        override val instanceId: String,
+        val profile: DeviceEnvironmentProfile,
     ) : InstanceCommand
 
     data class GrantRootAccess(

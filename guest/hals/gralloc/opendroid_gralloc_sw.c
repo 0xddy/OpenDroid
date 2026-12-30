@@ -192,7 +192,7 @@ static int od_alloc_cam_buf(int w, int h, int format, buffer_handle_t* handle, i
         return -EINVAL;
     }
     sz = (sz + 4095u) & ~4095u;
-    int fd = (int)syscall(__NR_memfd_create, "opendroid-gralloc", 1u /* MFD_CLOEXEC */);
+    int fd = (int)syscall(__NR_memfd_create, "gralloc-buf", 1u /* MFD_CLOEXEC */);
     if (fd < 0) return -errno;
     if (ftruncate(fd, (off_t)sz) != 0) {
         int e = -errno;
@@ -390,8 +390,8 @@ __attribute__((visibility("default"))) gralloc_module_t HMI = {
         .module_api_version = 2, /* GRALLOC_MODULE_API_VERSION_0_2 (lock_ycbcr) */
         .hal_api_version = 0,
         .id = "gralloc",
-        .name = "OpenDroid software camera-capable gralloc",
-        .author = "OpenDroid",
+        .name = "Android software gralloc",
+        .author = "Android",
         .methods = &g_methods,
     },
     .registerBuffer = shim_register,

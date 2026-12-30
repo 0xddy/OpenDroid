@@ -1,4 +1,4 @@
-service vendor.sensors-hal-1-0 /vendor/bin/opendroid-sensors
+service vendor.sensors-hal-1-0 /vendor/bin/hw/android.hardware.sensors-service.multihal
     class hal
     user system
     group system inet

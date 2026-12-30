@@ -1,6 +1,7 @@
 package io.opendroid.app.hardware
 
 import io.opendroid.app.CompositeHardwareBroker
+import io.opendroid.engine.api.BatterySnapshot
 import io.opendroid.engine.api.BridgeChannel
 import io.opendroid.engine.api.BridgeDecodeResult
 import io.opendroid.engine.api.BridgeWireMessage
@@ -47,6 +48,8 @@ class HardwareBridgeServer(
     private val instancesDir: File,
     private val scope: CoroutineScope,
     private val rootAuthorizer: (suspend (instanceId: String, runId: String, callerUid: Int, commandPreview: String) -> RootAuthorizationDecision)? = null,
+    private val batteryProvider: ((instanceId: String) -> BatterySnapshot)? = null,
+    private val vibratorHandler: ((instanceId: String, action: String, durationMs: Int, amplitude: Int, effectId: Int) -> Unit)? = null,
 ) {
     private val lock = Any()
     private val activeClients = CopyOnWriteArraySet<Socket>()
@@ -80,8 +83,12 @@ class HardwareBridgeServer(
             activeInstanceId = instanceId
             activeRunId = runId
 
-            val tmpDir = File(guestDataDir, "local/tmp").apply { mkdirs() }
-            val desc = File(tmpDir, DESCRIPTOR_FILENAME)
+            // Clean up any legacy descriptor name in /data/local/tmp so zero container fingerprints leak.
+            runCatching { File(guestDataDir, "local/tmp/opendroid-hw-bridge.json").delete() }
+
+            val vendorDataDir = File(guestDataDir, "vendor").apply { mkdirs() }
+            runCatching { vendorDataDir.setReadable(true, false); vendorDataDir.setExecutable(true, false) }
+            val desc = File(vendorDataDir, DESCRIPTOR_FILENAME)
             runCatching {
                 desc.writeText(
                     """{"version":${BridgeWireProtocol.PROTOCOL_VERSION},"host":"127.0.0.1","port":$port,"cameraPort":$camPort,"instanceId":"$instanceId","runId":"$runId"}""",
@@ -420,6 +427,35 @@ class HardwareBridgeServer(
                                         )
                                     }
 
+                                    BridgeWireProtocol.TYPE_BATTERY_GET -> {
+                                        val snap = batteryProvider?.invoke(instanceId) ?: BatterySnapshot()
+                                        sendMessage(
+                                            BridgeWireMessage(
+                                                version = BridgeWireProtocol.PROTOCOL_VERSION,
+                                                type = BridgeWireProtocol.TYPE_BATTERY,
+                                                runId = runId,
+                                                ok = true,
+                                                battery = snap,
+                                            ),
+                                        )
+                                    }
+
+                                    BridgeWireProtocol.TYPE_VIBRATOR -> {
+                                        val action = msg.params["action"] ?: "on"
+                                        val durationMs = msg.params["durationMs"]?.toIntOrNull() ?: 30
+                                        val amplitude = msg.params["amplitude"]?.toIntOrNull() ?: 180
+                                        val effectId = msg.params["effect"]?.toIntOrNull() ?: -1
+                                        vibratorHandler?.invoke(instanceId, action, durationMs, amplitude, effectId)
+                                        sendMessage(
+                                            BridgeWireMessage(
+                                                version = BridgeWireProtocol.PROTOCOL_VERSION,
+                                                type = BridgeWireProtocol.TYPE_ACK,
+                                                runId = runId,
+                                                ok = true,
+                                            ),
+                                        )
+                                    }
+
                                     BridgeWireProtocol.TYPE_CLOSE -> {
                                         ownedSessions.remove(msg.sessionId)
                                         val res = broker.close(msg.sessionId, msg.stopReason ?: StopReason.USER_DISABLED)
@@ -602,6 +638,7 @@ class HardwareBridgeServer(
     }
 
     companion object {
-        const val DESCRIPTOR_FILENAME = "opendroid-hw-bridge.json"
+        const val DESCRIPTOR_RELATIVE_PATH = "rootless/data/vendor/.hw_bridge"
+        const val DESCRIPTOR_FILENAME = ".hw_bridge"
     }
 }

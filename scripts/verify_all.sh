@@ -23,7 +23,7 @@ echo "=== [2/5] Running all 10 module unit test suites ==="
 echo "=== [3/5] Building standalone OpenDroid & Probe debug APKs ==="
 ./gradlew :app:assembleDebug :samples:probe:assembleDebug
 
-echo "=== [4/5] Verifying APK native packaging and Manifest isolation ==="
+echo "=== [4/5] Verifying APK native packaging, Manifest isolation, and zero-fingerprint guest binaries ==="
 APP_APK=""
 for candidate in \
   "$ROOT_DIR/app/build/outputs/apk/debug/app-debug.apk" \
@@ -52,15 +52,28 @@ REQUIRED_LIBS=(
   "lib/arm64-v8a/libvine_vold_shim.so"
 )
 
+REQUIRED_GUEST_BINARIES=(
+  "assets/guest/su"
+  "assets/guest/android.hardware.sensors-service.multihal"
+  "assets/guest/android.hardware.gnss-service"
+  "assets/guest/android.hardware.health-service"
+  "assets/guest/android.hardware.vibrator-service"
+  "assets/guest/android.hardware.camera.provider-service"
+  "assets/guest/gralloc.sw_ext.so"
+)
+
 REQUIRED_GUEST_ASSETS=(
-  "assets/guest/opendroid-su"
-  "assets/guest/opendroid-sensors"
-  "assets/guest/opendroid-camera"
-  "assets/guest/opendroid-gralloc-sw.so"
+  "${REQUIRED_GUEST_BINARIES[@]}"
   "assets/guest/android.hardware.sensors@1.0-service.waydroid.rc"
-  "assets/guest/opendroid-sensors.xml"
-  "assets/guest/opendroid-camera.rc"
-  "assets/guest/opendroid-camera.xml"
+  "assets/guest/android.hardware.sensors-service.xml"
+  "assets/guest/android.hardware.gnss-service.rc"
+  "assets/guest/android.hardware.gnss-service.xml"
+  "assets/guest/android.hardware.health@2.0-service.waydroid.rc"
+  "assets/guest/android.hardware.health-service.xml"
+  "assets/guest/android.hardware.vibrator@1.0-service.waydroid.rc"
+  "assets/guest/android.hardware.vibrator-service.xml"
+  "assets/guest/android.hardware.camera.provider-service.rc"
+  "assets/guest/android.hardware.camera.provider-service.xml"
 )
 
 APK_LISTING="$(unzip -l "$APP_APK")"
@@ -76,7 +89,19 @@ for asset in "${REQUIRED_GUEST_ASSETS[@]}"; do
     exit 1
   fi
 done
-echo "OK: All ${#REQUIRED_LIBS[@]} ARM64 native binaries and ${#REQUIRED_GUEST_ASSETS[@]} guest overlay assets are packaged in $(basename "$APP_APK")."
+
+# Zero-fingerprint audit on all packaged guest ARM64 binaries
+AUDIT_DIR="$(mktemp -d)"
+trap 'rm -rf "$AUDIT_DIR"' EXIT
+unzip -q "$APP_APK" "${REQUIRED_GUEST_BINARIES[@]}" -d "$AUDIT_DIR"
+for bin in "${REQUIRED_GUEST_BINARIES[@]}"; do
+  if strings "$AUDIT_DIR/$bin" | grep -qiE 'opendroid|waydroid|vos-|greycode'; then
+    echo "ERROR: Container/emulator fingerprint string leaked in guest binary: $bin" >&2
+    strings "$AUDIT_DIR/$bin" | grep -iE 'opendroid|waydroid|vos-|greycode' | head -n 5 >&2
+    exit 1
+  fi
+done
+echo "OK: All ${#REQUIRED_LIBS[@]} ARM64 native binaries and ${#REQUIRED_GUEST_ASSETS[@]} guest overlay assets packaged cleanly (0 container fingerprints in ${#REQUIRED_GUEST_BINARIES[@]} guest binaries)."
 
 AAPT2="${ANDROID_HOME:-}/build-tools/36.0.0/aapt2"
 if [ -x "$AAPT2" ]; then

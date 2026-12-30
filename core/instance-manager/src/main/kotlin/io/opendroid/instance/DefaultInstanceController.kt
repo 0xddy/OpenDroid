@@ -154,6 +154,8 @@ class DefaultInstanceController(
                 hardwareShares = permissions.hardwareSharePolicy(id),
                 containerRootEnabled = normalizedMeta.containerRootEnabled,
                 containerRootPendingRestart = false,
+                environmentProfile = normalizedMeta.environmentProfile,
+                environmentProfilePendingRestart = false,
                 activeRootGrants = emptyList(),
             )
             stateFlowFor(dir.name).value = state
@@ -187,6 +189,7 @@ class DefaultInstanceController(
             is InstanceCommand.PauseHardwareForBackground -> handlePauseHardwareForBackground(command)
             is InstanceCommand.ResumeHardwareAfterForeground -> handleResumeHardwareAfterForeground(command)
             is InstanceCommand.SetContainerRootEnabled -> handleSetRoot(command)
+            is InstanceCommand.UpdateEnvironmentProfile -> handleUpdateEnvironmentProfile(command)
             is InstanceCommand.GrantRootAccess -> handleGrantRoot(command)
             is InstanceCommand.RevokeRootGrant -> handleRevokeRootGrant(command)
         }
@@ -556,6 +559,8 @@ class DefaultInstanceController(
                     hardwarePausedNotice = null,
                     containerRootEnabled = updatedMeta.containerRootEnabled,
                     containerRootPendingRestart = false,
+                    environmentProfile = updatedMeta.environmentProfile,
+                    environmentProfilePendingRestart = false,
                     activeRootGrants = emptyList(),
                     installedApps = emptyList(),
                 )
@@ -670,6 +675,7 @@ class DefaultInstanceController(
                     hardwarePausedNotice = null,
                     hardwareMetrics = hardwareBroker.metricsSnapshot(),
                     containerRootPendingRestart = false,
+                    environmentProfilePendingRestart = false,
                     activeRootGrants = emptyList(),
                     installedApps = emptyList(),
                 )
@@ -1110,6 +1116,40 @@ class DefaultInstanceController(
                 pendingRestart && !cmd.enabled -> "已关闭容器内 Root 并撤销当前授权，建议重启容器"
                 cmd.enabled -> "已开启容器内 Root 配置（下次启动生效）"
                 else -> "已关闭容器内 Root"
+            }
+            OperationReceipt(cmd.operationId, accepted = true, message = msg)
+        }
+    }
+
+    private suspend fun handleUpdateEnvironmentProfile(cmd: InstanceCommand.UpdateEnvironmentProfile): OperationReceipt {
+        return lockFor(cmd.instanceId).withLock {
+            val current = stateFlowFor(cmd.instanceId).value
+            val instanceDir = resolveInstanceDir(cmd.instanceId)
+            val diskMeta = readMetadata(instanceDir)
+            if (diskMeta == null || checkCompatibility(diskMeta, engine.capabilities()) != null) {
+                return@withLock OperationReceipt(
+                    cmd.operationId,
+                    accepted = false,
+                    message = "实例元数据缺失或格式不兼容，已拒绝修改设备环境配置",
+                    errorCode = EngineErrorCode.INSTANCE_INCOMPATIBLE,
+                )
+            }
+            val updatedMeta = diskMeta.copy(environmentProfile = cmd.profile)
+            if (instanceDir.isDirectory) {
+                writeMetadata(instanceDir, updatedMeta)
+            }
+            val pendingRestart = current.isActive
+            updateState(cmd.instanceId) {
+                it.copy(
+                    environmentProfile = cmd.profile,
+                    environmentProfilePendingRestart = pendingRestart,
+                    metadata = updatedMeta,
+                )
+            }
+            val msg = if (pendingRestart) {
+                "设备环境配置已保存（重启容器后生效；电池与震动设置即时生效）"
+            } else {
+                "设备环境配置已保存（下次启动容器生效）"
             }
             OperationReceipt(cmd.operationId, accepted = true, message = msg)
         }

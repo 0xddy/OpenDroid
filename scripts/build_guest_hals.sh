@@ -71,23 +71,53 @@ echo "[guest-hals] Building opendroid-su (R04)..."
     "$ROOT_DIR/guest/su/opendroid_su.c"
 "$BIN/llvm-strip" "$OUT_DIR/opendroid-su"
 
-# 2. R06: opendroid-sensors (AIDL ISensors/default, ARM64 PIE, API 33)
-echo "[guest-hals] Building opendroid-sensors (R06)..."
+# 2. R06: android.hardware.sensors-service.multihal (AIDL ISensors/default, ARM64 PIE, API 33)
+echo "[guest-hals] Building android.hardware.sensors-service.multihal (R06 all sensors)..."
 "$BIN/aarch64-linux-android33-clang++" \
     -std=c++17 -O2 -Wall -Wextra -fPIE -pie -static-libstdc++ -Wl,-z,max-page-size=16384 \
     -I"$ROOT_DIR/guest/common" \
-    -o "$OUT_DIR/opendroid-sensors" \
+    -o "$OUT_DIR/android.hardware.sensors-service.multihal" \
     "$ROOT_DIR/guest/hals/sensors/opendroid_sensors.cpp" \
     -lbinder_ndk -ldl -llog -pthread
-"$BIN/llvm-strip" "$OUT_DIR/opendroid-sensors"
+"$BIN/llvm-strip" "$OUT_DIR/android.hardware.sensors-service.multihal"
 
-# 2b. R07 companion: opendroid-gralloc-sw.so (adds YCbCr_420_888 + BLOB/JPEG + lock_ycbcr for software rendering)
-echo "[guest-hals] Building opendroid-gralloc-sw.so (R07 software gralloc)..."
+# 2b. R05: android.hardware.gnss-service (AIDL IGnss/default v2, non-mock hardware GPS)
+echo "[guest-hals] Building android.hardware.gnss-service (R05 AIDL GNSS)..."
+"$BIN/aarch64-linux-android33-clang++" \
+    -std=c++17 -O2 -Wall -Wextra -fPIE -pie -static-libstdc++ -Wl,-z,max-page-size=16384 \
+    -I"$ROOT_DIR/guest/common" \
+    -o "$OUT_DIR/android.hardware.gnss-service" \
+    "$ROOT_DIR/guest/hals/gnss/gnss_hal.cpp" \
+    -lbinder_ndk -ldl -llog -pthread
+"$BIN/llvm-strip" "$OUT_DIR/android.hardware.gnss-service"
+
+# 2c. Battery/Health: android.hardware.health-service (AIDL IHealth/default v1)
+echo "[guest-hals] Building android.hardware.health-service (Battery/Health HAL)..."
+"$BIN/aarch64-linux-android33-clang++" \
+    -std=c++17 -O2 -Wall -Wextra -fPIE -pie -static-libstdc++ -Wl,-z,max-page-size=16384 \
+    -I"$ROOT_DIR/guest/common" \
+    -o "$OUT_DIR/android.hardware.health-service" \
+    "$ROOT_DIR/guest/hals/health/health_hal.cpp" \
+    -lbinder_ndk -ldl -llog -pthread
+"$BIN/llvm-strip" "$OUT_DIR/android.hardware.health-service"
+
+# 2d. Vibrator: android.hardware.vibrator-service (AIDL IVibrator/default v2)
+echo "[guest-hals] Building android.hardware.vibrator-service (Vibrator HAL)..."
+"$BIN/aarch64-linux-android33-clang++" \
+    -std=c++17 -O2 -Wall -Wextra -fPIE -pie -static-libstdc++ -Wl,-z,max-page-size=16384 \
+    -I"$ROOT_DIR/guest/common" \
+    -o "$OUT_DIR/android.hardware.vibrator-service" \
+    "$ROOT_DIR/guest/hals/vibrator/vibrator_hal.cpp" \
+    -lbinder_ndk -ldl -llog -pthread
+"$BIN/llvm-strip" "$OUT_DIR/android.hardware.vibrator-service"
+
+# 2e. R07 companion: gralloc.sw_ext.so (adds YCbCr_420_888 + BLOB/JPEG + lock_ycbcr for software rendering)
+echo "[guest-hals] Building gralloc.sw_ext.so (R07 software gralloc)..."
 "$BIN/aarch64-linux-android29-clang" \
     -O2 -Wall -Wextra -fPIC -fvisibility=hidden -shared -Wl,-z,max-page-size=16384 \
-    -o "$OUT_DIR/opendroid-gralloc-sw.so" \
+    -o "$OUT_DIR/gralloc.sw_ext.so" \
     "$ROOT_DIR/guest/hals/gralloc/opendroid_gralloc_sw.c" -ldl
-"$BIN/llvm-strip" "$OUT_DIR/opendroid-gralloc-sw.so"
+"$BIN/llvm-strip" "$OUT_DIR/gralloc.sw_ext.so"
 
 # 3. R07: opendroid-camera (AIDL ICameraProvider/internal/0, ARM64 PIE, API 33)
 echo "[guest-hals] Preparing Android 13 Apache-2.0 Camera AIDL interfaces..."
@@ -191,17 +221,27 @@ fi
     "$CAM_WORK/aarch64/lib/libnativewindow.so" \
     "$CAM_WORK/aarch64/lib/libcamera_metadata.so" \
     -llog
-"$BIN/llvm-strip" -o "$OUT_DIR/opendroid-camera" "$CAM_WORK/aarch64/opendroid-camera"
+"$BIN/llvm-strip" -o "$OUT_DIR/android.hardware.camera.provider-service" "$CAM_WORK/aarch64/opendroid-camera"
 
-# 4. Stage binaries + init rc + VINTF XML fragments into APK assets
-cp "$OUT_DIR/opendroid-su" "$ASSETS_DIR/opendroid-su"
-cp "$OUT_DIR/opendroid-sensors" "$ASSETS_DIR/opendroid-sensors"
-cp "$OUT_DIR/opendroid-camera" "$ASSETS_DIR/opendroid-camera"
-cp "$OUT_DIR/opendroid-gralloc-sw.so" "$ASSETS_DIR/opendroid-gralloc-sw.so"
+# 4. Stage neutral-named binaries + init rc + VINTF XML fragments into APK assets
+rm -f "$ASSETS_DIR"/*
+cp "$OUT_DIR/opendroid-su" "$ASSETS_DIR/su"
+cp "$OUT_DIR/android.hardware.sensors-service.multihal" "$ASSETS_DIR/"
+cp "$OUT_DIR/android.hardware.gnss-service" "$ASSETS_DIR/"
+cp "$OUT_DIR/android.hardware.health-service" "$ASSETS_DIR/"
+cp "$OUT_DIR/android.hardware.vibrator-service" "$ASSETS_DIR/"
+cp "$OUT_DIR/android.hardware.camera.provider-service" "$ASSETS_DIR/"
+cp "$OUT_DIR/gralloc.sw_ext.so" "$ASSETS_DIR/"
 cp "$ROOT_DIR/guest/hals/sensors/android.hardware.sensors@1.0-service.waydroid.rc" "$ASSETS_DIR/"
-cp "$ROOT_DIR/guest/hals/sensors/opendroid-sensors.xml" "$ASSETS_DIR/"
-cp "$ROOT_DIR/guest/hals/camera/opendroid-camera.rc" "$ASSETS_DIR/"
-cp "$ROOT_DIR/guest/hals/camera/opendroid-camera.xml" "$ASSETS_DIR/"
+cp "$ROOT_DIR/guest/hals/sensors/opendroid-sensors.xml" "$ASSETS_DIR/android.hardware.sensors-service.xml"
+cp "$ROOT_DIR/guest/hals/gnss/android.hardware.gnss-service.rc" "$ASSETS_DIR/"
+cp "$ROOT_DIR/guest/hals/gnss/android.hardware.gnss-service.xml" "$ASSETS_DIR/"
+cp "$ROOT_DIR/guest/hals/health/android.hardware.health@2.0-service.waydroid.rc" "$ASSETS_DIR/"
+cp "$ROOT_DIR/guest/hals/health/android.hardware.health-service.xml" "$ASSETS_DIR/"
+cp "$ROOT_DIR/guest/hals/vibrator/android.hardware.vibrator@1.0-service.waydroid.rc" "$ASSETS_DIR/"
+cp "$ROOT_DIR/guest/hals/vibrator/android.hardware.vibrator-service.xml" "$ASSETS_DIR/"
+cp "$ROOT_DIR/guest/hals/camera/opendroid-camera.rc" "$ASSETS_DIR/android.hardware.camera.provider-service.rc"
+cp "$ROOT_DIR/guest/hals/camera/opendroid-camera.xml" "$ASSETS_DIR/android.hardware.camera.provider-service.xml"
 
 ls -lh "$ASSETS_DIR"
 echo "[guest-hals] Done!"

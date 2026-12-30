@@ -1,0 +1,5 @@
+service vendor.gnss-aidl /vendor/bin/hw/android.hardware.gnss-service
+    class hal
+    user gps
+    group system gps inet
+    onrestart restart vendor.gnss-aidl

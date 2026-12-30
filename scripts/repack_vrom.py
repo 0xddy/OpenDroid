@@ -2,13 +2,14 @@
 """
 ROM-agnostic OpenDroid .vrom patcher / inspector.
 
-Applies OpenDroid's standard Android 13+ guest overlay (R06 AIDL ISensors/default,
-R07 AIDL ICameraProvider/internal/0, and optional R04 opendroid-su) into an existing
-.vrom archive (Waydroid LineageOS 20 or any compatible Treble ARM64 .vrom) using
-e2fsprogs (debugfs / e2fsck / resize2fs), recomputing manifest SHA-256 digests cleanly.
+Applies standard zero-fingerprint Android 13+ AIDL HALs (ISensors/default, IGnss/default,
+IHealth/default, IVibrator/default, ICameraProvider/internal/0, gralloc.sw_ext.so, and
+optional su) into an existing .vrom archive using e2fsprogs (debugfs / e2fsck / resize2fs),
+recomputing manifest SHA-256 digests cleanly.
 
-Note: OpenDroid also applies these overlays automatically at container boot time via
-GuestOverlayProvisioner, so end users do not have to repack .vrom files manually.
+Note: OpenDroid also applies these overlays + host-mirrored/custom build.prop sanitization
+automatically at container boot time via GuestOverlayProvisioner, so end users do not need
+to repack .vrom files manually.
 """
 import argparse
 import hashlib
@@ -16,7 +17,6 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 import tempfile
 import zipfile
 from pathlib import Path
@@ -32,7 +32,7 @@ def resolve_assets_dir() -> Path:
         ROOT_DIR / "app/src/main/assets/guest",
     ]
     for cand in candidates:
-        if cand and (cand / "opendroid-sensors").is_file():
+        if cand and (cand / "android.hardware.sensors-service.multihal").is_file():
             return cand
     return ROOT_DIR / "app/build/generated/guestAssets/guest"
 
@@ -101,16 +101,25 @@ def debugfs_inject(img: Path, debugfs: str, ops: list[tuple[Path, str, str]]) ->
 def patch_vrom(input_vrom: Path, output_vrom: Path, include_su: bool) -> None:
     debugfs, e2fsck, resize2fs = ensure_e2fsprogs()
     required = [
-        ASSETS_DIR / "opendroid-sensors",
-        ASSETS_DIR / "opendroid-camera",
-        ASSETS_DIR / "opendroid-gralloc-sw.so",
+        ASSETS_DIR / "android.hardware.sensors-service.multihal",
         ASSETS_DIR / "android.hardware.sensors@1.0-service.waydroid.rc",
-        ASSETS_DIR / "opendroid-sensors.xml",
-        ASSETS_DIR / "opendroid-camera.rc",
-        ASSETS_DIR / "opendroid-camera.xml",
+        ASSETS_DIR / "android.hardware.sensors-service.xml",
+        ASSETS_DIR / "android.hardware.gnss-service",
+        ASSETS_DIR / "android.hardware.gnss-service.rc",
+        ASSETS_DIR / "android.hardware.gnss-service.xml",
+        ASSETS_DIR / "android.hardware.health-service",
+        ASSETS_DIR / "android.hardware.health@2.0-service.waydroid.rc",
+        ASSETS_DIR / "android.hardware.health-service.xml",
+        ASSETS_DIR / "android.hardware.vibrator-service",
+        ASSETS_DIR / "android.hardware.vibrator@1.0-service.waydroid.rc",
+        ASSETS_DIR / "android.hardware.vibrator-service.xml",
+        ASSETS_DIR / "android.hardware.camera.provider-service",
+        ASSETS_DIR / "android.hardware.camera.provider-service.rc",
+        ASSETS_DIR / "android.hardware.camera.provider-service.xml",
+        ASSETS_DIR / "gralloc.sw_ext.so",
     ]
     if include_su:
-        required.append(ASSETS_DIR / "opendroid-su")
+        required.append(ASSETS_DIR / "su")
     missing = [str(p) for p in required if not p.is_file()]
     if missing:
         raise SystemExit(
@@ -132,23 +141,46 @@ def patch_vrom(input_vrom: Path, output_vrom: Path, include_su: bool) -> None:
         # Inject R07 camera HAL (and optional R04 su) into system.img
         expand_ext4(system_img, extra_mb=16, e2fsck=e2fsck, resize2fs=resize2fs)
         sys_ops = [
-            (ASSETS_DIR / "opendroid-camera", "/system/bin/opendroid-camera", "0100755"),
-            (ASSETS_DIR / "opendroid-camera.rc", "/system/etc/init/opendroid-camera.rc", "0100644"),
+            (ASSETS_DIR / "android.hardware.camera.provider-service",
+             "/system/bin/hw/android.hardware.camera.provider-service", "0100755"),
+            (ASSETS_DIR / "android.hardware.camera.provider-service.rc",
+             "/system/etc/init/android.hardware.camera.provider-service.rc", "0100644"),
         ]
         if include_su:
-            sys_ops.append((ASSETS_DIR / "opendroid-su", "/system/xbin/su", "0104755"))
+            sys_ops.append((ASSETS_DIR / "su", "/system/xbin/su", "0104755"))
         debugfs_inject(system_img, debugfs, sys_ops)
         subprocess.run([e2fsck, "-fy", str(system_img)], capture_output=True)
 
-        # Inject R06 sensors HAL + VINTF fragments into vendor.img
-        expand_ext4(vendor_img, extra_mb=8, e2fsck=e2fsck, resize2fs=resize2fs)
+        # Inject AIDL sensors/gnss/health/vibrator HALs + VINTF fragments + gralloc sw ext into vendor.img
+        expand_ext4(vendor_img, extra_mb=16, e2fsck=e2fsck, resize2fs=resize2fs)
         vendor_ops = [
-            (ASSETS_DIR / "opendroid-sensors", "/bin/opendroid-sensors", "0100755"),
+            (ASSETS_DIR / "android.hardware.sensors-service.multihal",
+             "/bin/hw/android.hardware.sensors-service.multihal", "0100755"),
             (ASSETS_DIR / "android.hardware.sensors@1.0-service.waydroid.rc",
              "/etc/init/android.hardware.sensors@1.0-service.waydroid.rc", "0100644"),
-            (ASSETS_DIR / "opendroid-sensors.xml", "/etc/vintf/manifest/opendroid-sensors.xml", "0100644"),
-            (ASSETS_DIR / "opendroid-camera.xml", "/etc/vintf/manifest/opendroid-camera.xml", "0100644"),
-            (ASSETS_DIR / "opendroid-gralloc-sw.so", "/lib64/hw/gralloc.opendroid.so", "0100644"),
+            (ASSETS_DIR / "android.hardware.sensors-service.xml",
+             "/etc/vintf/manifest/android.hardware.sensors-service.xml", "0100644"),
+            (ASSETS_DIR / "android.hardware.gnss-service",
+             "/bin/hw/android.hardware.gnss-service", "0100755"),
+            (ASSETS_DIR / "android.hardware.gnss-service.rc",
+             "/etc/init/android.hardware.gnss-service.rc", "0100644"),
+            (ASSETS_DIR / "android.hardware.gnss-service.xml",
+             "/etc/vintf/manifest/android.hardware.gnss-service.xml", "0100644"),
+            (ASSETS_DIR / "android.hardware.health-service",
+             "/bin/hw/android.hardware.health-service", "0100755"),
+            (ASSETS_DIR / "android.hardware.health@2.0-service.waydroid.rc",
+             "/etc/init/android.hardware.health@2.0-service.waydroid.rc", "0100644"),
+            (ASSETS_DIR / "android.hardware.health-service.xml",
+             "/etc/vintf/manifest/android.hardware.health-service.xml", "0100644"),
+            (ASSETS_DIR / "android.hardware.vibrator-service",
+             "/bin/hw/android.hardware.vibrator-service", "0100755"),
+            (ASSETS_DIR / "android.hardware.vibrator@1.0-service.waydroid.rc",
+             "/etc/init/android.hardware.vibrator@1.0-service.waydroid.rc", "0100644"),
+            (ASSETS_DIR / "android.hardware.vibrator-service.xml",
+             "/etc/vintf/manifest/android.hardware.vibrator-service.xml", "0100644"),
+            (ASSETS_DIR / "android.hardware.camera.provider-service.xml",
+             "/etc/vintf/manifest/android.hardware.camera.provider-service.xml", "0100644"),
+            (ASSETS_DIR / "gralloc.sw_ext.so", "/lib64/hw/gralloc.sw_ext.so", "0100644"),
         ]
         debugfs_inject(vendor_img, debugfs, vendor_ops)
         subprocess.run([e2fsck, "-fy", str(vendor_img)], capture_output=True)
@@ -175,10 +207,10 @@ def patch_vrom(input_vrom: Path, output_vrom: Path, include_su: bool) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Patch an Android 13+ .vrom with OpenDroid guest HALs.")
+    parser = argparse.ArgumentParser(description="Patch an Android 13+ .vrom with zero-fingerprint AIDL HALs.")
     parser.add_argument("input_vrom", type=Path, help="Input .vrom archive")
     parser.add_argument("output_vrom", type=Path, help="Output patched .vrom archive")
-    parser.add_argument("--with-su", action="store_true", help="Also embed opendroid-su (disabled by default)")
+    parser.add_argument("--with-su", action="store_true", help="Also embed su (disabled by default)")
     args = parser.parse_args()
     patch_vrom(args.input_vrom, args.output_vrom, include_su=args.with_su)
 

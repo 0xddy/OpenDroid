@@ -20,8 +20,10 @@ import io.opendroid.engine.api.TouchAction
 import io.opendroid.engine.api.TouchContact
 import io.opendroid.image.ImageCheckResult
 import io.opendroid.image.VromInspection
+import io.opendroid.instance.DeviceEnvironmentProfile
 import io.opendroid.instance.InstanceCommand
 import io.opendroid.instance.InstanceState
+import io.opendroid.instance.ResolvedDeviceEnvironment
 import io.opendroid.permission.HardwareSharePolicy
 import io.opendroid.permission.RootGrantRecord
 import io.opendroid.permission.RootGrantScope
@@ -599,6 +601,30 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun decideRootApproval(requestId: String, scope: RootGrantScope) {
         app.rootAuthorizer.decide(requestId, scope)
+    }
+
+    // --- Device Environment & Anti-Fingerprint Profile ---
+
+    fun hostEnvironmentSnapshot(): ResolvedDeviceEnvironment = app.hostProfileReader.captureHostEnvironment()
+
+    fun resolveEnvironment(profile: DeviceEnvironmentProfile): ResolvedDeviceEnvironment =
+        app.hostProfileReader.resolveFor(profile)
+
+    fun hostSensorCount(): Int = app.hostProfileReader.enumerateHostSensors().size
+
+    fun updateEnvironmentProfile(instanceId: String, profile: DeviceEnvironmentProfile) {
+        app.appScope.launch(Dispatchers.IO) {
+            val receipt = controller.submit(
+                InstanceCommand.UpdateEnvironmentProfile(
+                    operationId = "env-${System.nanoTime()}",
+                    instanceId = instanceId,
+                    profile = profile,
+                ),
+            )
+            if (receipt.message.isNotBlank()) {
+                _bannerMessage.value = receipt.message
+            }
+        }
     }
 
     // --- Input (non-blocking direct dispatch) ---

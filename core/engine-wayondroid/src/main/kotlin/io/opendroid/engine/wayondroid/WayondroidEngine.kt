@@ -410,7 +410,7 @@ class WayondroidEngine(
         }
 
         val guestTmpDir = File(cfg.instanceDirPath, "rootless/data/local/tmp").apply { mkdirs() }
-        val tmpName = "opendroid-install-${System.nanoTime()}.apk"
+        val tmpName = "pkg-install-${System.nanoTime()}.apk"
         val stagedApk = File(guestTmpDir, tmpName)
         try {
             sourceApk.inputStream().buffered(256 * 1024).use { input ->

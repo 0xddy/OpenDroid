@@ -6,19 +6,24 @@ import android.os.StatFs
 import android.system.Os
 import android.system.OsConstants
 import android.view.Surface
+import io.opendroid.app.hardware.AndroidBatterySource
 import io.opendroid.app.hardware.AndroidCamera2Source
 import io.opendroid.app.hardware.AndroidLocationSource
 import io.opendroid.app.hardware.AndroidMicrophoneSource
 import io.opendroid.app.hardware.AndroidMotionSensorSource
-import io.opendroid.app.hardware.GuestLocationShellInjector
+import io.opendroid.app.hardware.AndroidVibratorSink
 import io.opendroid.app.hardware.GuestOverlayProvisioner
 import io.opendroid.app.hardware.GuestPackageIdentityResolver
 import io.opendroid.app.hardware.HardwareBridgeServer
+import io.opendroid.app.hardware.HostDeviceProfileReader
 import io.opendroid.app.hardware.RootAuthorizationCoordinator
 import io.opendroid.app.service.OpenDroidContainerService
+import io.opendroid.bridge.location.NoOpLocationGuestSink
+import io.opendroid.engine.api.BatterySnapshot
 import io.opendroid.engine.api.BridgeChannel
 import io.opendroid.engine.api.ContainerEngine
 import io.opendroid.engine.api.DisplayStats
+import io.opendroid.engine.api.InstanceId
 import io.opendroid.engine.wayondroid.WayondroidDisplayBinding
 import io.opendroid.engine.wayondroid.WayondroidEngine
 import io.opendroid.engine.wayondroid.WayondroidHostProbe
@@ -83,6 +88,8 @@ class OpenDroidApplication : Application() {
         private set
     lateinit var rootAuthorizer: RootAuthorizationCoordinator
         private set
+    lateinit var hostProfileReader: HostDeviceProfileReader
+        private set
     lateinit var controller: InstanceController
         private set
 
@@ -97,6 +104,9 @@ class OpenDroidApplication : Application() {
         val debugSocket = if (BuildConfig.DEBUG) File(filesDir, "opendroid-rootless.sock").absolutePath else null
         permissions = PermissionPolicyManager()
         val cameraSource = AndroidCamera2Source(this)
+        val batterySource = AndroidBatterySource(this)
+        val vibratorSink = AndroidVibratorSink(this)
+        hostProfileReader = HostDeviceProfileReader(this)
         val overlayProvisioner = GuestOverlayProvisioner(assets)
 
         // Dependency assembly point: concrete engine created here and passed as ContainerEngine.
@@ -108,10 +118,13 @@ class OpenDroidApplication : Application() {
             ),
             scope = appScope,
             beforeStartOverlay = { id, instanceDir ->
+                val instProfile = controller.observe(id.value).value.environmentProfile
                 overlayProvisioner.apply(
                     instanceDir = instanceDir,
                     containerRootEnabled = permissions.isContainerRootEnabled(id),
                     hostLenses = cameraSource.enumerateLenses(),
+                    hostSensors = hostProfileReader.enumerateHostSensors(),
+                    environment = hostProfileReader.resolveFor(instProfile),
                 )
             },
         )
@@ -119,7 +132,9 @@ class OpenDroidApplication : Application() {
         hardwareBroker = CompositeHardwareBroker(
             permissions = permissions,
             locationSource = AndroidLocationSource(this),
-            locationGuestSink = GuestLocationShellInjector { engine },
+            // Native AIDL android.hardware.gnss.IGnss/default delivers non-mock hardware GPS fixes
+            // directly from HardwareBridgeServer; never inject a mock test-provider via shell.
+            locationGuestSink = NoOpLocationGuestSink,
             sensorSource = AndroidMotionSensorSource(this),
             cameraSource = cameraSource,
             micSource = AndroidMicrophoneSource(this),
@@ -146,6 +161,36 @@ class OpenDroidApplication : Application() {
             scope = appScope,
             rootAuthorizer = { instId, runId, callerUid, cmd ->
                 rootAuthorizer.authorize(instId, runId, callerUid, cmd)
+            },
+            batteryProvider = { instId ->
+                val profile = controller.observe(instId).value.environmentProfile
+                if (profile.mirrorHostBattery) {
+                    batterySource.readLiveSnapshot()
+                } else {
+                    val lvl = profile.customBatteryLevel.coerceIn(1, 100)
+                    BatterySnapshot(
+                        acOnline = profile.customBatteryCharging,
+                        usbOnline = false,
+                        wirelessOnline = false,
+                        status = if (profile.customBatteryCharging) 2 else 3,
+                        health = 2,
+                        present = true,
+                        level = lvl,
+                        voltageMv = 3700 + lvl * 5,
+                        temperatureTenthsC = 305,
+                        chargeCounterUah = lvl * 48_000,
+                        currentNowUa = if (profile.customBatteryCharging) 1_200_000 else -220_000,
+                        technology = "Li-poly",
+                    )
+                }
+            },
+            vibratorHandler = { instId, action, durationMs, amplitude, effectId ->
+                val state = controller.observe(instId).value
+                if (state.isActive && !permissions.isHardwarePausedForBackground(InstanceId(instId)) &&
+                    state.environmentProfile.mirrorHostVibrator
+                ) {
+                    vibratorSink.handleCommand(action, durationMs, amplitude, effectId)
+                }
             },
         )
 

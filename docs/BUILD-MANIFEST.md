@@ -29,9 +29,9 @@ Fork 补丁明细与上游合入追踪见 [patches/wayondroid/INDEX.md](../patch
 
 ### 由本仓库公开源码直接构建
 
-- **宿主 APK**：`app-debug.apk`（`io.opendroid.app`），内含 10 个 ARM64 原生二进制（`libvine_runtime.so`、`libopendroid_rootfs.so`、`libvine_helper.so`、`libtawcroot.so`、`libbinderd.so`、`libvine_wl.so`、`libvine_lmkd.so`、`libvine_pulse.so`、`libvine_gralloc.so`、`libvine_vold_shim.so`）以及 4 个由本仓库 `guest/` 源码通过 NDK 编译的容器端 ARM64 组件（`assets/guest/opendroid-su`、`opendroid-sensors`、`opendroid-camera`、`opendroid-gralloc-sw.so` 及配套 init `.rc` / VINTF XML 片段），无需单独安装 Wayondroid。
-- **验收测试 APK**：`probe-debug.apk`（`io.opendroid.probe`），用于真机与容器对比测试（R03、R04、R05–R08）。
-- **Guest 容器端补丁源码与工具**：`guest/su/opendroid_su.c`（R04 宿主受控 `su` 桥）、`guest/hals/sensors/opendroid_sensors.cpp`（R06 标准 AIDL `ISensors/default`）、`guest/hals/camera/opendroid_camera.cpp`（R07 标准 AIDL `ICameraProvider/internal/0`）、`scripts/build_guest_hals.sh` 与离线 `.vrom` 注入脚本 `scripts/repack_vrom.py`。
+- **宿主 APK**：`app-debug.apk`（`io.opendroid.app`），内含 10 个 ARM64 原生二进制（`libvine_runtime.so`、`libopendroid_rootfs.so`、`libvine_helper.so`、`libtawcroot.so`、`libbinderd.so`、`libvine_wl.so`、`libvine_lmkd.so`、`libvine_pulse.so`、`libvine_gralloc.so`、`libvine_vold_shim.so`）以及 7 个由本仓库 `guest/` 源码通过 NDK 编译的零特征容器端 ARM64 组件（`assets/guest/su`、`android.hardware.sensors-service.multihal`、`android.hardware.gnss-service`、`android.hardware.health-service`、`android.hardware.vibrator-service`、`android.hardware.camera.provider-service`、`gralloc.sw_ext.so` 及 10 个标准 init `.rc` / VINTF XML 片段），无需单独安装 Wayondroid。
+- **验收测试 APK**：`probe-debug.apk`（`io.opendroid.probe`），用于真机与容器对比测试（环境零特征、电池/马达/全传感器、R03、R04、R05–R08）。
+- **Guest 容器端补丁源码与工具**：`guest/su/opendroid_su.c`（R04 宿主受控 `su` 桥）、`guest/hals/gnss/gnss_hal.cpp`（R05 标准 AIDL `IGnss/default` v2 非模拟定位）、`guest/hals/sensors/opendroid_sensors.cpp`（R06 标准 AIDL `ISensors/default` v1 动态 12 类全传感器）、`guest/hals/camera/opendroid_camera.cpp`（R07 标准 AIDL `ICameraProvider/internal/0` v1 + `guest/hals/gralloc/opendroid_gralloc_sw.c`）、`guest/hals/health/health_hal.cpp`（标准 AIDL `IHealth/default` v1 电池镜像）、`guest/hals/vibrator/vibrator_hal.cpp`（标准 AIDL `IVibrator/default` v2 震动马达桥接）、`scripts/build_guest_hals.sh` 与离线 `.vrom` 注入脚本 `scripts/repack_vrom.py`。
 
 ### 由用户本地或宿主机提供（不随 APK 分发）
 
@@ -46,4 +46,4 @@ cd OpenDroid
 bash scripts/verify_all.sh
 ```
 
-说明：功能复现（10 个模块单测通过、10 个 ARM64 `.so` 与 8 个容器叠加层资源打包完整、Manifest 无上游泄漏、构建前后子模块干净、容器可独立启动）与二进制逐字节一致分开记录。
+说明：功能复现（10 个模块单测通过、10 个 ARM64 `.so` 与 17 个零特征容器叠加层资源打包完整、Manifest 无上游泄漏、容器二进制零特征审计通过、构建前后子模块干净、容器可独立启动）与二进制逐字节一致分开记录。

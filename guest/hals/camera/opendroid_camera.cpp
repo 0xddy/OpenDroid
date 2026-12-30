@@ -37,8 +37,8 @@
 #include <unistd.h>
 #include <vector>
 
-#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "opendroid-camera", __VA_ARGS__)
-#define LOGW(...) __android_log_print(ANDROID_LOG_WARN, "opendroid-camera", __VA_ARGS__)
+#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "CameraProvider", __VA_ARGS__)
+#define LOGW(...) __android_log_print(ANDROID_LOG_WARN, "CameraProvider", __VA_ARGS__)
 
 using namespace aidl::android::hardware::camera::common;
 using namespace aidl::android::hardware::camera::device;
@@ -66,7 +66,7 @@ int AHardwareBuffer_createFromHandle(const AHardwareBuffer_Desc* desc, const nat
 
 namespace {
 
-constexpr const char* kCameraListPath = "/system/etc/opendroid-cameras.conf";
+constexpr const char* kCameraListPath = "/system/etc/camera_profiles.conf";
 constexpr uint32_t kMaxPayloadBytes = 16u * 1024u * 1024u;
 constexpr float kMaxZoom = 4.0f;
 
@@ -89,6 +89,10 @@ struct CameraSpec {
     std::string id;
     bool front = false;
     int orientation = 90;
+    float focal = 4.2f;
+    float sensor_w = 4.8f;
+    float sensor_h = 3.6f;
+    bool flash = false;
     std::vector<Size> preview_sizes;
     std::vector<Size> still_sizes;
 };
@@ -125,9 +129,30 @@ std::vector<CameraSpec> load_camera_specs() {
         std::string facing;
         if (!(ls >> spec.id >> facing >> spec.orientation)) continue;
         spec.front = (facing == "front" || facing == "FRONT");
+        spec.focal = spec.front ? 2.8f : 4.2f;
         std::string rest;
         std::getline(ls, rest);
-        spec.preview_sizes = parse_size_list(rest);
+        // Optional optics tokens: focal=4.2 sensor=4.8x3.6 flash=1
+        std::istringstream rs(rest);
+        std::string tok;
+        std::string size_tokens;
+        while (rs >> tok) {
+            if (tok.rfind("focal=", 0) == 0) {
+                float v = strtof(tok.c_str() + 6, nullptr);
+                if (v > 0.5f && v < 100.0f) spec.focal = v;
+            } else if (tok.rfind("sensor=", 0) == 0) {
+                float sw = 0.0f, sh = 0.0f;
+                if (sscanf(tok.c_str() + 7, "%fx%f", &sw, &sh) == 2 && sw > 0.5f && sh > 0.5f) {
+                    spec.sensor_w = sw;
+                    spec.sensor_h = sh;
+                }
+            } else if (tok.rfind("flash=", 0) == 0) {
+                spec.flash = (tok.c_str()[6] == '1');
+            } else {
+                size_tokens += tok + " ";
+            }
+        }
+        spec.preview_sizes = parse_size_list(size_tokens);
         spec.still_sizes = parse_size_list(right);
         if (spec.preview_sizes.empty()) {
             spec.preview_sizes = {{640, 480}, {320, 240}};
@@ -138,8 +163,8 @@ std::vector<CameraSpec> load_camera_specs() {
         list.push_back(std::move(spec));
     }
     if (list.empty()) {
-        list.push_back({"0", false, 90, {{640, 480}, {320, 240}}, {{640, 480}}});
-        list.push_back({"1", true, 270, {{640, 480}, {320, 240}}, {{640, 480}}});
+        list.push_back({"0", false, 90, 4.2f, 4.8f, 3.6f, true, {{640, 480}, {320, 240}}, {{640, 480}}});
+        list.push_back({"1", true, 270, 2.8f, 3.6f, 2.7f, false, {{640, 480}, {320, 240}}, {{640, 480}}});
     }
     return list;
 }
@@ -234,12 +259,12 @@ Meta build_characteristics(const CameraSpec& spec) {
     m.i32(ANDROID_CONTROL_MAX_REGIONS, {0, 0, 0});
     m.f32(ANDROID_CONTROL_ZOOM_RATIO_RANGE, {1.0f, kMaxZoom});
     m.u8(ANDROID_EDGE_AVAILABLE_EDGE_MODES, {ANDROID_EDGE_MODE_OFF});
-    m.u8(ANDROID_FLASH_INFO_AVAILABLE, {ANDROID_FLASH_INFO_AVAILABLE_FALSE});
+    m.u8(ANDROID_FLASH_INFO_AVAILABLE, {uint8_t(spec.flash ? ANDROID_FLASH_INFO_AVAILABLE_TRUE : ANDROID_FLASH_INFO_AVAILABLE_FALSE)});
     m.u8(ANDROID_HOT_PIXEL_AVAILABLE_HOT_PIXEL_MODES, {ANDROID_HOT_PIXEL_MODE_OFF});
     m.i32(ANDROID_JPEG_AVAILABLE_THUMBNAIL_SIZES, {0, 0, 160, 120, 320, 240});
     m.i32(ANDROID_JPEG_MAX_SIZE, {big.w * big.h + 131072});
     m.u8(ANDROID_LENS_FACING, {uint8_t(spec.front ? ANDROID_LENS_FACING_FRONT : ANDROID_LENS_FACING_BACK)});
-    m.f32(ANDROID_LENS_INFO_AVAILABLE_FOCAL_LENGTHS, {spec.front ? 2.8f : 4.2f});
+    m.f32(ANDROID_LENS_INFO_AVAILABLE_FOCAL_LENGTHS, {spec.focal});
     m.f32(ANDROID_LENS_INFO_AVAILABLE_APERTURES, {2.0f});
     m.f32(ANDROID_LENS_INFO_AVAILABLE_FILTER_DENSITIES, {0.0f});
     m.u8(ANDROID_LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION, {ANDROID_LENS_OPTICAL_STABILIZATION_MODE_OFF});
@@ -260,7 +285,7 @@ Meta build_characteristics(const CameraSpec& spec) {
     m.i32(ANDROID_SENSOR_INFO_ACTIVE_ARRAY_SIZE, {0, 0, big.w, big.h});
     m.i32(ANDROID_SENSOR_INFO_PRE_CORRECTION_ACTIVE_ARRAY_SIZE, {0, 0, big.w, big.h});
     m.i32(ANDROID_SENSOR_INFO_PIXEL_ARRAY_SIZE, {big.w, big.h});
-    m.f32(ANDROID_SENSOR_INFO_PHYSICAL_SIZE, {4.8f, 3.6f});
+    m.f32(ANDROID_SENSOR_INFO_PHYSICAL_SIZE, {spec.sensor_w, spec.sensor_h});
     m.i64(ANDROID_SENSOR_INFO_MAX_FRAME_DURATION, {200000000});
     m.u8(ANDROID_SHADING_AVAILABLE_MODES, {ANDROID_SHADING_MODE_OFF});
     m.u8(ANDROID_STATISTICS_INFO_AVAILABLE_FACE_DETECT_MODES, {ANDROID_STATISTICS_FACE_DETECT_MODE_OFF});
@@ -341,7 +366,7 @@ Meta build_default_request(const CameraSpec& spec, RequestTemplate type) {
     m.u8(ANDROID_JPEG_QUALITY, {90});
     m.u8(ANDROID_JPEG_THUMBNAIL_QUALITY, {85});
     m.i32(ANDROID_JPEG_THUMBNAIL_SIZE, {160, 120});
-    m.f32(ANDROID_LENS_FOCAL_LENGTH, {spec.front ? 2.8f : 4.2f});
+    m.f32(ANDROID_LENS_FOCAL_LENGTH, {spec.focal});
     m.u8(ANDROID_LENS_OPTICAL_STABILIZATION_MODE, {ANDROID_LENS_OPTICAL_STABILIZATION_MODE_OFF});
     m.u8(ANDROID_NOISE_REDUCTION_MODE, {ANDROID_NOISE_REDUCTION_MODE_OFF});
     m.i32(ANDROID_SCALER_CROP_REGION, {0, 0, big.w, big.h});
@@ -381,18 +406,18 @@ public:
         if (now < next_reconnect_ns_) return false;
         next_reconnect_ns_ = now + 500000000LL; // 500 ms backoff when denied/paused
 
-        opendroid_bridge_desc_t desc;
-        if (!od_read_bridge_descriptor(&desc) || desc.camera_port <= 0) return false;
-        int s = od_connect_loopback(desc.camera_port, 5, 3);
+        hw_bridge_desc_t desc;
+        if (!hw_read_bridge_descriptor(&desc) || desc.camera_port <= 0) return false;
+        int s = hw_connect_loopback(desc.camera_port, 5, 3);
         if (s < 0) return false;
 
         std::string cmd = "OPEN " + std::string(desc.run_id) + " " + camera_id_ + "\n";
-        if (!od_write_all(s, cmd.data(), cmd.size())) {
+        if (!hw_write_all(s, cmd.data(), cmd.size())) {
             close(s);
             return false;
         }
         char line[256];
-        ssize_t n = od_read_line(s, line, sizeof(line));
+        ssize_t n = hw_read_line(s, line, sizeof(line));
         if (n <= 0 || strncmp(line, "OK", 2) != 0) {
             LOGW("Host rejected camera %s: %s", camera_id_.c_str(), n > 0 ? line : "eof");
             close(s);
@@ -406,7 +431,7 @@ public:
     void disconnect() {
         if (fd_ >= 0) {
             const char* bye = "CLOSE\n";
-            (void)od_write_all(fd_, bye, 6);
+            (void)hw_write_all(fd_, bye, 6);
             close(fd_);
             fd_ = -1;
         }
@@ -416,12 +441,12 @@ public:
         WireFrameHeader empty = {0, 0, 0, 0, 0};
         if (!connect_if_needed()) return empty;
         std::string wire = line + "\n";
-        if (!od_write_all(fd_, wire.data(), wire.size())) {
+        if (!hw_write_all(fd_, wire.data(), wire.size())) {
             disconnect();
             return empty;
         }
         WireFrameHeader hdr = {};
-        if (!od_read_exact(fd_, &hdr, sizeof(hdr))) {
+        if (!hw_read_exact(fd_, &hdr, sizeof(hdr))) {
             disconnect();
             return empty;
         }
@@ -430,7 +455,7 @@ public:
             return empty;
         }
         payload.resize(hdr.bytes);
-        if (hdr.bytes > 0 && !od_read_exact(fd_, payload.data(), hdr.bytes)) {
+        if (hdr.bytes > 0 && !hw_read_exact(fd_, payload.data(), hdr.bytes)) {
             disconnect();
             payload.clear();
             return empty;
@@ -638,7 +663,7 @@ public:
     }
 
     ScopedAStatus make_empty_mq(MQDescriptor<int8_t, SynchronizedReadWrite>* out) {
-        int fd = int(syscall(__NR_memfd_create, "opendroid-cam-mq", 1u));
+        int fd = int(syscall(__NR_memfd_create, "cam-mq", 1u));
         if (fd < 0 || ftruncate(fd, 4096) != 0) {
             if (fd >= 0) ::close(fd);
             return fail_status(Status::INTERNAL_ERROR);

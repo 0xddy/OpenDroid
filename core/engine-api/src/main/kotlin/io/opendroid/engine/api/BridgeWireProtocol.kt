@@ -32,6 +32,7 @@ data class BridgeWireMessage(
     val cameraCaps: List<CameraLensInfo> = emptyList(),
     val cameraFrame: CameraFrameSummary? = null,
     val audioStatus: AudioInputSnapshot? = null,
+    val battery: BatterySnapshot? = null,
     val stopReason: StopReason? = null,
     val releaseDurationMs: Long? = null,
 )
@@ -62,6 +63,9 @@ object BridgeWireProtocol {
     const val TYPE_CLOSE_ACK = "CLOSE_ACK"
     const val TYPE_ROOT_REQUEST = "ROOT_REQUEST"
     const val TYPE_ROOT_DECISION = "ROOT_DECISION"
+    const val TYPE_BATTERY_GET = "BATTERY_GET"
+    const val TYPE_BATTERY = "BATTERY"
+    const val TYPE_VIBRATOR = "VIBRATOR"
 
     private val json = Json {
         ignoreUnknownKeys = true
