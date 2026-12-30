@@ -4,6 +4,9 @@
 
 - [产品需求文档](docs/OpenDroid-PRD.md)
 - [技术开发文档](docs/OpenDroid-DEV.md)
+- [可复现构建清单](docs/BUILD-MANIFEST.md)
+- [设备兼容性与验证状态](docs/COMPATIBILITY.md)
+- [单机型验收记录模板](docs/ACCEPTANCE-TEMPLATE.yaml)
 
 ## 仓库结构
 
@@ -25,10 +28,7 @@
 ```bash
 git submodule sync --recursive
 git submodule update --init --recursive --checkout
-bash scripts/verify_submodule.sh
-
-./gradlew :core:image-manager:test :core:permission-manager:test :core:instance-manager:test :core:engine-wayondroid:testDebugUnitTest
-./gradlew :app:assembleDebug :samples:probe:assembleDebug
+bash scripts/verify_all.sh
 ```
 
 > **Android 12–16 测试提示**：容器运行会派生超过 32 个子进程，若在部分设备或模拟器上遇到 `exit=137`（Phantom Process Killer），请在宿主开发者选项中开启「停用子进程限制」（或通过 `adb shell settings put global settings_enable_monitor_phantom_procs false`）。

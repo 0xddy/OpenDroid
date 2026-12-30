@@ -1,0 +1,27 @@
+# OpenDroid 单机型验收记录模板（对应 docs/OpenDroid-DEV.md §8）
+# 每台参考真机独立填写一份，测试坐标、图像与音频仅在设备内临时对照，不得写入本文件。
+
+build_commit: null
+upstream_base_commit: "99f64b19a62500f03ee3b82175fe06ebcf54299c"
+engine_fork_commit: "10fd8b473d0cbbf20bfe3796d1a3a0ed7a9d3185"
+engine_adapter_version: "0.1.0-dev"
+instance_format_version: 1
+previous_build_commit: null
+upgrade_data_preserved: null
+incompatible_instance_unchanged: null
+image_sha256: null
+device_model: null
+android_build: null
+page_size_kb: 4
+gpu: null
+renderer: "SOFTWARE"
+fresh_boot_passes_out_of_3: null
+restart_passes_out_of_20: null
+max_release_ms: null
+stale_samples_dropped: null
+cpu_retention_pct: null
+graphics_retention_pct: null
+frame_p95_ms: null
+total_pss_mib: null
+result: "pending"
+blocking_issues: []

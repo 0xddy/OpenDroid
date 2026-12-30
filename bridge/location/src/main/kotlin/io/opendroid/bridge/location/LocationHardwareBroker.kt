@@ -25,6 +25,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 
 interface HostLocationSource {
     fun hasLocationPermission(): Boolean
@@ -35,8 +36,8 @@ interface HostLocationSource {
 }
 
 interface LocationGuestSink {
-    suspend fun onLocationSessionStarted(instanceId: InstanceId, isCoarseOnly: Boolean)
-    suspend fun onLocationSample(instanceId: InstanceId, sample: LocationSample)
+    suspend fun onLocationSessionStarted(instanceId: InstanceId, isCoarseOnly: Boolean): Result<Unit>
+    suspend fun onLocationSample(instanceId: InstanceId, sample: LocationSample): Result<Unit>
     suspend fun onLocationSessionStopped(instanceId: InstanceId)
 }
 
@@ -49,8 +50,12 @@ object NoOpHostLocationSource : HostLocationSource {
 }
 
 object NoOpLocationGuestSink : LocationGuestSink {
-    override suspend fun onLocationSessionStarted(instanceId: InstanceId, isCoarseOnly: Boolean) = Unit
-    override suspend fun onLocationSample(instanceId: InstanceId, sample: LocationSample) = Unit
+    override suspend fun onLocationSessionStarted(instanceId: InstanceId, isCoarseOnly: Boolean): Result<Unit> =
+        Result.success(Unit)
+
+    override suspend fun onLocationSample(instanceId: InstanceId, sample: LocationSample): Result<Unit> =
+        Result.success(Unit)
+
     override suspend fun onLocationSessionStopped(instanceId: InstanceId) = Unit
 }
 
@@ -64,10 +69,11 @@ data class RoutedLocationSample(
 /**
  * Location & GPS host hardware broker (R05, docs/OpenDroid-DEV.md §§4–5).
  *
- * - Host policy & runtime permission control access; container Root cannot bypass this.
- * - Preserves real accuracy & coarse-only limitation; never fabricates fine fixes or satellite data.
- * - On revoke/background/stop, invalidates sessions first, clears bounded queue, stops host listener,
- *   and removes guest test provider cleanly.
+ * - Enforces host toggle, background pause state, and runtime permission inside open().
+ * - Tags each host listener registration with a monotonic acquisition generation so stale
+ *   callbacks from previous sessions cannot enter a newly started session.
+ * - Releases host LocationManager immediately and runs guest provider teardown off the critical path
+ *   with a bounded timeout so camera/microphone revocation is never delayed.
  */
 class LocationHardwareBroker(
     private val permissions: PermissionPolicyManager,
@@ -88,6 +94,7 @@ class LocationHardwareBroker(
     private val sessions = ConcurrentHashMap<String, ActiveSession>()
     private val sessionSeq = AtomicLong(0L)
     private val sampleSeq = AtomicLong(0L)
+    private val acquisitionGen = AtomicLong(0L)
 
     @Volatile
     private var activeRunId: String? = null
@@ -98,7 +105,7 @@ class LocationHardwareBroker(
     @Volatile
     private var acceptingSamples: Boolean = false
 
-    private var queue = Channel<LocationSample>(capacity = QUEUE_CAPACITY, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    private var queue: Channel<LocationSample>? = null
     private var deliveryJob: Job? = null
 
     private val sampleFlow = MutableSharedFlow<RoutedLocationSample>(extraBufferCapacity = 32)
@@ -107,7 +114,6 @@ class LocationHardwareBroker(
     private val deliveredCount = AtomicLong(0L)
     private val droppedCount = AtomicLong(0L)
     private val staleDroppedCount = AtomicLong(0L)
-    private val afterRevokeCount = AtomicLong(0L)
 
     @Volatile
     private var lastReleaseDurationMs: Long = 0L
@@ -124,11 +130,18 @@ class LocationHardwareBroker(
     @Volatile
     private var statusMessage: String = "未开启"
 
+    fun hasActiveSession(sessionId: String): Boolean = sessions.containsKey(sessionId)
+
     override suspend fun open(request: OpenRequest): OpenResult {
         if (request.channel != BridgeChannel.LOCATION) {
             return OpenResult.Rejected(EngineErrorCode.UNSUPPORTED, retryable = false, message = "通道不匹配")
         }
         return lock.withLock {
+            if (permissions.isHardwarePausedForBackground(request.instanceId)) {
+                lastErrorCode = EngineErrorCode.REVOKED
+                statusMessage = "切回后台已暂停定位共享，请返回前台手动恢复"
+                return@withLock OpenResult.Rejected(EngineErrorCode.REVOKED, retryable = true, message = statusMessage)
+            }
             if (!permissions.hardwareSharePolicy(request.instanceId).location) {
                 lastErrorCode = EngineErrorCode.DENIED
                 statusMessage = "宿主未开启定位共享"
@@ -166,23 +179,43 @@ class LocationHardwareBroker(
             )
 
             if (isFirstSubscriber) {
-                queue = Channel(capacity = QUEUE_CAPACITY, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+                val sinkStart = runCatching {
+                    guestSink.onLocationSessionStarted(request.instanceId, coarseOnly)
+                }.getOrElse { Result.failure(it) }
+                if (sinkStart.isFailure) {
+                    val msg = sinkStart.exceptionOrNull()?.message ?: "容器侧定位提供器初始化失败"
+                    lastErrorCode = EngineErrorCode.START_FAILED
+                    statusMessage = msg
+                    return@withLock OpenResult.Rejected(EngineErrorCode.START_FAILED, retryable = true, message = msg)
+                }
+
+                val gen = acquisitionGen.incrementAndGet()
+                val localQueue = Channel<LocationSample>(capacity = QUEUE_CAPACITY, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+                queue = localQueue
                 activeRunId = request.runId.value
                 activeInstanceId = request.instanceId
                 acceptingSamples = true
+
                 val started = source.startUpdates(minIntervalMs) { sample ->
-                    onRawHostLocation(sample)
+                    onRawHostLocation(gen, localQueue, sample)
                 }
                 if (!started) {
+                    acquisitionGen.incrementAndGet()
                     acceptingSamples = false
                     activeRunId = null
                     activeInstanceId = null
+                    localQueue.close()
+                    queue = null
+                    scope.launch {
+                        withTimeoutOrNull(GUEST_CLEANUP_TIMEOUT_MS) {
+                            runCatching { guestSink.onLocationSessionStopped(request.instanceId) }
+                        }
+                    }
                     lastErrorCode = EngineErrorCode.UNSUPPORTED
                     statusMessage = "无法启动宿主定位监听"
                     return@withLock OpenResult.Rejected(EngineErrorCode.UNSUPPORTED, retryable = true, message = statusMessage)
                 }
-                runCatching { guestSink.onLocationSessionStarted(request.instanceId, coarseOnly) }
-                startDeliveryLoop(request.instanceId, request.runId.value)
+                startDeliveryLoop(request.instanceId, request.runId.value, gen, localQueue)
             }
 
             sessions[sessionId] = session
@@ -231,7 +264,6 @@ class LocationHardwareBroker(
             deliveredSamples = deliveredCount.get(),
             droppedSamples = droppedCount.get(),
             staleDroppedCount = staleDroppedCount.get(),
-            samplesAfterRevoke = afterRevokeCount.get(),
             lastReleaseDurationMs = lastReleaseDurationMs,
             maxReleaseDurationMs = maxReleaseDurationMs,
             lastErrorCode = lastErrorCode,
@@ -240,8 +272,8 @@ class LocationHardwareBroker(
         ),
     )
 
-    private fun onRawHostLocation(sample: LocationSample) {
-        if (!acceptingSamples || sessions.isEmpty()) {
+    private fun onRawHostLocation(generation: Long, targetQueue: Channel<LocationSample>, sample: LocationSample) {
+        if (!acceptingSamples || acquisitionGen.get() != generation || sessions.isEmpty()) {
             staleDroppedCount.incrementAndGet()
             return
         }
@@ -250,18 +282,21 @@ class LocationHardwareBroker(
         } else {
             sample
         }
-        val result = queue.trySend(enforced)
-        if (!result.isSuccess) {
+        if (!targetQueue.trySend(enforced).isSuccess) {
             droppedCount.incrementAndGet()
         }
     }
 
-    private fun startDeliveryLoop(instanceId: InstanceId, runId: String) {
+    private fun startDeliveryLoop(
+        instanceId: InstanceId,
+        runId: String,
+        generation: Long,
+        localQueue: Channel<LocationSample>,
+    ) {
         deliveryJob?.cancel()
-        val localQueue = queue
         deliveryJob = scope.launch {
             for (sample in localQueue) {
-                if (!acceptingSamples || activeRunId != runId) {
+                if (!acceptingSamples || acquisitionGen.get() != generation || activeRunId != runId) {
                     staleDroppedCount.incrementAndGet()
                     continue
                 }
@@ -270,8 +305,18 @@ class LocationHardwareBroker(
                     staleDroppedCount.incrementAndGet()
                     continue
                 }
+                val sinkResult = runCatching {
+                    guestSink.onLocationSample(instanceId, sample)
+                }.getOrElse { Result.failure(it) }
+                if (sinkResult.isFailure) {
+                    droppedCount.incrementAndGet()
+                    lastErrorCode = EngineErrorCode.UNKNOWN
+                    statusMessage = sinkResult.exceptionOrNull()?.message ?: "向容器注入定位失败"
+                    continue
+                }
                 val seq = sampleSeq.incrementAndGet()
                 deliveredCount.incrementAndGet()
+                lastErrorCode = null
                 statusMessage = if (sample.isCoarseOnly) {
                     "定位共享中（仅大致位置，精度约 ${sample.accuracyMeters.toInt()} m）"
                 } else {
@@ -280,24 +325,23 @@ class LocationHardwareBroker(
                 for (session in activeList) {
                     sampleFlow.tryEmit(RoutedLocationSample(runId, session.sessionId, seq, sample))
                 }
-                runCatching { guestSink.onLocationSample(instanceId, sample) }
             }
         }
     }
 
-    private suspend fun stopHardwareLocked(instanceId: InstanceId, reason: StopReason): Long {
+    private fun stopHardwareLocked(instanceId: InstanceId, reason: StopReason): Long {
         val startNs = System.nanoTime()
-        // Invalidate session acceptance first so no new samples enter or exit after revoke.
+        // Advance generation and reject new samples immediately before unregistering host listener.
+        acquisitionGen.incrementAndGet()
         acceptingSamples = false
         activeRunId = null
         activeInstanceId = null
-        queue.close()
+        queue?.close()
+        queue = null
         deliveryJob?.cancel()
         deliveryJob = null
 
         runCatching { source.stopUpdates() }
-        runCatching { guestSink.onLocationSessionStopped(instanceId) }
-
         val elapsedMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(0L)
         lastReleaseDurationMs = elapsedMs
         if (elapsedMs > maxReleaseDurationMs) maxReleaseDurationMs = elapsedMs
@@ -309,11 +353,19 @@ class LocationHardwareBroker(
             StopReason.INSTANCE_STOPPING -> "容器停机已释放定位"
             else -> "定位共享已停止"
         }
+
+        // Remove guest test provider asynchronously with bounded timeout so slow guest IPC never blocks other channels.
+        scope.launch {
+            withTimeoutOrNull(GUEST_CLEANUP_TIMEOUT_MS) {
+                runCatching { guestSink.onLocationSessionStopped(instanceId) }
+            }
+        }
         return elapsedMs
     }
 
     companion object {
         private const val QUEUE_CAPACITY = 16
         private const val DEFAULT_MIN_INTERVAL_MS = 1000L
+        private const val GUEST_CLEANUP_TIMEOUT_MS = 1500L
     }
 }

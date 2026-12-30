@@ -25,6 +25,8 @@ import io.opendroid.permission.PermissionPolicyManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 
 class CompositeHardwareBroker(
     permissions: PermissionPolicyManager,
@@ -39,6 +41,13 @@ class CompositeHardwareBroker(
     val sensors = SensorsHardwareBroker(permissions, sensorSource, scope)
     val camera = CameraHardwareBroker(permissions, cameraSource)
     val audio = AudioHardwareBroker(permissions, micSource)
+
+    fun isSessionActive(sessionId: String): Boolean = when {
+        sessionId.startsWith("loc-") -> location.hasActiveSession(sessionId)
+        sessionId.startsWith("motion-") -> sensors.hasActiveSession(sessionId)
+        sessionId.startsWith("cam-") -> camera.hasActiveSession(sessionId)
+        else -> true
+    }
 
     override suspend fun open(request: OpenRequest): OpenResult = when (request.channel) {
         BridgeChannel.LOCATION -> location.open(request)
@@ -63,11 +72,16 @@ class CompositeHardwareBroker(
         }
     }
 
-    override suspend fun revokeAll(runId: String, reason: StopReason) {
-        location.revokeAll(runId, reason)
-        sensors.revokeAll(runId, reason)
-        camera.revokeAll(runId, reason)
-        audio.revokeAll(runId, reason)
+    /**
+     * Releases all hardware channels concurrently so slow teardown on one channel
+     * (e.g. guest GPS cleanup) never delays camera or microphone release.
+     */
+    override suspend fun revokeAll(runId: String, reason: StopReason) = coroutineScope {
+        launch { location.revokeAll(runId, reason) }
+        launch { sensors.revokeAll(runId, reason) }
+        launch { camera.revokeAll(runId, reason) }
+        launch { audio.revokeAll(runId, reason) }
+        Unit
     }
 
     override fun metricsSnapshot(): Map<BridgeChannel, HardwareChannelMetrics> = buildMap {

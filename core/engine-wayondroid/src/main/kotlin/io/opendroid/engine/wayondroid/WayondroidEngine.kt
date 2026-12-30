@@ -289,9 +289,10 @@ class WayondroidEngine(
                 val status = WayondroidHelperProtocol.parseStatus(statusReply.payload)
                 status.state == "stopped" || status.state == "idle" || status.state == "none"
             } else {
-                // Helper only rejects status with unknown/not found if instance isn't registered;
-                // accept only if stop/kill itself succeeded.
-                stopReply.ok
+                // Only treat an explicit "not found / unknown instance" response as stopped;
+                // never treat transport timeouts or disconnected replies as confirmed shutdown.
+                val msg = statusReply.payload.lowercase()
+                stopReply.ok && (msg.contains("not found") || msg.contains("unknown") || msg.contains("no such"))
             }
 
             if (!confirmedStopped) {

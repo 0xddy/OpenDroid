@@ -1,0 +1,49 @@
+# OpenDroid 可复现构建清单（Build Manifest）
+
+本文档列出 OpenDroid 开发预览版的锁定源码提交、工具链版本、源码构建范围与设备原厂依赖边界（对应 [OpenDroid-PRD.md](./OpenDroid-PRD.md) §1 与 [OpenDroid-DEV.md](./OpenDroid-DEV.md) §9）。
+
+## 1. 源码与子模块基线
+
+| 组件 | 仓库 | 锁定分支 / 提交 | 许可协议 |
+| --- | --- | --- | --- |
+| OpenDroid 主仓库 | `https://github.com/0xddy/OpenDroid` | `main`（参见 `git rev-parse HEAD`） | GNU GPL v3.0 |
+| Wayondroid Fork 子模块（`third_party/wayondroid`） | `https://github.com/0xddy/wayondroid` | `opendroid/rootless-compat` @ `10fd8b473d0cbbf20bfe3796d1a3a0ed7a9d3185` | GNU GPL v3.0（`tawcroot` 为 MIT） |
+| Wayondroid 上游基线 | `https://github.com/yoro1836/wayondroid` | `99f64b19a62500f03ee3b82175fe06ebcf54299c` | GNU GPL v3.0 |
+
+Fork 补丁明细与上游合入追踪见 [patches/wayondroid/INDEX.md](../patches/wayondroid/INDEX.md)（P01 `netemu.c` 套接字缓冲区权限回退、P02 `syscalls_fs.c` Android 16 `trace_marker` SELinux 兼容）。
+
+## 2. 锁定工具链版本
+
+| 工具 | 锁定版本 | 说明 |
+| --- | --- | --- |
+| JDK | OpenJDK 17 | Gradle 与 Kotlin/JVM 编译工具链 |
+| Gradle | `8.11.1` | 通过仓库内 `gradlew` 管理 |
+| Android Gradle Plugin | `8.10.1` | 定义于 `gradle/libs.versions.toml` |
+| Kotlin | `2.1.21` | JVM / Android / Compose 编译器插件 |
+| Android SDK | `compileSdk = 36`、`minSdk = 29`、`targetSdk = 36` | `platforms;android-36`、`build-tools;36.0.0` |
+| Android NDK | `27.3.13750724` | 交叉编译 `libtawcroot.so`、`libbinderd.so` 及 7 个 CMake 原生产物 |
+| CMake | `3.22.1` | 构建 `:core:engine-wayondroid` 原生组件 |
+| Python | Python 3.9+ | 运行 `scripts/build_tawcroot.py` 与 `scripts/pack_vrom.py` |
+
+## 3. 源码构建产物与外部依赖边界
+
+### 由本仓库公开源码直接构建
+
+- **宿主 APK**：`app-debug.apk`（`io.opendroid.app`），内含 9 个 ARM64 原生二进制（`libvine_runtime.so`、`libvine_helper.so`、`libtawcroot.so`、`libbinderd.so`、`libvine_wl.so`、`libvine_lmkd.so`、`libvine_pulse.so`、`libvine_gralloc.so`、`libvine_vold_shim.so`），无需单独安装 Wayondroid。
+- **验收测试 APK**：`probe-debug.apk`（`io.opendroid.probe`），用于真机与容器对比测试（R03、R05–R08）。
+- **Guest 容器端桥接参考组件**：`guest/hals/sensors/opendroid_sensors_bridge.cpp`。
+
+### 由用户本地或宿主机提供（不随 APK 分发）
+
+- **容器 Android 13 镜像（`.vrom`）**：基于 Waydroid 官方发布的 LineageOS 20 `waydroid_arm64_only` VANILLA `system.img` 与 MAINLINE `vendor.img`，可通过 `scripts/pack_vrom.py` 打包为 `.vrom` 离线导入。
+- **宿主手机系统与驱动**：ARM64、4 KB 内存页、Android 14–17 系统内核与厂商 GPU/相机/音频/传感器 HAL。
+
+## 4. 从空目录复现构建
+
+```bash
+git clone --recursive https://github.com/0xddy/OpenDroid.git
+cd OpenDroid
+bash scripts/verify_all.sh
+```
+
+说明：功能复现（所有单测通过、9 个 ARM64 `.so` 打包完整、Manifest 无上游泄漏、构建前后子模块干净、容器可独立启动）与二进制逐字节一致分开记录。

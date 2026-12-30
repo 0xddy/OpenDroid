@@ -42,6 +42,16 @@ class BridgeWireProtocolTest {
         assertTrue(badVersion is BridgeDecodeResult.Rejected)
         assertEquals(EngineErrorCode.UNSUPPORTED, (badVersion as BridgeDecodeResult.Rejected).errorCode)
 
+        // Missing protocol version rejected with UNSUPPORTED (no implicit v1 default)
+        val missingVersion = BridgeWireProtocol.decode("""{"type":"OPEN","runId":"run-17"}""", "run-17")
+        assertTrue(missingVersion is BridgeDecodeResult.Rejected)
+        assertEquals(EngineErrorCode.UNSUPPORTED, (missingVersion as BridgeDecodeResult.Rejected).errorCode)
+
+        // Blank runId rejected with STALE_SESSION when expectedRunId is enforced
+        val blankRun = BridgeWireProtocol.decode("""{"version":1,"type":"OPEN"}""", "run-17")
+        assertTrue(blankRun is BridgeDecodeResult.Rejected)
+        assertEquals(EngineErrorCode.STALE_SESSION, (blankRun as BridgeDecodeResult.Rejected).errorCode)
+
         // Oversized payload rejected with UNSUPPORTED
         val huge = "x".repeat(BridgeWireProtocol.MAX_LINE_BYTES + 16)
         val oversize = BridgeWireProtocol.decode(huge, "run-17")

@@ -87,7 +87,6 @@ data class HardwareChannelMetrics(
     val deliveredSamples: Long = 0L,
     val droppedSamples: Long = 0L,
     val staleDroppedCount: Long = 0L,
-    val samplesAfterRevoke: Long = 0L,
     val lastReleaseDurationMs: Long = 0L,
     val maxReleaseDurationMs: Long = 0L,
     val lastErrorCode: EngineErrorCode? = null,

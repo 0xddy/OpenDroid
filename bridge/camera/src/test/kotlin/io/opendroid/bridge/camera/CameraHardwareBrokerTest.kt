@@ -83,7 +83,7 @@ class CameraHardwareBrokerTest {
         // Photo capture succeeds
         assertTrue(broker.capturePhoto(granted.sessionId).isSuccess)
 
-        // Simulate CLOSE_TIMEOUT -> reports CLOSE_TIMEOUT and blocks subsequent opens
+        // Simulate CLOSE_TIMEOUT -> reports CLOSE_TIMEOUT and blocks while close still fails, then recovers when close succeeds
         source.failCloseWithTimeout = true
         val closeTimeout = broker.close(granted.sessionId, StopReason.BACKGROUNDED)
         assertFalse(closeTimeout.released)
@@ -91,5 +91,16 @@ class CameraHardwareBrokerTest {
 
         val blocked = broker.open(OpenRequest(id, run1, BridgeChannel.CAMERA))
         assertEquals(EngineErrorCode.CLOSE_TIMEOUT, (blocked as OpenResult.Rejected).errorCode)
+
+        // Recovery once hardware close succeeds
+        source.failCloseWithTimeout = false
+        val recovered = broker.open(OpenRequest(id, run1, BridgeChannel.CAMERA))
+        assertTrue(recovered is OpenResult.Granted)
+
+        // Authoritative background pause prevents reopening even when sharing policy remains true
+        perms.setHardwarePausedForBackground(id, true)
+        broker.revokeAll(run1.value, StopReason.BACKGROUNDED)
+        val pausedOpen = broker.open(OpenRequest(id, run1, BridgeChannel.CAMERA))
+        assertEquals(EngineErrorCode.REVOKED, (pausedOpen as OpenResult.Rejected).errorCode)
     }
 }

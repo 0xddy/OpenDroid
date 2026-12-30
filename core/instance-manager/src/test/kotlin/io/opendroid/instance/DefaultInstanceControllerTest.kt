@@ -723,39 +723,102 @@ class DefaultInstanceControllerTest {
             engine.emitEvent(EngineEvent(InstanceId("inst-hw"), RunId(runId), EngineStage.BOOT_COMPLETED, bootCompleted = true))
             controller.submit(InstanceCommand.MarkFirstFrame("op-frame", "inst-hw", runId))
 
-            // Enable Location + Motion
+            // Enable Location + Motion + Camera:
+            // Controller opens only proactive Location session; Motion/Camera remain owned by guest clients so Camera is never stolen as BUSY.
             val enable = controller.submit(
                 InstanceCommand.UpdateHardwareShares(
                     "op-hw-1",
                     "inst-hw",
-                    io.opendroid.permission.HardwareSharePolicy(location = true, motionSensors = true),
+                    io.opendroid.permission.HardwareSharePolicy(location = true, motionSensors = true, camera = true),
                 ),
             )
             assertTrue(enable.accepted)
-            assertTrue(BridgeChannel.LOCATION in broker.openedChannels)
-            assertTrue(BridgeChannel.MOTION_SENSORS in broker.openedChannels)
+            assertEquals(listOf(BridgeChannel.LOCATION), broker.openedChannels)
 
             // Disable only Location -> revokes only Location channel without touching Motion
             controller.submit(
                 InstanceCommand.UpdateHardwareShares(
                     "op-hw-2",
                     "inst-hw",
-                    io.opendroid.permission.HardwareSharePolicy(location = false, motionSensors = true),
+                    io.opendroid.permission.HardwareSharePolicy(location = false, motionSensors = true, camera = true),
                 ),
             )
             assertTrue(broker.revokedChannels.any { it.first == BridgeChannel.LOCATION && it.second == StopReason.USER_DISABLED })
             assertFalse(broker.revokedChannels.any { it.first == BridgeChannel.MOTION_SENSORS })
 
-            // Backgrounding revokes active run and marks paused waiting for explicit user resume
+            // Re-enable Location and test background pause -> sets authoritative permission pause flag & revokes run
+            controller.submit(
+                InstanceCommand.UpdateHardwareShares(
+                    "op-hw-3",
+                    "inst-hw",
+                    io.opendroid.permission.HardwareSharePolicy(location = true, motionSensors = true, camera = true),
+                ),
+            )
             controller.submit(InstanceCommand.PauseHardwareForBackground("op-bg", "inst-hw"))
             assertTrue(controller.observe("inst-hw").value.hardwarePausedForBackground)
             assertTrue(broker.revokedRuns.any { it.first == runId && it.second == StopReason.BACKGROUNDED })
 
-            // Explicit user resume re-opens enabled channels and clears paused state
+            // Explicit user resume re-opens controller-owned Location session and clears paused state
             broker.openedChannels.clear()
             controller.submit(InstanceCommand.ResumeHardwareAfterForeground("op-fg", "inst-hw"))
             assertFalse(controller.observe("inst-hw").value.hardwarePausedForBackground)
-            assertEquals(listOf(BridgeChannel.MOTION_SENSORS), broker.openedChannels)
+            assertEquals(listOf(BridgeChannel.LOCATION), broker.openedChannels)
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun delayedFirstFrameCannotReverseFailedStopAndIncompatibleRootWriteIsBlocked() = runTest(UnconfinedTestDispatcher()) {
+        val root = Files.createTempDirectory("opendroid-test-p1-reg").toFile()
+        try {
+            val engine = FakeEngine()
+            val controller = DefaultInstanceController(
+                engine = engine,
+                imageManager = DefaultImageManager(),
+                permissions = PermissionPolicyManager(),
+                hardwareBroker = RecordingHardwareBroker(),
+                instancesRootDir = root,
+                hostEnvironmentProvider = { HostImageEnvironment(setOf("arm64-v8a"), 4096, 10L * 1024 * 1024 * 1024) },
+                scope = backgroundScope,
+            )
+
+            // 1) Delayed MarkFirstFrame after failed stop must NOT revert STOPPING to RUNNING
+            writeSeedMetadata(
+                root,
+                InstanceMetadata(
+                    instanceId = "inst-stop-guard",
+                    name = "停机防回退",
+                    imageSha256 = "abc",
+                    imageDisplayName = "OpenDroid13",
+                    androidVersion = "13",
+                    apiLevel = 33,
+                    createdAtMs = 1000L,
+                ),
+            )
+            // 2) Incompatible v99 metadata with extra future field must not be rewritten by SetContainerRootEnabled
+            val futureDir = File(root, "inst-v99").apply { mkdirs() }
+            val v99Json = """{"instanceId":"inst-v99","name":"Future","instanceFormatVersion":99,"imageSha256":"abc","imageDisplayName":"OD","androidVersion":"14","apiLevel":34,"createdAtMs":1000,"futureField":"keep-me"}"""
+            val v99File = File(futureDir, DefaultInstanceController.METADATA_FILENAME).apply { writeText(v99Json) }
+
+            controller.loadExistingInstances()
+            controller.submit(InstanceCommand.Start("op-s1", "inst-stop-guard"))
+            val runId = controller.observe("inst-stop-guard").value.activeRunId!!
+            engine.emitEvent(EngineEvent(InstanceId("inst-stop-guard"), RunId(runId), EngineStage.BOOT_COMPLETED, bootCompleted = true))
+
+            engine.failNextStop.set(true)
+            val failedStop = controller.submit(InstanceCommand.Stop("op-stop-fail", "inst-stop-guard"))
+            assertFalse(failedStop.accepted)
+            assertEquals(InstanceStatus.STOPPING, controller.observe("inst-stop-guard").value.status)
+
+            val lateFrame = controller.submit(InstanceCommand.MarkFirstFrame("op-late-frame", "inst-stop-guard", runId))
+            assertFalse(lateFrame.accepted)
+            assertEquals(InstanceStatus.STOPPING, controller.observe("inst-stop-guard").value.status)
+
+            val rootWrite = controller.submit(InstanceCommand.SetContainerRootEnabled("op-v99-root", "inst-v99", enabled = true))
+            assertFalse(rootWrite.accepted)
+            assertEquals(EngineErrorCode.INSTANCE_INCOMPATIBLE, rootWrite.errorCode)
+            assertEquals(v99Json, v99File.readText())
         } finally {
             root.deleteRecursively()
         }

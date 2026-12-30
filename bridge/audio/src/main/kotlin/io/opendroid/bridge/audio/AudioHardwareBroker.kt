@@ -60,6 +60,7 @@ class AudioHardwareBroker(
     private val lock = Mutex()
     private val sessions = ConcurrentHashMap<String, ActiveMicSession>()
     private val sessionSeq = AtomicLong(0L)
+    private val acquisitionGen = AtomicLong(0L)
     private val framesRead = AtomicLong(0L)
     private val staleDropped = AtomicLong(0L)
 
@@ -109,6 +110,11 @@ class AudioHardwareBroker(
         }
 
         return lock.withLock {
+            if (permissions.isHardwarePausedForBackground(request.instanceId)) {
+                lastErrorCode = EngineErrorCode.REVOKED
+                statusMessage = "切回后台已释放麦克风，请返回前台手动恢复"
+                return@withLock OpenResult.Rejected(EngineErrorCode.REVOKED, retryable = true, message = statusMessage)
+            }
             if (!permissions.hardwareSharePolicy(request.instanceId).microphone) {
                 lastErrorCode = EngineErrorCode.DENIED
                 statusMessage = "宿主未开启麦克风共享"
@@ -134,11 +140,12 @@ class AudioHardwareBroker(
             val isFirst = sessions.isEmpty()
 
             if (isFirst) {
+                val gen = acquisitionGen.incrementAndGet()
                 acceptingAudio = true
                 val started = micSource.startCapture(
                     sampleRateHz = requestedRate,
                     onSamplesRead = { frames, _ ->
-                        if (acceptingAudio && sessions.isNotEmpty()) {
+                        if (acceptingAudio && acquisitionGen.get() == gen && sessions.isNotEmpty()) {
                             framesRead.addAndGet(frames.toLong())
                             if (micSource.isMicrophoneMuted()) {
                                 statusMessage = "麦克风已被系统静音（未采集真实语音）"
@@ -212,7 +219,6 @@ class AudioHardwareBroker(
             deliveredSamples = framesRead.get(),
             droppedSamples = 0L,
             staleDroppedCount = staleDropped.get(),
-            samplesAfterRevoke = 0L,
             lastReleaseDurationMs = lastReleaseDurationMs,
             maxReleaseDurationMs = maxReleaseDurationMs,
             lastErrorCode = lastErrorCode,
@@ -223,6 +229,7 @@ class AudioHardwareBroker(
 
     private fun stopMicLocked(reason: StopReason): Long {
         val startNs = System.nanoTime()
+        acquisitionGen.incrementAndGet()
         acceptingAudio = false
         activeRunId = null
         runCatching { micSource.stopCapture() }

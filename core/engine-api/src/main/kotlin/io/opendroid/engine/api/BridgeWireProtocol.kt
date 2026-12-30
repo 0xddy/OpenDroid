@@ -15,7 +15,7 @@ import kotlinx.serialization.json.Json
  */
 @Serializable
 data class BridgeWireMessage(
-    val version: Int = BridgeWireProtocol.PROTOCOL_VERSION,
+    val version: Int = -1,
     val type: String,
     val runId: String = "",
     val sessionId: String = "",
@@ -66,7 +66,10 @@ object BridgeWireProtocol {
         encodeDefaults = true
     }
 
-    fun encode(msg: BridgeWireMessage): String = json.encodeToString(msg)
+    fun encode(msg: BridgeWireMessage): String {
+        val outgoing = if (msg.version <= 0) msg.copy(version = PROTOCOL_VERSION) else msg
+        return json.encodeToString(outgoing)
+    }
 
     fun decode(line: String, expectedRunId: String? = null): BridgeDecodeResult {
         val bytes = line.toByteArray(Charsets.UTF_8)
@@ -84,13 +87,13 @@ object BridgeWireProtocol {
         if (msg.version != PROTOCOL_VERSION) {
             return BridgeDecodeResult.Rejected(
                 EngineErrorCode.UNSUPPORTED,
-                "不支持的硬件通道协议版本：v${msg.version}（期望 v$PROTOCOL_VERSION）",
+                "不支持或缺少硬件通道协议版本：v${msg.version}（期望 v$PROTOCOL_VERSION）",
             )
         }
-        if (expectedRunId != null && msg.runId.isNotBlank() && msg.runId != expectedRunId) {
+        if (expectedRunId != null && (msg.runId.isBlank() || msg.runId != expectedRunId)) {
             return BridgeDecodeResult.Rejected(
                 EngineErrorCode.STALE_SESSION,
-                "忽略旧运行编号消息（${msg.runId}）",
+                "缺少或过期的运行编号（${msg.runId.ifBlank { "empty" }}）",
             )
         }
         return BridgeDecodeResult.Valid(msg)

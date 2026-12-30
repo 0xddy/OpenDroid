@@ -324,7 +324,8 @@ private fun VromPreviewCard(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("镜像校验通过（R01 预览）", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text("镜像清单与兼容性检查通过（R01 预览）", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text("说明：解包创建阶段将对 system.img / vendor.img 逐文件校验 SHA-256。", style = MaterialTheme.typography.bodySmall)
                     Text("镜像名称：${ins.manifest.displayName}")
                     Text("容器系统：Android ${ins.manifest.androidVersion} (API ${ins.manifest.apiLevel}) · 类型：${ins.manifest.kind}")
                     Text("支持架构：${ins.manifest.supportedAbis.joinToString()}")
@@ -702,6 +703,7 @@ private fun InstanceDetailScreen(
                         Text("允许容器内按应用申请 Root", modifier = Modifier.weight(1f))
                         Switch(
                             checked = state.containerRootEnabled,
+                            enabled = state.status != InstanceStatus.INCOMPATIBLE,
                             onCheckedChange = { vm.setContainerRoot(instanceId, it) },
                         )
                     }
@@ -866,8 +868,9 @@ private fun InstanceDetailScreen(
                             TextButton(onClick = { vm.loadSanitizedReport(instanceId) }) { Text("刷新") }
                             TextButton(
                                 onClick = {
-                                    vm.loadSanitizedReport(instanceId)
-                                    exportReport.launch("opendroid-diagnostic-${vm.capabilities.engineCommitShort}.txt")
+                                    if (vm.snapshotSanitizedReportForExport()) {
+                                        exportReport.launch("opendroid-diagnostic-${vm.capabilities.engineCommitShort}.txt")
+                                    }
                                 },
                             ) { Text("确认导出") }
                         }
@@ -956,7 +959,8 @@ private fun ContainerDisplayScreen(
                             guestHeight = stats.height
                         }
                         guestFrames = stats.guestFrames
-                        if (stats.guestFrames > 0L && !firstFrameMarked) {
+                        // Require an actual frame drawn to the host Surface before marking first frame rendered.
+                        if (stats.framesDrawn > 0L && !firstFrameMarked) {
                             firstFrameMarked = true
                             state.activeRunId?.let { runId ->
                                 vm.markFirstFrame(instanceId, runId)
@@ -1109,7 +1113,10 @@ private fun ContainerDisplayScreen(
                     color = Color.White,
                 )
             }
-            TextButton(onClick = onBack) {
+            TextButton(onClick = {
+                vm.onHostBackgrounded()
+                onBack()
+            }) {
                 Text("回宿主", color = Color.White)
             }
             IconButton(onClick = {
@@ -1243,8 +1250,9 @@ private fun AboutScreen(
                         Text("脱敏诊断报告预览", style = MaterialTheme.typography.titleSmall)
                         Button(
                             onClick = {
-                                vm.loadSanitizedReport(null)
-                                exportReport.launch("opendroid-report-${vm.capabilities.engineCommitShort}.txt")
+                                if (vm.snapshotSanitizedReportForExport()) {
+                                    exportReport.launch("opendroid-report-${vm.capabilities.engineCommitShort}.txt")
+                                }
                             },
                         ) { Text("确认并导出") }
                     }

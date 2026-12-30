@@ -25,7 +25,9 @@ import io.opendroid.permission.HardwareSharePolicy
 import io.opendroid.permission.RootGrantRecord
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -85,6 +87,12 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
     private val _hardwareMetrics = MutableStateFlow<Map<BridgeChannel, HardwareChannelMetrics>>(emptyMap())
     val hardwareMetrics: StateFlow<Map<BridgeChannel, HardwareChannelMetrics>> = _hardwareMetrics.asStateFlow()
 
+    private val previewGeneration = AtomicLong(0L)
+    private var previewJob: Job? = null
+
+    @Volatile
+    private var pendingExportReportText: String? = null
+
     init {
         refreshLocalFiles()
     }
@@ -130,10 +138,14 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
     // --- R01: Preview & Import .vrom ---
 
     fun inspectLocalVrom(vromFile: File) {
+        val gen = previewGeneration.incrementAndGet()
+        previewJob?.cancel()
         cleanupCurrentPreviewTemp()
         _vromPreview.value = VromPreviewState.Inspecting(vromFile.name)
-        viewModelScope.launch(Dispatchers.IO) {
-            when (val result = controller.inspectImage(vromFile)) {
+        previewJob = viewModelScope.launch(Dispatchers.IO) {
+            val result = controller.inspectImage(vromFile)
+            if (previewGeneration.get() != gen) return@launch
+            when (result) {
                 is ImageCheckResult.Valid -> {
                     _vromPreview.value = VromPreviewState.Valid(
                         inspection = result.inspection,
@@ -154,11 +166,14 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun inspectDocumentUri(uri: Uri) {
+        val gen = previewGeneration.incrementAndGet()
+        previewJob?.cancel()
         cleanupCurrentPreviewTemp()
         val displayName = queryDisplayName(uri) ?: "已选镜像.vrom"
         _vromPreview.value = VromPreviewState.Inspecting(displayName)
-        app.appScope.launch(Dispatchers.IO) {
-            val stagedFile = File(app.cacheDir, "preview-${System.currentTimeMillis()}.vrom")
+        previewJob = viewModelScope.launch(Dispatchers.IO) {
+            val stagedFile = File(app.cacheDir, "preview-$gen-${System.currentTimeMillis()}.vrom")
+            var handedOffToState = false
             try {
                 app.contentResolver.openInputStream(uri)?.use { input ->
                     stagedFile.outputStream().buffered(256 * 1024).use { output ->
@@ -166,18 +181,22 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
                     }
                 } ?: throw IllegalStateException("无法打开所选镜像文件")
 
+                if (previewGeneration.get() != gen) return@launch
+
                 when (val result = controller.inspectImage(stagedFile)) {
                     is ImageCheckResult.Valid -> {
+                        if (previewGeneration.get() != gen) return@launch
                         _vromPreview.value = VromPreviewState.Valid(
                             inspection = result.inspection,
                             sourceLabel = "文件选择器：$displayName（原始文件不受影响）",
                             stagedFile = stagedFile,
                             deleteStagedAfterUse = true,
                         )
+                        handedOffToState = true
                     }
 
                     is ImageCheckResult.Invalid -> {
-                        stagedFile.delete()
+                        if (previewGeneration.get() != gen) return@launch
                         _vromPreview.value = VromPreviewState.Invalid(
                             displayLabel = displayName,
                             reason = result.reason,
@@ -185,16 +204,24 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
                     }
                 }
             } catch (e: Exception) {
-                stagedFile.delete()
-                _vromPreview.value = VromPreviewState.Invalid(
-                    displayLabel = displayName,
-                    reason = "读取或校验镜像失败：${e.message}",
-                )
+                if (previewGeneration.get() == gen) {
+                    _vromPreview.value = VromPreviewState.Invalid(
+                        displayLabel = displayName,
+                        reason = "读取或校验镜像失败：${e.message}",
+                    )
+                }
+            } finally {
+                if (!handedOffToState) {
+                    stagedFile.delete()
+                }
             }
         }
     }
 
     fun cancelVromPreview() {
+        previewGeneration.incrementAndGet()
+        previewJob?.cancel()
+        previewJob = null
         cleanupCurrentPreviewTemp()
         _vromPreview.value = null
     }
@@ -594,8 +621,19 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun snapshotSanitizedReportForExport(): Boolean {
+        val current = _sanitizedReportText.value
+        if (current.isBlank()) {
+            _bannerMessage.value = "请先生成脱敏诊断报告预览"
+            return false
+        }
+        pendingExportReportText = current
+        return true
+    }
+
     fun exportSanitizedReport(uri: Uri) {
-        val text = _sanitizedReportText.value
+        val text = pendingExportReportText ?: _sanitizedReportText.value
+        pendingExportReportText = null
         if (text.isBlank()) {
             _bannerMessage.value = "请先生成脱敏诊断报告预览"
             return
@@ -606,7 +644,7 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
                     out.write(text.toByteArray(Charsets.UTF_8))
                     out.flush()
                 } ?: throw IllegalStateException("无法打开目标保存位置")
-                _bannerMessage.value = "已保存脱敏诊断报告（未包含原始日志与隐私信息）"
+                _bannerMessage.value = "已保存预览确认的脱敏诊断报告（未包含原始日志与隐私信息）"
             } catch (e: Exception) {
                 _bannerMessage.value = "保存诊断报告失败：${e.message}"
             }
@@ -642,6 +680,8 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     override fun onCleared() {
+        previewGeneration.incrementAndGet()
+        previewJob?.cancel()
         cleanupCurrentPreviewTemp()
         super.onCleared()
     }

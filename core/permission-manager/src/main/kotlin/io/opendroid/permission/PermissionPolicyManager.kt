@@ -57,6 +57,7 @@ data class HardwareSharePolicy(
 class PermissionPolicyManager {
     private val rootEnabledByInstance = ConcurrentHashMap<String, Boolean>()
     private val sharePolicies = ConcurrentHashMap<String, HardwareSharePolicy>()
+    private val backgroundPaused = ConcurrentHashMap<String, Boolean>()
     private val grants = ConcurrentHashMap<String, MutableList<RootGrantRecord>>()
 
     fun isContainerRootEnabled(instanceId: InstanceId): Boolean =
@@ -78,6 +79,14 @@ class PermissionPolicyManager {
 
     fun disableAllHardwareShares(instanceId: InstanceId) {
         sharePolicies[instanceId.value] = HardwareSharePolicy()
+        backgroundPaused[instanceId.value] = false
+    }
+
+    fun isHardwarePausedForBackground(instanceId: InstanceId): Boolean =
+        backgroundPaused[instanceId.value] == true
+
+    fun setHardwarePausedForBackground(instanceId: InstanceId, paused: Boolean) {
+        backgroundPaused[instanceId.value] = paused
     }
 
     fun grantRoot(record: RootGrantRecord) {

@@ -49,13 +49,18 @@ class LocationHardwareBrokerTest {
         val started = AtomicInteger(0)
         val stopped = AtomicInteger(0)
         val delivered = CopyOnWriteArrayList<LocationSample>()
+        var failStart = false
+        var failSamples = false
 
-        override suspend fun onLocationSessionStarted(instanceId: InstanceId, isCoarseOnly: Boolean) {
+        override suspend fun onLocationSessionStarted(instanceId: InstanceId, isCoarseOnly: Boolean): Result<Unit> {
             started.incrementAndGet()
+            return if (failStart) Result.failure(IllegalStateException("guest setup failed")) else Result.success(Unit)
         }
 
-        override suspend fun onLocationSample(instanceId: InstanceId, sample: LocationSample) {
+        override suspend fun onLocationSample(instanceId: InstanceId, sample: LocationSample): Result<Unit> {
+            if (failSamples) return Result.failure(IllegalStateException("guest inject failed"))
             delivered.add(sample)
+            return Result.success(Unit)
         }
 
         override suspend fun onLocationSessionStopped(instanceId: InstanceId) {
@@ -64,7 +69,7 @@ class LocationHardwareBrokerTest {
     }
 
     @Test
-    fun enforcesHostToggleCoarsePrecisionRefCountAndInstantRevoke() = runTest(UnconfinedTestDispatcher()) {
+    fun enforcesHostTogglePauseGenerationIsolationAndSinkErrors() = runTest(UnconfinedTestDispatcher()) {
         val perms = PermissionPolicyManager()
         val source = FakeLocationSource()
         val sink = RecordingGuestSink()
@@ -86,8 +91,8 @@ class LocationHardwareBrokerTest {
         assertEquals("coarse", g1.negotiatedParams["precision"])
         assertEquals(1, source.startCount.get())
 
-        // Emit real sample -> delivered with isCoarseOnly enforced
-        source.callback?.invoke(
+        val gen1Callback = source.callback!!
+        gen1Callback.invoke(
             LocationSample(31.23, 121.47, 800f, "network", isCoarseOnly = false, timestampMs = 1000L),
         )
         assertEquals(1, sink.delivered.size)
@@ -97,13 +102,27 @@ class LocationHardwareBrokerTest {
         broker.close(g1.sessionId, StopReason.USER_DISABLED)
         assertEquals(0, source.stopCount.get())
 
-        // Revoking run stops hardware immediately; late callbacks are dropped as stale
-        val staleCb = source.callback
+        // Background pause blocks new opens and stops hardware immediately
+        perms.setHardwarePausedForBackground(id, true)
         broker.revokeAll(run1.value, StopReason.BACKGROUNDED)
         assertEquals(1, source.stopCount.get())
         assertEquals(1, sink.stopped.get())
-        staleCb?.invoke(LocationSample(31.24, 121.48, 10f, "gps", false, 2000L))
+        val blockedInBg = broker.open(OpenRequest(id, run1, BridgeChannel.LOCATION))
+        assertTrue(blockedInBg is OpenResult.Rejected)
+        assertEquals(EngineErrorCode.REVOKED, (blockedInBg as OpenResult.Rejected).errorCode)
+
+        // Resume -> new generation starts; old gen1Callback MUST be dropped as stale!
+        perms.setHardwarePausedForBackground(id, false)
+        val g3 = broker.open(OpenRequest(id, run1, BridgeChannel.LOCATION)) as OpenResult.Granted
+        gen1Callback.invoke(LocationSample(31.24, 121.48, 10f, "gps", false, 2000L))
         assertEquals(1, sink.delivered.size)
-        assertEquals(StopReason.BACKGROUNDED, broker.metricsSnapshot()[BridgeChannel.LOCATION]?.pausedReason)
+        assertTrue(broker.metricsSnapshot()[BridgeChannel.LOCATION]!!.staleDroppedCount >= 1L)
+
+        // Failed guest sample injection must NOT increment deliveredSamples
+        sink.failSamples = true
+        source.callback?.invoke(LocationSample(31.25, 121.49, 10f, "gps", false, 3000L))
+        assertEquals(1L, broker.metricsSnapshot()[BridgeChannel.LOCATION]!!.deliveredSamples)
+        assertTrue(broker.metricsSnapshot()[BridgeChannel.LOCATION]!!.droppedSamples >= 1L)
+        broker.close(g3.sessionId, StopReason.USER_DISABLED)
     }
 }

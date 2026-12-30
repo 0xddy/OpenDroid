@@ -139,7 +139,8 @@ class OpenDroidApplication : Application() {
                 val running = list.firstOrNull { it.isActive }
                 if (running != null) {
                     val runId = running.activeRunId
-                    if (runId != null) {
+                    // Only publish bridge descriptor after bootCompleted (post-provisioning) so rootless/data is never created early.
+                    if (runId != null && running.bootCompleted) {
                         hardwareBridgeServer.startForRun(running.instanceId, runId)
                     }
                     val name = running.metadata?.name ?: running.instanceId

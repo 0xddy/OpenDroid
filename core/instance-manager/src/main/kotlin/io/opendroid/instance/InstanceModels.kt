@@ -147,7 +147,7 @@ data class SanitizedDiagnosticReport(
     val desktopReadyDurationMs: Long? = null,
     val activeHardwareShareCount: Int = 0,
     val maxHardwareReleaseMs: Long? = null,
-    val samplesAfterRevoke: Long = 0L,
+    val staleHardwareDroppedCount: Long = 0L,
     val containerRootEnabled: Boolean = false,
     val generatedAtMs: Long = System.currentTimeMillis(),
 ) {
@@ -183,7 +183,7 @@ data class SanitizedDiagnosticReport(
             appendLine("已启用硬件共享数: $activeHardwareShareCount")
             if (maxHardwareReleaseMs != null) {
                 appendLine("硬件最大释放耗时: ${maxHardwareReleaseMs} ms")
-                appendLine("撤权后残留样本数: $samplesAfterRevoke")
+                appendLine("硬件过期样本丢弃数: $staleHardwareDroppedCount")
             }
             appendLine("容器内 Root 开关: ${if (containerRootEnabled) "已开启" else "已关闭"}")
         }

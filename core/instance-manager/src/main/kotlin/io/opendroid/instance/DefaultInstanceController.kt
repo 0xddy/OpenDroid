@@ -77,6 +77,9 @@ class DefaultInstanceController(
     private val locks = ConcurrentHashMap<String, Mutex>()
     private val states = ConcurrentHashMap<String, MutableStateFlow<InstanceState>>()
     private val eventCollectors = ConcurrentHashMap<String, Job>()
+    private val inFlightInstallRuns = ConcurrentHashMap<String, String>()
+    private val controllerLocationSessions = ConcurrentHashMap<String, String>()
+    private val bootStartMonotonicNs = ConcurrentHashMap<String, Long>()
     private val runCounter = AtomicLong(0L)
     private val allStatesFlow = MutableStateFlow<List<InstanceState>>(emptyList())
 
@@ -261,7 +264,7 @@ class DefaultInstanceController(
         val meta = state?.metadata
         val hwMetrics = hardwareBroker.metricsSnapshot()
         val maxRel = hwMetrics.values.map { it.maxReleaseDurationMs }.maxOrNull()?.takeIf { it > 0L }
-        val afterRevokeTotal = hwMetrics.values.sumOf { it.samplesAfterRevoke }
+        val staleDroppedTotal = hwMetrics.values.sumOf { it.staleDroppedCount }
         return SanitizedDiagnosticReport(
             appVersion = hostInfo.appVersion,
             versionCode = hostInfo.versionCode,
@@ -289,7 +292,7 @@ class DefaultInstanceController(
             desktopReadyDurationMs = state?.bootTimings?.desktopReadyDurationMs,
             activeHardwareShareCount = state?.hardwareShares?.activeChannels()?.size ?: 0,
             maxHardwareReleaseMs = maxRel,
-            samplesAfterRevoke = afterRevokeTotal,
+            staleHardwareDroppedCount = staleDroppedTotal,
             containerRootEnabled = state?.containerRootEnabled ?: false,
         )
     }
@@ -527,9 +530,12 @@ class DefaultInstanceController(
             writeMetadata(instanceDir, updatedMeta)
 
             val id = InstanceId(cmd.instanceId)
-            // Invalidate any previous run grants and apply persisted container root toggle on fresh start (R04 / R11).
+            // Invalidate any previous run grants, clear background pause, and apply persisted root toggle on fresh start.
             permissions.invalidateRunGrants(id)
+            permissions.setHardwarePausedForBackground(id, false)
             permissions.setContainerRootEnabled(id, updatedMeta.containerRootEnabled)
+            controllerLocationSessions.remove(cmd.instanceId)
+            bootStartMonotonicNs[cmd.instanceId] = System.nanoTime()
 
             val runId = RunId("run-${runCounter.incrementAndGet()}-${UUID.randomUUID().toString().take(8)}")
             updateState(cmd.instanceId) {
@@ -546,6 +552,8 @@ class DefaultInstanceController(
                     errorCode = null,
                     errorMessage = null,
                     metadata = updatedMeta,
+                    hardwarePausedForBackground = false,
+                    hardwarePausedNotice = null,
                     containerRootEnabled = updatedMeta.containerRootEnabled,
                     containerRootPendingRestart = false,
                     activeRootGrants = emptyList(),
@@ -590,7 +598,11 @@ class DefaultInstanceController(
     private suspend fun handleStop(cmd: InstanceCommand.Stop): OperationReceipt {
         return lockFor(cmd.instanceId).withLock {
             val current = stateFlowFor(cmd.instanceId).value
-            if (!current.isActive && current.status != InstanceStatus.STOPPING && current.activeRunId == null) {
+            val needsStop = current.isActive ||
+                current.status == InstanceStatus.STOPPING ||
+                current.status == InstanceStatus.INTERRUPTED ||
+                current.activeRunId != null
+            if (!needsStop) {
                 return@withLock OperationReceipt(cmd.operationId, accepted = true, message = "容器已处于停止状态")
             }
 
@@ -604,6 +616,8 @@ class DefaultInstanceController(
                 )
             }
 
+            permissions.setHardwarePausedForBackground(id, false)
+            controllerLocationSessions.remove(cmd.instanceId)
             if (runIdStr != null) {
                 hardwareBroker.revokeAll(runIdStr, StopReason.INSTANCE_STOPPING)
             }
@@ -683,6 +697,28 @@ class DefaultInstanceController(
                     errorCode = EngineErrorCode.BUSY,
                 )
             }
+            if (inFlightInstallRuns.containsKey(cmd.instanceId)) {
+                return@withLock OperationReceipt(
+                    cmd.operationId,
+                    accepted = false,
+                    message = "正在安装 APK，请等待完成后再删除实例",
+                    errorCode = EngineErrorCode.BUSY,
+                )
+            }
+            if (current.status == InstanceStatus.INTERRUPTED) {
+                // Reconcile interrupted instance with engine before deleting files on disk.
+                try {
+                    engine.stop(InstanceId(cmd.instanceId), RunId("interrupted-reconcile"))
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    return@withLock OperationReceipt(
+                        cmd.operationId,
+                        accepted = false,
+                        message = "无法确认中断实例进程已全部退出，请先点击停止再删除：${e.message}",
+                        errorCode = EngineErrorCode.STOP_FAILED,
+                    )
+                }
+            }
 
             val id = InstanceId(cmd.instanceId)
             val instanceDir = resolveInstanceDir(cmd.instanceId)
@@ -725,14 +761,17 @@ class DefaultInstanceController(
     private suspend fun handleMarkFirstFrame(cmd: InstanceCommand.MarkFirstFrame): OperationReceipt {
         return lockFor(cmd.instanceId).withLock {
             val current = stateFlowFor(cmd.instanceId).value
-            if (current.activeRunId != cmd.runId) {
-                return@withLock OperationReceipt(cmd.operationId, accepted = false, message = "忽略过期运行编号的首帧事件")
+            if (current.status == InstanceStatus.STOPPING || current.activeRunId != cmd.runId) {
+                return@withLock OperationReceipt(cmd.operationId, accepted = false, message = "忽略过期或停机中的首帧事件")
             }
             val now = System.currentTimeMillis()
+            val monotonicElapsedMs = bootStartMonotonicNs[cmd.instanceId]?.let { startNs ->
+                ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(0L)
+            }
             val updatedTimings = current.bootTimings.copy(
                 firstFrameAtMs = current.bootTimings.firstFrameAtMs ?: now,
-                desktopReadyDurationMs = if (current.bootCompleted && current.bootTimings.startedAtMs > 0L) {
-                    current.bootTimings.desktopReadyDurationMs ?: (now - current.bootTimings.startedAtMs)
+                desktopReadyDurationMs = if (current.bootCompleted) {
+                    current.bootTimings.desktopReadyDurationMs ?: monotonicElapsedMs
                 } else {
                     current.bootTimings.desktopReadyDurationMs
                 },
@@ -766,54 +805,86 @@ class DefaultInstanceController(
     }
 
     private suspend fun handleInstallApk(cmd: InstanceCommand.InstallApk): OperationReceipt {
-        val current = stateFlowFor(cmd.instanceId).value
-        if (!current.isActive || !current.bootCompleted) {
-            return OperationReceipt(
-                cmd.operationId,
-                accepted = false,
-                message = "请先等待容器启动完成后再安装 APK",
-                errorCode = EngineErrorCode.BUSY,
-            )
+        val capturedRunId = lockFor(cmd.instanceId).withLock {
+            val current = stateFlowFor(cmd.instanceId).value
+            val runId = current.activeRunId
+            if (!current.isActive || !current.bootCompleted || runId == null || current.status == InstanceStatus.STOPPING) {
+                return OperationReceipt(
+                    cmd.operationId,
+                    accepted = false,
+                    message = "请先等待容器启动完成后再安装 APK",
+                    errorCode = EngineErrorCode.BUSY,
+                )
+            }
+            if (inFlightInstallRuns.putIfAbsent(cmd.instanceId, runId) != null) {
+                return OperationReceipt(
+                    cmd.operationId,
+                    accepted = false,
+                    message = "已有 APK 正在安装中，请等待完成",
+                    errorCode = EngineErrorCode.BUSY,
+                )
+            }
+            runId
         }
-        val apkFile = File(cmd.apkPath)
-        if (!apkFile.isFile || !apkFile.canRead()) {
-            return OperationReceipt(
-                cmd.operationId,
-                accepted = false,
-                message = "APK 文件不存在或无法读取",
-                errorCode = EngineErrorCode.INSTALL_FAILED,
-            )
-        }
-        val id = InstanceId(cmd.instanceId)
-        val result = try {
-            engine.installApk(id, apkFile.absolutePath, cmd.expectedPackageName)
-        } catch (e: Exception) {
-            if (e is CancellationException) throw e
-            return OperationReceipt(
-                cmd.operationId,
-                accepted = false,
-                message = "安装 APK 失败：${e.message}",
-                errorCode = EngineErrorCode.INSTALL_FAILED,
-            )
-        }
-        if (!result.success) {
-            return OperationReceipt(
-                cmd.operationId,
-                accepted = false,
-                message = result.message.ifBlank { "容器系统未能完成 APK 安装" },
-                errorCode = EngineErrorCode.INSTALL_FAILED,
-            )
-        }
-        val apps = runCatching { engine.listApps(id) }.getOrNull()
-        if (apps != null) {
-            lockFor(cmd.instanceId).withLock {
-                if (stateFlowFor(cmd.instanceId).value.isActive) {
-                    updateState(cmd.instanceId) { it.copy(installedApps = apps) }
+
+        try {
+            val apkFile = File(cmd.apkPath)
+            if (!apkFile.isFile || !apkFile.canRead()) {
+                return OperationReceipt(
+                    cmd.operationId,
+                    accepted = false,
+                    message = "APK 文件不存在或无法读取",
+                    errorCode = EngineErrorCode.INSTALL_FAILED,
+                )
+            }
+            val id = InstanceId(cmd.instanceId)
+            val result = try {
+                engine.installApk(id, apkFile.absolutePath, cmd.expectedPackageName)
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                return OperationReceipt(
+                    cmd.operationId,
+                    accepted = false,
+                    message = "安装 APK 失败：${e.message}",
+                    errorCode = EngineErrorCode.INSTALL_FAILED,
+                )
+            }
+
+            // Re-validate run identity under instance lock so a concurrent Stop/Restart invalidates obsolete install results.
+            val stillSameRun = lockFor(cmd.instanceId).withLock {
+                val nowState = stateFlowFor(cmd.instanceId).value
+                nowState.isActive && nowState.activeRunId == capturedRunId
+            }
+            if (!stillSameRun) {
+                return OperationReceipt(
+                    cmd.operationId,
+                    accepted = false,
+                    message = "容器在安装期间已停止或重启，本次安装结果已作废",
+                    errorCode = EngineErrorCode.STALE_SESSION,
+                )
+            }
+            if (!result.success) {
+                return OperationReceipt(
+                    cmd.operationId,
+                    accepted = false,
+                    message = result.message.ifBlank { "容器系统未能完成 APK 安装" },
+                    errorCode = EngineErrorCode.INSTALL_FAILED,
+                )
+            }
+            val apps = runCatching { engine.listApps(id) }.getOrNull()
+            if (apps != null) {
+                lockFor(cmd.instanceId).withLock {
+                    val nowState = stateFlowFor(cmd.instanceId).value
+                    if (nowState.isActive && nowState.activeRunId == capturedRunId) {
+                        updateState(cmd.instanceId) { it.copy(installedApps = apps) }
+                    }
                 }
             }
+            val pkgHint = result.packageName?.let { "（$it）" }.orEmpty()
+            return OperationReceipt(cmd.operationId, accepted = true, message = "APK 安装成功$pkgHint")
+        } finally {
+            inFlightInstallRuns.remove(cmd.instanceId, capturedRunId)
         }
-        val pkgHint = result.packageName?.let { "（$it）" }.orEmpty()
-        return OperationReceipt(cmd.operationId, accepted = true, message = "APK 安装成功$pkgHint")
     }
 
     private suspend fun handleRefreshApps(cmd: InstanceCommand.RefreshApps): OperationReceipt {
@@ -865,29 +936,39 @@ class DefaultInstanceController(
             if (runId != null) {
                 val removed = previous.activeChannels() - cmd.policy.activeChannels()
                 for (ch in removed) {
+                    if (ch == BridgeChannel.LOCATION) {
+                        controllerLocationSessions.remove(cmd.instanceId)?.let { sid ->
+                            hardwareBroker.close(sid, StopReason.USER_DISABLED)
+                        }
+                    }
                     hardwareBroker.revokeChannel(runId, ch, StopReason.USER_DISABLED)
                 }
-                val added = cmd.policy.activeChannels() - previous.activeChannels()
-                if (state.isActive && state.bootCompleted && !state.hardwarePausedForBackground) {
-                    for (ch in added) {
-                        when (val res = hardwareBroker.open(OpenRequest(id, RunId(runId), ch))) {
-                            is OpenResult.Granted -> Unit
-                            is OpenResult.Rejected -> {
-                                // Revert toggle if rejected due to missing permission or unsupported device
-                                val reverted = disableChannel(permissions.hardwareSharePolicy(id), ch)
-                                permissions.updateHardwareSharePolicy(id, reverted)
-                                messages.add(res.message)
-                            }
-                        }
+
+                // Separate host share permission from guest acquisition:
+                // - Motion/Camera/Audio sessions are owned by guest bridge clients so host toggles never steal Camera's slot.
+                // - Location uses proactive host->guest injection, so the controller explicitly tracks its own sessionId.
+                if (cmd.policy.location &&
+                    !previous.location &&
+                    state.isActive &&
+                    state.bootCompleted &&
+                    !permissions.isHardwarePausedForBackground(id)
+                ) {
+                    ensureControllerLocationSessionLocked(cmd.instanceId, runId)?.let { errMsg ->
+                        permissions.updateHardwareSharePolicy(id, permissions.hardwareSharePolicy(id).copy(location = false))
+                        messages.add(errMsg)
                     }
                 }
             }
+
             val finalPolicy = permissions.hardwareSharePolicy(id)
+            if (finalPolicy.activeChannels().isEmpty()) {
+                permissions.setHardwarePausedForBackground(id, false)
+            }
             updateState(cmd.instanceId) {
                 it.copy(
                     hardwareShares = finalPolicy,
-                    hardwarePausedForBackground = if (finalPolicy.activeChannels().isEmpty()) false else it.hardwarePausedForBackground,
-                    hardwarePausedNotice = if (finalPolicy.activeChannels().isEmpty()) null else it.hardwarePausedNotice,
+                    hardwarePausedForBackground = permissions.isHardwarePausedForBackground(id),
+                    hardwarePausedNotice = if (permissions.isHardwarePausedForBackground(id)) it.hardwarePausedNotice else null,
                     hardwareMetrics = hardwareBroker.metricsSnapshot(),
                 )
             }
@@ -903,6 +984,7 @@ class DefaultInstanceController(
         return lockFor(cmd.instanceId).withLock {
             val id = InstanceId(cmd.instanceId)
             permissions.disableAllHardwareShares(id)
+            controllerLocationSessions.remove(cmd.instanceId)
             stateFlowFor(cmd.instanceId).value.activeRunId?.let { runId ->
                 hardwareBroker.revokeAll(runId, StopReason.USER_DISABLED)
             }
@@ -920,12 +1002,16 @@ class DefaultInstanceController(
 
     private suspend fun handlePauseHardwareForBackground(cmd: InstanceCommand.PauseHardwareForBackground): OperationReceipt {
         return lockFor(cmd.instanceId).withLock {
+            val id = InstanceId(cmd.instanceId)
             val state = stateFlowFor(cmd.instanceId).value
             val runId = state.activeRunId ?: return@withLock OperationReceipt(cmd.operationId, accepted = true)
             val activeChannels = state.hardwareShares.activeChannels()
             if (activeChannels.isEmpty()) {
                 return@withLock OperationReceipt(cmd.operationId, accepted = true)
             }
+            // Authoritatively block all broker opens BEFORE revoking existing sessions so no channel can reopen in background.
+            permissions.setHardwarePausedForBackground(id, true)
+            controllerLocationSessions.remove(cmd.instanceId)
             hardwareBroker.revokeAll(runId, StopReason.BACKGROUNDED)
             updateState(cmd.instanceId) {
                 it.copy(
@@ -943,16 +1029,13 @@ class DefaultInstanceController(
             val id = InstanceId(cmd.instanceId)
             val state = stateFlowFor(cmd.instanceId).value
             val runId = state.activeRunId
+            permissions.setHardwarePausedForBackground(id, false)
             val policy = permissions.hardwareSharePolicy(id)
             val failures = mutableListOf<String>()
-            if (runId != null && state.isActive && state.bootCompleted) {
-                for (ch in policy.activeChannels()) {
-                    val res = hardwareBroker.open(OpenRequest(id, RunId(runId), ch))
-                    if (res is OpenResult.Rejected) {
-                        val reverted = disableChannel(permissions.hardwareSharePolicy(id), ch)
-                        permissions.updateHardwareSharePolicy(id, reverted)
-                        failures.add(res.message)
-                    }
+            if (runId != null && state.isActive && state.bootCompleted && policy.location) {
+                ensureControllerLocationSessionLocked(cmd.instanceId, runId)?.let { errMsg ->
+                    permissions.updateHardwareSharePolicy(id, permissions.hardwareSharePolicy(id).copy(location = false))
+                    failures.add(errMsg)
                 }
             }
             updateState(cmd.instanceId) {
@@ -971,24 +1054,34 @@ class DefaultInstanceController(
         }
     }
 
-    private fun disableChannel(policy: HardwareSharePolicy, channel: BridgeChannel): HardwareSharePolicy =
-        when (channel) {
-            BridgeChannel.LOCATION -> policy.copy(location = false)
-            BridgeChannel.MOTION_SENSORS -> policy.copy(motionSensors = false)
-            BridgeChannel.CAMERA -> policy.copy(camera = false)
-            BridgeChannel.AUDIO_INPUT -> policy.copy(microphone = false)
-            BridgeChannel.AUDIO_OUTPUT -> policy
+    private suspend fun ensureControllerLocationSessionLocked(instanceId: String, runId: String): String? {
+        if (controllerLocationSessions.containsKey(instanceId)) return null
+        return when (val res = hardwareBroker.open(OpenRequest(InstanceId(instanceId), RunId(runId), BridgeChannel.LOCATION))) {
+            is OpenResult.Granted -> {
+                controllerLocationSessions[instanceId] = res.sessionId
+                null
+            }
+
+            is OpenResult.Rejected -> res.message
         }
+    }
 
     private suspend fun handleSetRoot(cmd: InstanceCommand.SetContainerRootEnabled): OperationReceipt {
         return lockFor(cmd.instanceId).withLock {
             val id = InstanceId(cmd.instanceId)
             val current = stateFlowFor(cmd.instanceId).value
             val instanceDir = resolveInstanceDir(cmd.instanceId)
-            val updatedMeta = (readMetadata(instanceDir) ?: current.metadata)?.copy(
-                containerRootEnabled = cmd.enabled,
-            )
-            if (updatedMeta != null && instanceDir.isDirectory) {
+            val diskMeta = readMetadata(instanceDir)
+            if (diskMeta == null || checkCompatibility(diskMeta, engine.capabilities()) != null) {
+                return@withLock OperationReceipt(
+                    cmd.operationId,
+                    accepted = false,
+                    message = "实例元数据缺失或格式不兼容，已拒绝修改配置并保留原文件",
+                    errorCode = EngineErrorCode.INSTANCE_INCOMPATIBLE,
+                )
+            }
+            val updatedMeta = diskMeta.copy(containerRootEnabled = cmd.enabled)
+            if (instanceDir.isDirectory) {
                 writeMetadata(instanceDir, updatedMeta)
             }
 
@@ -1083,6 +1176,13 @@ class DefaultInstanceController(
             if (current.activeRunId == null || current.activeRunId != event.runId.value) {
                 return@withLock
             }
+            // While STOPPING, ignore nonterminal startup/readiness/pause callbacks so a failed stop cannot revert to RUNNING.
+            if (current.status == InstanceStatus.STOPPING &&
+                event.stage != EngineStage.STOPPED &&
+                event.stage != EngineStage.FAILED
+            ) {
+                return@withLock
+            }
 
             when (event.stage) {
                 EngineStage.PREPARING -> updateState(instanceId) {
@@ -1106,14 +1206,24 @@ class DefaultInstanceController(
                 EngineStage.BOOT_COMPLETED, EngineStage.READY -> {
                     val now = System.currentTimeMillis()
                     val alreadyHasFrame = current.firstFrameRendered
+                    val monotonicElapsedMs = bootStartMonotonicNs[instanceId]?.let { startNs ->
+                        ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(0L)
+                    }
                     val updatedTimings = current.bootTimings.copy(
                         bootCompletedAtMs = current.bootTimings.bootCompletedAtMs ?: now,
-                        desktopReadyDurationMs = if (alreadyHasFrame && current.bootTimings.startedAtMs > 0L) {
-                            current.bootTimings.desktopReadyDurationMs ?: (now - current.bootTimings.startedAtMs)
+                        desktopReadyDurationMs = if (alreadyHasFrame) {
+                            current.bootTimings.desktopReadyDurationMs ?: monotonicElapsedMs
                         } else {
                             current.bootTimings.desktopReadyDurationMs
                         },
                     )
+                    val id = InstanceId(instanceId)
+                    // Start controller-owned Location injection if user enabled Location before boot finished.
+                    if (permissions.hardwareSharePolicy(id).location && !permissions.isHardwarePausedForBackground(id)) {
+                        ensureControllerLocationSessionLocked(instanceId, event.runId.value)?.let {
+                            permissions.updateHardwareSharePolicy(id, permissions.hardwareSharePolicy(id).copy(location = false))
+                        }
+                    }
                     val instanceDir = resolveInstanceDir(instanceId)
                     val meta = if (alreadyHasFrame) {
                         current.metadata?.copy(
@@ -1139,6 +1249,8 @@ class DefaultInstanceController(
                                 "Android 13 系统服务已启动，等待首帧画面…"
                             },
                             metadata = meta ?: it.metadata,
+                            hardwareShares = permissions.hardwareSharePolicy(id),
+                            hardwareMetrics = hardwareBroker.metricsSnapshot(),
                         )
                     }
                 }

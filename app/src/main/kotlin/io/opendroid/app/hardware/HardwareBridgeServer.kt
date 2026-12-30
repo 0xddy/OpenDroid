@@ -12,10 +12,11 @@ import io.opendroid.engine.api.OpenRequest
 import io.opendroid.engine.api.OpenResult
 import io.opendroid.engine.api.RunId
 import io.opendroid.engine.api.StopReason
-import java.io.BufferedReader
+import java.io.BufferedInputStream
 import java.io.BufferedWriter
+import java.io.ByteArrayOutputStream
 import java.io.File
-import java.io.InputStreamReader
+import java.io.InputStream
 import java.io.OutputStreamWriter
 import java.net.InetAddress
 import java.net.ServerSocket
@@ -24,13 +25,15 @@ import java.util.concurrent.CopyOnWriteArraySet
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 
 /**
- * Per-run loopback hardware bridge server implementing BridgeWireProtocol v1 (docs/OpenDroid-DEV.md §5–§6).
+ * Per-run IPv4 loopback hardware bridge server implementing BridgeWireProtocol v1 (docs/OpenDroid-DEV.md §5–§6).
  *
- * Publishes an ephemeral loopback port + runId descriptor inside the guest's /data/local/tmp
- * (no PII/coordinates) so guest HAL services and Probe can open verified, run-scoped hardware sessions.
+ * - Only publishes its descriptor after rootless/data exists (post-provisioning), never creating guest data dirs early.
+ * - Tracks and closes all accepted client sockets on stop() so blocked reads and forwarding collectors never leak.
+ * - Enforces bounded line reading (MAX_LINE_BYTES) while streaming from the socket.
  */
 class HardwareBridgeServer(
     private val broker: CompositeHardwareBroker,
@@ -38,6 +41,7 @@ class HardwareBridgeServer(
     private val scope: CoroutineScope,
 ) {
     private val lock = Any()
+    private val activeClients = CopyOnWriteArraySet<Socket>()
     private var serverSocket: ServerSocket? = null
     private var acceptJob: Job? = null
     private var descriptorFile: File? = null
@@ -47,6 +51,9 @@ class HardwareBridgeServer(
     fun startForRun(instanceId: String, runId: String) {
         synchronized(lock) {
             if (activeInstanceId == instanceId && activeRunId == runId && serverSocket != null) return
+            // Guard against creating rootless/data before Wayondroid provisioning has created rootfs.stamp.
+            val guestDataDir = File(instancesDir, "$instanceId/rootless/data")
+            if (!guestDataDir.isDirectory) return
             stopLocked()
 
             val ipv4Loopback = InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))
@@ -56,7 +63,7 @@ class HardwareBridgeServer(
             activeInstanceId = instanceId
             activeRunId = runId
 
-            val tmpDir = File(instancesDir, "$instanceId/rootless/data/local/tmp").apply { mkdirs() }
+            val tmpDir = File(guestDataDir, "local/tmp").apply { mkdirs() }
             val desc = File(tmpDir, DESCRIPTOR_FILENAME)
             runCatching {
                 desc.writeText(
@@ -69,6 +76,7 @@ class HardwareBridgeServer(
             acceptJob = scope.launch(Dispatchers.IO) {
                 while (!socket.isClosed) {
                     val client = runCatching { socket.accept() }.getOrNull() ?: break
+                    activeClients.add(client)
                     launch(Dispatchers.IO) { handleClient(client, instanceId, runId) }
                 }
             }
@@ -88,6 +96,10 @@ class HardwareBridgeServer(
         acceptJob = null
         runCatching { serverSocket?.close() }
         serverSocket = null
+        for (client in activeClients) {
+            runCatching { client.close() }
+        }
+        activeClients.clear()
         descriptorFile?.let { runCatching { it.delete() } }
         descriptorFile = null
     }
@@ -96,7 +108,6 @@ class HardwareBridgeServer(
         val ownedSessions = CopyOnWriteArraySet<String>()
         val writeLock = Any()
         var writer: BufferedWriter? = null
-        val streamJobs = mutableListOf<Job>()
 
         fun sendMessage(msg: BridgeWireMessage) {
             synchronized(writeLock) {
@@ -109,228 +120,308 @@ class HardwareBridgeServer(
         }
 
         try {
-            socket.soTimeout = 0
-            val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.UTF_8))
-            writer = BufferedWriter(OutputStreamWriter(socket.getOutputStream(), Charsets.UTF_8))
+            coroutineScope {
+                val input = BufferedInputStream(socket.getInputStream())
+                writer = BufferedWriter(OutputStreamWriter(socket.getOutputStream(), Charsets.UTF_8))
 
-            // Forward real-time samples belonging to sessions opened by this client
-            streamJobs += scope.launch(Dispatchers.IO) {
-                broker.location.routedSamples.collect { routed ->
-                    if (routed.runId == runId && routed.sessionId in ownedSessions) {
-                        sendMessage(
-                            BridgeWireMessage(
-                                type = BridgeWireProtocol.TYPE_LOCATION,
-                                runId = runId,
-                                sessionId = routed.sessionId,
-                                channel = BridgeChannel.LOCATION,
-                                sequence = routed.sequence,
-                                location = routed.sample,
-                            ),
-                        )
+                // Child coroutines scoped strictly to this client handler lifecycle
+                val locJob = launch(Dispatchers.IO) {
+                    broker.location.routedSamples.collect { routed ->
+                        if (routed.runId == runId && routed.sessionId in ownedSessions && broker.isSessionActive(routed.sessionId)) {
+                            sendMessage(
+                                BridgeWireMessage(
+                                    version = BridgeWireProtocol.PROTOCOL_VERSION,
+                                    type = BridgeWireProtocol.TYPE_LOCATION,
+                                    runId = runId,
+                                    sessionId = routed.sessionId,
+                                    channel = BridgeChannel.LOCATION,
+                                    sequence = routed.sequence,
+                                    location = routed.sample,
+                                ),
+                            )
+                        }
                     }
                 }
-            }
-            streamJobs += scope.launch(Dispatchers.IO) {
-                broker.sensors.routedSamples.collect { routed ->
-                    if (routed.runId == runId && routed.sessionId in ownedSessions) {
-                        sendMessage(
-                            BridgeWireMessage(
-                                type = BridgeWireProtocol.TYPE_MOTION,
-                                runId = runId,
-                                sessionId = routed.sessionId,
-                                channel = BridgeChannel.MOTION_SENSORS,
-                                sequence = routed.sequence,
-                                motion = routed.sample,
-                            ),
-                        )
+                val motionJob = launch(Dispatchers.IO) {
+                    broker.sensors.routedSamples.collect { routed ->
+                        if (routed.runId == runId && routed.sessionId in ownedSessions && broker.isSessionActive(routed.sessionId)) {
+                            sendMessage(
+                                BridgeWireMessage(
+                                    version = BridgeWireProtocol.PROTOCOL_VERSION,
+                                    type = BridgeWireProtocol.TYPE_MOTION,
+                                    runId = runId,
+                                    sessionId = routed.sessionId,
+                                    channel = BridgeChannel.MOTION_SENSORS,
+                                    sequence = routed.sequence,
+                                    motion = routed.sample,
+                                ),
+                            )
+                        }
                     }
                 }
-            }
-            streamJobs += scope.launch(Dispatchers.IO) {
-                broker.camera.routedFrames.collect { routed ->
-                    if (routed.runId == runId && routed.sessionId in ownedSessions) {
-                        sendMessage(
-                            BridgeWireMessage(
-                                type = BridgeWireProtocol.TYPE_CAMERA_FRAME,
-                                runId = runId,
-                                sessionId = routed.sessionId,
-                                channel = BridgeChannel.CAMERA,
-                                sequence = routed.frame.sequence,
-                                cameraFrame = routed.frame,
-                            ),
-                        )
+                val camJob = launch(Dispatchers.IO) {
+                    broker.camera.routedFrames.collect { routed ->
+                        if (routed.runId == runId && routed.sessionId in ownedSessions && broker.isSessionActive(routed.sessionId)) {
+                            sendMessage(
+                                BridgeWireMessage(
+                                    version = BridgeWireProtocol.PROTOCOL_VERSION,
+                                    type = BridgeWireProtocol.TYPE_CAMERA_FRAME,
+                                    runId = runId,
+                                    sessionId = routed.sessionId,
+                                    channel = BridgeChannel.CAMERA,
+                                    sequence = routed.frame.sequence,
+                                    cameraFrame = routed.frame,
+                                ),
+                            )
+                        }
                     }
                 }
-            }
 
-            while (!socket.isClosed) {
-                val line = reader.readLine() ?: break
-                when (val decoded = BridgeWireProtocol.decode(line, expectedRunId = runId)) {
-                    is BridgeDecodeResult.Rejected -> {
-                        sendMessage(
-                            BridgeWireMessage(
-                                type = BridgeWireProtocol.TYPE_ACK,
-                                runId = runId,
-                                ok = false,
-                                errorCode = decoded.errorCode,
-                                message = decoded.reason,
-                            ),
-                        )
-                    }
+                try {
+                    while (!socket.isClosed) {
+                        val lineResult = readBoundedLine(input, BridgeWireProtocol.MAX_LINE_BYTES) ?: break
+                        if (lineResult.isFailure) {
+                            sendMessage(
+                                BridgeWireMessage(
+                                    version = BridgeWireProtocol.PROTOCOL_VERSION,
+                                    type = BridgeWireProtocol.TYPE_ACK,
+                                    runId = runId,
+                                    ok = false,
+                                    errorCode = EngineErrorCode.UNSUPPORTED,
+                                    message = lineResult.exceptionOrNull()?.message ?: "控制消息超长",
+                                ),
+                            )
+                            break
+                        }
+                        val line = lineResult.getOrThrow()
+                        when (val decoded = BridgeWireProtocol.decode(line, expectedRunId = runId)) {
+                            is BridgeDecodeResult.Rejected -> {
+                                sendMessage(
+                                    BridgeWireMessage(
+                                        version = BridgeWireProtocol.PROTOCOL_VERSION,
+                                        type = BridgeWireProtocol.TYPE_ACK,
+                                        runId = runId,
+                                        ok = false,
+                                        errorCode = decoded.errorCode,
+                                        message = decoded.reason,
+                                    ),
+                                )
+                            }
 
-                    is BridgeDecodeResult.Valid -> {
-                        val msg = decoded.message
-                        when (msg.type) {
-                            BridgeWireProtocol.TYPE_OPEN -> {
-                                val ch = msg.channel
-                                if (ch == null) {
-                                    sendMessage(
-                                        BridgeWireMessage(
-                                            type = BridgeWireProtocol.TYPE_ACK,
-                                            runId = runId,
-                                            ok = false,
-                                            errorCode = EngineErrorCode.UNSUPPORTED,
-                                            message = "缺少通道字段",
-                                        ),
-                                    )
-                                } else {
-                                    val result = broker.open(
-                                        OpenRequest(
-                                            instanceId = InstanceId(instanceId),
-                                            runId = RunId(runId),
-                                            channel = ch,
-                                            requestedRateHz = msg.requestedRateHz,
-                                            parameters = msg.params,
-                                        ),
-                                    )
-                                    when (result) {
-                                        is OpenResult.Granted -> {
-                                            ownedSessions.add(result.sessionId)
+                            is BridgeDecodeResult.Valid -> {
+                                val msg = decoded.message
+                                when (msg.type) {
+                                    BridgeWireProtocol.TYPE_OPEN -> {
+                                        val ch = msg.channel
+                                        if (ch == null) {
                                             sendMessage(
                                                 BridgeWireMessage(
+                                                    version = BridgeWireProtocol.PROTOCOL_VERSION,
                                                     type = BridgeWireProtocol.TYPE_ACK,
                                                     runId = runId,
-                                                    sessionId = result.sessionId,
-                                                    channel = ch,
-                                                    ok = true,
-                                                    params = result.negotiatedParams,
-                                                    cameraCaps = if (ch == BridgeChannel.CAMERA) broker.camera.availableLenses() else emptyList(),
-                                                    audioStatus = if (ch == BridgeChannel.AUDIO_INPUT) broker.audio.currentAudioInputSnapshot() else null,
+                                                    ok = false,
+                                                    errorCode = EngineErrorCode.UNSUPPORTED,
+                                                    message = "缺少通道字段",
                                                 ),
                                             )
-                                        }
+                                        } else {
+                                            val result = broker.open(
+                                                OpenRequest(
+                                                    instanceId = InstanceId(instanceId),
+                                                    runId = RunId(runId),
+                                                    channel = ch,
+                                                    requestedRateHz = msg.requestedRateHz,
+                                                    parameters = msg.params,
+                                                ),
+                                            )
+                                            when (result) {
+                                                is OpenResult.Granted -> {
+                                                    ownedSessions.add(result.sessionId)
+                                                    sendMessage(
+                                                        BridgeWireMessage(
+                                                            version = BridgeWireProtocol.PROTOCOL_VERSION,
+                                                            type = BridgeWireProtocol.TYPE_ACK,
+                                                            runId = runId,
+                                                            sessionId = result.sessionId,
+                                                            channel = ch,
+                                                            ok = true,
+                                                            params = result.negotiatedParams,
+                                                            cameraCaps = if (ch == BridgeChannel.CAMERA) broker.camera.availableLenses() else emptyList(),
+                                                            audioStatus = if (ch == BridgeChannel.AUDIO_INPUT) broker.audio.currentAudioInputSnapshot() else null,
+                                                        ),
+                                                    )
+                                                }
 
-                                        is OpenResult.Rejected -> {
+                                                is OpenResult.Rejected -> {
+                                                    sendMessage(
+                                                        BridgeWireMessage(
+                                                            version = BridgeWireProtocol.PROTOCOL_VERSION,
+                                                            type = BridgeWireProtocol.TYPE_ACK,
+                                                            runId = runId,
+                                                            channel = ch,
+                                                            ok = false,
+                                                            errorCode = result.errorCode,
+                                                            retryable = result.retryable,
+                                                            message = result.message,
+                                                        ),
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    BridgeWireProtocol.TYPE_CAMERA_CAPS -> {
+                                        sendMessage(
+                                            BridgeWireMessage(
+                                                version = BridgeWireProtocol.PROTOCOL_VERSION,
+                                                type = BridgeWireProtocol.TYPE_CAMERA_CAPS,
+                                                runId = runId,
+                                                channel = BridgeChannel.CAMERA,
+                                                ok = true,
+                                                cameraCaps = broker.camera.availableLenses(),
+                                            ),
+                                        )
+                                    }
+
+                                    BridgeWireProtocol.TYPE_CAMERA_SWITCH -> {
+                                        if (msg.sessionId !in ownedSessions) {
                                             sendMessage(
                                                 BridgeWireMessage(
+                                                    version = BridgeWireProtocol.PROTOCOL_VERSION,
                                                     type = BridgeWireProtocol.TYPE_ACK,
                                                     runId = runId,
-                                                    channel = ch,
+                                                    sessionId = msg.sessionId,
+                                                    channel = BridgeChannel.CAMERA,
                                                     ok = false,
-                                                    errorCode = result.errorCode,
-                                                    retryable = result.retryable,
-                                                    message = result.message,
+                                                    errorCode = EngineErrorCode.STALE_SESSION,
+                                                    message = "无效或非本连接持有的相机会话",
+                                                ),
+                                            )
+                                        } else {
+                                            val target = msg.params["facing"]
+                                                ?.let { runCatching { CameraLensFacing.valueOf(it.uppercase()) }.getOrNull() }
+                                                ?: CameraLensFacing.FRONT
+                                            val switched = broker.camera.switchLens(msg.sessionId, target)
+                                            sendMessage(
+                                                BridgeWireMessage(
+                                                    version = BridgeWireProtocol.PROTOCOL_VERSION,
+                                                    type = BridgeWireProtocol.TYPE_ACK,
+                                                    runId = runId,
+                                                    sessionId = msg.sessionId,
+                                                    channel = BridgeChannel.CAMERA,
+                                                    ok = switched.isSuccess,
+                                                    errorCode = if (switched.isSuccess) null else EngineErrorCode.BUSY,
+                                                    message = switched.exceptionOrNull()?.message.orEmpty(),
+                                                    params = switched.getOrNull()?.let {
+                                                        mapOf(
+                                                            "cameraId" to it.cameraId,
+                                                            "facing" to it.facing.name,
+                                                            "width" to it.previewWidth.toString(),
+                                                            "height" to it.previewHeight.toString(),
+                                                        )
+                                                    }.orEmpty(),
                                                 ),
                                             )
                                         }
                                     }
-                                }
-                            }
 
-                            BridgeWireProtocol.TYPE_CAMERA_CAPS -> {
-                                sendMessage(
-                                    BridgeWireMessage(
-                                        type = BridgeWireProtocol.TYPE_CAMERA_CAPS,
-                                        runId = runId,
-                                        channel = BridgeChannel.CAMERA,
-                                        ok = true,
-                                        cameraCaps = broker.camera.availableLenses(),
-                                    ),
-                                )
-                            }
-
-                            BridgeWireProtocol.TYPE_CAMERA_SWITCH -> {
-                                val target = msg.params["facing"]
-                                    ?.let { runCatching { CameraLensFacing.valueOf(it.uppercase()) }.getOrNull() }
-                                    ?: CameraLensFacing.FRONT
-                                val switched = broker.camera.switchLens(msg.sessionId, target)
-                                sendMessage(
-                                    BridgeWireMessage(
-                                        type = BridgeWireProtocol.TYPE_ACK,
-                                        runId = runId,
-                                        sessionId = msg.sessionId,
-                                        channel = BridgeChannel.CAMERA,
-                                        ok = switched.isSuccess,
-                                        errorCode = if (switched.isSuccess) null else EngineErrorCode.BUSY,
-                                        message = switched.exceptionOrNull()?.message.orEmpty(),
-                                        params = switched.getOrNull()?.let {
-                                            mapOf(
-                                                "cameraId" to it.cameraId,
-                                                "facing" to it.facing.name,
-                                                "width" to it.previewWidth.toString(),
-                                                "height" to it.previewHeight.toString(),
+                                    BridgeWireProtocol.TYPE_CAMERA_CAPTURE -> {
+                                        if (msg.sessionId !in ownedSessions) {
+                                            sendMessage(
+                                                BridgeWireMessage(
+                                                    version = BridgeWireProtocol.PROTOCOL_VERSION,
+                                                    type = BridgeWireProtocol.TYPE_ACK,
+                                                    runId = runId,
+                                                    sessionId = msg.sessionId,
+                                                    channel = BridgeChannel.CAMERA,
+                                                    ok = false,
+                                                    errorCode = EngineErrorCode.STALE_SESSION,
+                                                    message = "无效或非本连接持有的相机会话",
+                                                ),
                                             )
-                                        }.orEmpty(),
-                                    ),
-                                )
-                            }
+                                        } else {
+                                            val photo = broker.camera.capturePhoto(msg.sessionId)
+                                            sendMessage(
+                                                BridgeWireMessage(
+                                                    version = BridgeWireProtocol.PROTOCOL_VERSION,
+                                                    type = BridgeWireProtocol.TYPE_ACK,
+                                                    runId = runId,
+                                                    sessionId = msg.sessionId,
+                                                    channel = BridgeChannel.CAMERA,
+                                                    ok = photo.isSuccess,
+                                                    message = photo.fold(
+                                                        onSuccess = { "captured_bytes=${it.size}" },
+                                                        onFailure = { it.message ?: "拍照失败" },
+                                                    ),
+                                                    params = photo.getOrNull()?.let { mapOf("jpegBytes" to it.size.toString()) }.orEmpty(),
+                                                ),
+                                            )
+                                        }
+                                    }
 
-                            BridgeWireProtocol.TYPE_CAMERA_CAPTURE -> {
-                                val photo = broker.camera.capturePhoto(msg.sessionId)
-                                sendMessage(
-                                    BridgeWireMessage(
-                                        type = BridgeWireProtocol.TYPE_ACK,
-                                        runId = runId,
-                                        sessionId = msg.sessionId,
-                                        channel = BridgeChannel.CAMERA,
-                                        ok = photo.isSuccess,
-                                        message = photo.fold(
-                                            onSuccess = { "captured_bytes=${it.size}" },
-                                            onFailure = { it.message ?: "拍照失败" },
-                                        ),
-                                        params = photo.getOrNull()?.let { mapOf("jpegBytes" to it.size.toString()) }.orEmpty(),
-                                    ),
-                                )
-                            }
+                                    BridgeWireProtocol.TYPE_AUDIO_STATUS -> {
+                                        sendMessage(
+                                            BridgeWireMessage(
+                                                version = BridgeWireProtocol.PROTOCOL_VERSION,
+                                                type = BridgeWireProtocol.TYPE_AUDIO_STATUS,
+                                                runId = runId,
+                                                channel = BridgeChannel.AUDIO_INPUT,
+                                                ok = true,
+                                                audioStatus = broker.audio.currentAudioInputSnapshot(),
+                                            ),
+                                        )
+                                    }
 
-                            BridgeWireProtocol.TYPE_AUDIO_STATUS -> {
-                                sendMessage(
-                                    BridgeWireMessage(
-                                        type = BridgeWireProtocol.TYPE_AUDIO_STATUS,
-                                        runId = runId,
-                                        channel = BridgeChannel.AUDIO_INPUT,
-                                        ok = true,
-                                        audioStatus = broker.audio.currentAudioInputSnapshot(),
-                                    ),
-                                )
-                            }
-
-                            BridgeWireProtocol.TYPE_CLOSE -> {
-                                ownedSessions.remove(msg.sessionId)
-                                val res = broker.close(msg.sessionId, msg.stopReason ?: StopReason.USER_DISABLED)
-                                sendMessage(
-                                    BridgeWireMessage(
-                                        type = BridgeWireProtocol.TYPE_CLOSE_ACK,
-                                        runId = runId,
-                                        sessionId = msg.sessionId,
-                                        ok = res.released,
-                                        errorCode = res.errorCode,
-                                        releaseDurationMs = res.releaseDurationMs,
-                                    ),
-                                )
+                                    BridgeWireProtocol.TYPE_CLOSE -> {
+                                        ownedSessions.remove(msg.sessionId)
+                                        val res = broker.close(msg.sessionId, msg.stopReason ?: StopReason.USER_DISABLED)
+                                        sendMessage(
+                                            BridgeWireMessage(
+                                                version = BridgeWireProtocol.PROTOCOL_VERSION,
+                                                type = BridgeWireProtocol.TYPE_CLOSE_ACK,
+                                                runId = runId,
+                                                sessionId = msg.sessionId,
+                                                ok = res.released,
+                                                errorCode = res.errorCode,
+                                                releaseDurationMs = res.releaseDurationMs,
+                                            ),
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
+                } finally {
+                    locJob.cancel()
+                    motionJob.cancel()
+                    camJob.cancel()
                 }
             }
         } catch (_: Exception) {
-            // Client disconnected; clean up owned sessions below
+            // Client disconnected or server closed
         } finally {
-            streamJobs.forEach { it.cancel() }
+            activeClients.remove(socket)
             for (sid in ownedSessions) {
                 runCatching { broker.close(sid, StopReason.DISCONNECTED) }
             }
             runCatching { socket.close() }
+        }
+    }
+
+    private fun readBoundedLine(input: InputStream, maxBytes: Int): Result<String>? {
+        val out = ByteArrayOutputStream(256)
+        while (true) {
+            val b = input.read()
+            if (b < 0) {
+                return if (out.size() == 0) null else Result.success(out.toString(Charsets.UTF_8.name()))
+            }
+            if (b == '\n'.code) {
+                return Result.success(out.toString(Charsets.UTF_8.name()).trimEnd('\r'))
+            }
+            if (out.size() >= maxBytes) {
+                return Result.failure(IllegalStateException("控制消息超过 ${maxBytes} B 上限"))
+            }
+            out.write(b)
         }
     }
 

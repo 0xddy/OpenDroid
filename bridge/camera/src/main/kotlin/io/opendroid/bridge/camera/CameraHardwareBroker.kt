@@ -78,7 +78,6 @@ class CameraHardwareBroker(
     private val deliveredCount = AtomicLong(0L)
     private val droppedCount = AtomicLong(0L)
     private val staleDroppedCount = AtomicLong(0L)
-    private val afterRevokeCount = AtomicLong(0L)
 
     @Volatile
     private var activeSession: ActiveCameraSession? = null
@@ -107,6 +106,8 @@ class CameraHardwareBroker(
     private val frameFlow = MutableSharedFlow<RoutedCameraFrame>(extraBufferCapacity = MAX_BUFFERED_FRAMES)
     val routedFrames: SharedFlow<RoutedCameraFrame> = frameFlow.asSharedFlow()
 
+    fun hasActiveSession(sessionId: String): Boolean = activeSession?.sessionId == sessionId
+
     fun availableLenses(): List<CameraLensInfo> =
         if (source.hasCameraPermission()) source.enumerateLenses() else emptyList()
 
@@ -115,6 +116,11 @@ class CameraHardwareBroker(
             return OpenResult.Rejected(EngineErrorCode.UNSUPPORTED, retryable = false, message = "通道不匹配")
         }
         return lock.withLock {
+            if (permissions.isHardwarePausedForBackground(request.instanceId)) {
+                lastErrorCode = EngineErrorCode.REVOKED
+                statusMessage = "切回后台已释放相机，请返回前台手动恢复"
+                return@withLock OpenResult.Rejected(EngineErrorCode.REVOKED, retryable = true, message = statusMessage)
+            }
             if (!permissions.hardwareSharePolicy(request.instanceId).camera) {
                 lastErrorCode = EngineErrorCode.DENIED
                 statusMessage = "宿主未开启相机共享"
@@ -126,9 +132,15 @@ class CameraHardwareBroker(
                 return@withLock OpenResult.Rejected(EngineErrorCode.DENIED, retryable = false, message = statusMessage)
             }
             if (closeTimedOut) {
-                lastErrorCode = EngineErrorCode.CLOSE_TIMEOUT
-                statusMessage = "上一次相机释放超时，正在等待设备恢复"
-                return@withLock OpenResult.Rejected(EngineErrorCode.CLOSE_TIMEOUT, retryable = true, message = statusMessage)
+                // Attempt recovery close so a previous CLOSE_TIMEOUT does not wedge camera forever once released.
+                val recovery = source.closeLens(CLOSE_TIMEOUT_MS)
+                if (recovery.isSuccess) {
+                    closeTimedOut = false
+                } else {
+                    lastErrorCode = EngineErrorCode.CLOSE_TIMEOUT
+                    statusMessage = "上一次相机释放超时，设备尚未恢复"
+                    return@withLock OpenResult.Rejected(EngineErrorCode.CLOSE_TIMEOUT, retryable = true, message = statusMessage)
+                }
             }
             if (activeSession != null) {
                 lastErrorCode = EngineErrorCode.BUSY
@@ -263,7 +275,6 @@ class CameraHardwareBroker(
             deliveredSamples = deliveredCount.get(),
             droppedSamples = droppedCount.get(),
             staleDroppedCount = staleDroppedCount.get(),
-            samplesAfterRevoke = afterRevokeCount.get(),
             lastReleaseDurationMs = lastReleaseDurationMs,
             maxReleaseDurationMs = maxReleaseDurationMs,
             lastErrorCode = lastErrorCode,

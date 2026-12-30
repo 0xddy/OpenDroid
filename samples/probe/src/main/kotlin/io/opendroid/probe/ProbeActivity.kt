@@ -252,63 +252,68 @@ class ProbeActivity : Activity() {
         bridgeRunning.set(true)
         sensorView.text = "\n[R06 硬件桥] 正在连接宿主运动传感器桥（50 Hz）…"
         Thread {
+            var localSocket: Socket? = null
             try {
                 val desc = JSONObject(descFile.readText())
                 val host = desc.getString("host")
                 val port = desc.getInt("port")
                 val runId = desc.getString("runId")
                 val sock = Socket(host, port)
+                localSocket = sock
                 bridgeSocket = sock
-                val writer = BufferedWriter(OutputStreamWriter(sock.getOutputStream(), Charsets.UTF_8))
-                val reader = BufferedReader(InputStreamReader(sock.getInputStream(), Charsets.UTF_8))
+                sock.use { s ->
+                    val writer = BufferedWriter(OutputStreamWriter(s.getOutputStream(), Charsets.UTF_8))
+                    val reader = BufferedReader(InputStreamReader(s.getInputStream(), Charsets.UTF_8))
 
-                val openJson = JSONObject()
-                    .put("version", 1)
-                    .put("type", "OPEN")
-                    .put("runId", runId)
-                    .put("channel", "MOTION_SENSORS")
-                    .put("requestedRateHz", 50)
-                writer.write(openJson.toString())
-                writer.newLine()
-                writer.flush()
+                    val openJson = JSONObject()
+                        .put("version", 1)
+                        .put("type", "OPEN")
+                        .put("runId", runId)
+                        .put("channel", "MOTION_SENSORS")
+                        .put("requestedRateHz", 50)
+                    writer.write(openJson.toString())
+                    writer.newLine()
+                    writer.flush()
 
-                var count = 0
-                while (bridgeRunning.get()) {
-                    val line = reader.readLine() ?: break
-                    val msg = JSONObject(line)
-                    val type = msg.optString("type")
-                    if (type == "ACK" && !msg.optBoolean("ok", false)) {
-                        val reason = msg.optString("message", "被拒绝")
-                        val code = msg.optString("errorCode", "DENIED")
-                        runOnUiThread { sensorView.text = "\n[R06 硬件桥] 拒绝 [$code]：$reason" }
-                        break
-                    }
-                    if (type == "MOTION") {
-                        count++
-                        val m = msg.optJSONObject("motion") ?: continue
-                        val seq = msg.optLong("sequence")
-                        val text = String.format(
-                            Locale.ROOT,
-                            "\n[R06 硬件桥] seq=%d #%d %s (%.3f, %.3f, %.3f) %s ts=%d",
-                            seq,
-                            count,
-                            m.optString("sensor"),
-                            m.optDouble("x"),
-                            m.optDouble("y"),
-                            m.optDouble("z"),
-                            m.optString("unit"),
-                            m.optLong("timestampNs"),
-                        )
-                        runOnUiThread { sensorView.text = text }
+                    var count = 0
+                    while (bridgeRunning.get() && bridgeSocket === s) {
+                        val line = reader.readLine() ?: break
+                        val msg = JSONObject(line)
+                        val type = msg.optString("type")
+                        if (type == "ACK" && !msg.optBoolean("ok", false)) {
+                            val reason = msg.optString("message", "被拒绝")
+                            val code = msg.optString("errorCode", "DENIED")
+                            runOnUiThread { sensorView.text = "\n[R06 硬件桥] 拒绝 [$code]：$reason" }
+                            break
+                        }
+                        if (type == "MOTION") {
+                            count++
+                            val m = msg.optJSONObject("motion") ?: continue
+                            val seq = msg.optLong("sequence")
+                            val text = String.format(
+                                Locale.ROOT,
+                                "\n[R06 硬件桥] seq=%d #%d %s (%.3f, %.3f, %.3f) %s ts=%d",
+                                seq,
+                                count,
+                                m.optString("sensor"),
+                                m.optDouble("x"),
+                                m.optDouble("y"),
+                                m.optDouble("z"),
+                                m.optString("unit"),
+                                m.optLong("timestampNs"),
+                            )
+                            runOnUiThread { sensorView.text = text }
+                        }
                     }
                 }
             } catch (e: Exception) {
-                if (bridgeRunning.get()) {
+                if (bridgeRunning.get() && bridgeSocket === localSocket) {
                     runOnUiThread { sensorView.text = "\n[R06 硬件桥] 连接中断：${e.message}" }
                 }
             } finally {
-                runCatching { bridgeSocket?.close() }
-                bridgeSocket = null
+                if (localSocket != null && bridgeSocket === localSocket) {
+                    bridgeSocket = null
+                }
             }
         }.start()
     }

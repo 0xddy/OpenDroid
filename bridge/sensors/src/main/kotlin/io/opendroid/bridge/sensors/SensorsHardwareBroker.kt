@@ -49,8 +49,8 @@ data class RoutedMotionSample(
 /**
  * Gyroscope & accelerometer host hardware broker (R06, docs/OpenDroid-DEV.md §5).
  *
- * - Controlled by independent host motion toggle (no Android runtime dialog required).
- * - Uses bounded event queue dropping oldest samples on congestion and counting drops.
+ * - Controlled by independent host motion toggle & background pause state.
+ * - Uses generation-tagged bounded queue dropping oldest samples on congestion.
  * - Preserves device axes, units (rad/s & m/s^2), and raw SensorEvent.timestamp nanoseconds.
  */
 class SensorsHardwareBroker(
@@ -69,6 +69,7 @@ class SensorsHardwareBroker(
     private val sessions = ConcurrentHashMap<String, ActiveSession>()
     private val sessionSeq = AtomicLong(0L)
     private val sampleSeq = AtomicLong(0L)
+    private val acquisitionGen = AtomicLong(0L)
 
     @Volatile
     private var activeRunId: String? = null
@@ -79,7 +80,7 @@ class SensorsHardwareBroker(
     @Volatile
     private var negotiatedRateHz: Int = 0
 
-    private var queue = Channel<MotionSample>(capacity = QUEUE_CAPACITY, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    private var queue: Channel<MotionSample>? = null
     private var deliveryJob: Job? = null
 
     private val sampleFlow = MutableSharedFlow<RoutedMotionSample>(extraBufferCapacity = 128)
@@ -89,7 +90,6 @@ class SensorsHardwareBroker(
     private val deliveredCount = AtomicLong(0L)
     private val droppedCount = AtomicLong(0L)
     private val staleDroppedCount = AtomicLong(0L)
-    private val afterRevokeCount = AtomicLong(0L)
 
     @Volatile
     private var lastReleaseDurationMs: Long = 0L
@@ -106,11 +106,18 @@ class SensorsHardwareBroker(
     @Volatile
     private var statusMessage: String = "未开启"
 
+    fun hasActiveSession(sessionId: String): Boolean = sessions.containsKey(sessionId)
+
     override suspend fun open(request: OpenRequest): OpenResult {
         if (request.channel != BridgeChannel.MOTION_SENSORS) {
             return OpenResult.Rejected(EngineErrorCode.UNSUPPORTED, retryable = false, message = "通道不匹配")
         }
         return lock.withLock {
+            if (permissions.isHardwarePausedForBackground(request.instanceId)) {
+                lastErrorCode = EngineErrorCode.REVOKED
+                statusMessage = "切回后台已暂停运动传感器，请返回前台手动恢复"
+                return@withLock OpenResult.Rejected(EngineErrorCode.REVOKED, retryable = true, message = statusMessage)
+            }
             if (!permissions.hardwareSharePolicy(request.instanceId).motionSensors) {
                 lastErrorCode = EngineErrorCode.DENIED
                 statusMessage = "宿主未开启运动传感器共享"
@@ -133,16 +140,22 @@ class SensorsHardwareBroker(
             val isFirst = sessions.isEmpty()
 
             if (isFirst || rateHz > negotiatedRateHz) {
-                if (!isFirst) {
-                    runCatching { source.stop() }
+                val gen = acquisitionGen.incrementAndGet()
+                val localQueue = if (isFirst) {
+                    Channel<MotionSample>(capacity = QUEUE_CAPACITY, onBufferOverflow = BufferOverflow.DROP_OLDEST).also {
+                        queue = it
+                        queuedApprox.set(0L)
+                        activeRunId = request.runId.value
+                        acceptingSamples = true
+                    }
                 } else {
-                    queue = Channel(capacity = QUEUE_CAPACITY, onBufferOverflow = BufferOverflow.DROP_OLDEST)
-                    queuedApprox.set(0L)
-                    activeRunId = request.runId.value
-                    acceptingSamples = true
-                    startDeliveryLoop(request.runId.value)
+                    runCatching { source.stop() }
+                    queue ?: Channel<MotionSample>(capacity = QUEUE_CAPACITY, onBufferOverflow = BufferOverflow.DROP_OLDEST).also {
+                        queue = it
+                    }
                 }
-                val started = source.start(rateHz) { sample -> onRawSample(sample) }
+                startDeliveryLoop(request.runId.value, gen, localQueue)
+                val started = source.start(rateHz) { sample -> onRawSample(gen, localQueue, sample) }
                 if (!started) {
                     if (isFirst) stopHardwareLocked(StopReason.ERROR)
                     lastErrorCode = EngineErrorCode.UNSUPPORTED
@@ -200,7 +213,6 @@ class SensorsHardwareBroker(
             deliveredSamples = deliveredCount.get(),
             droppedSamples = droppedCount.get(),
             staleDroppedCount = staleDroppedCount.get(),
-            samplesAfterRevoke = afterRevokeCount.get(),
             lastReleaseDurationMs = lastReleaseDurationMs,
             maxReleaseDurationMs = maxReleaseDurationMs,
             lastErrorCode = lastErrorCode,
@@ -209,30 +221,27 @@ class SensorsHardwareBroker(
         ),
     )
 
-    private fun onRawSample(sample: MotionSample) {
-        if (!acceptingSamples || sessions.isEmpty()) {
+    private fun onRawSample(generation: Long, targetQueue: Channel<MotionSample>, sample: MotionSample) {
+        if (!acceptingSamples || acquisitionGen.get() != generation || sessions.isEmpty()) {
             staleDroppedCount.incrementAndGet()
             return
         }
-        // Track bounded queue overflow accurately when DROP_OLDEST evicts an unconsumed item.
         if (queuedApprox.incrementAndGet() > QUEUE_CAPACITY) {
             queuedApprox.decrementAndGet()
             droppedCount.incrementAndGet()
         }
-        val sendResult = queue.trySend(sample)
-        if (!sendResult.isSuccess) {
+        if (!targetQueue.trySend(sample).isSuccess) {
             queuedApprox.decrementAndGet()
             droppedCount.incrementAndGet()
         }
     }
 
-    private fun startDeliveryLoop(runId: String) {
+    private fun startDeliveryLoop(runId: String, generation: Long, localQueue: Channel<MotionSample>) {
         deliveryJob?.cancel()
-        val localQueue = queue
         deliveryJob = scope.launch {
             for (sample in localQueue) {
                 queuedApprox.updateAndGet { if (it > 0) it - 1 else 0 }
-                if (!acceptingSamples || activeRunId != runId) {
+                if (!acceptingSamples || acquisitionGen.get() != generation || activeRunId != runId) {
                     staleDroppedCount.incrementAndGet()
                     continue
                 }
@@ -242,9 +251,16 @@ class SensorsHardwareBroker(
                     continue
                 }
                 val seq = sampleSeq.incrementAndGet()
-                deliveredCount.incrementAndGet()
+                var anyEmitted = false
                 for (session in activeList) {
-                    sampleFlow.tryEmit(RoutedMotionSample(runId, session.sessionId, seq, sample))
+                    if (sampleFlow.tryEmit(RoutedMotionSample(runId, session.sessionId, seq, sample))) {
+                        anyEmitted = true
+                    } else {
+                        droppedCount.incrementAndGet()
+                    }
+                }
+                if (anyEmitted) {
+                    deliveredCount.incrementAndGet()
                 }
             }
         }
@@ -252,10 +268,12 @@ class SensorsHardwareBroker(
 
     private fun stopHardwareLocked(reason: StopReason): Long {
         val startNs = System.nanoTime()
+        acquisitionGen.incrementAndGet()
         acceptingSamples = false
         activeRunId = null
         negotiatedRateHz = 0
-        queue.close()
+        queue?.close()
+        queue = null
         queuedApprox.set(0L)
         deliveryJob?.cancel()
         deliveryJob = null

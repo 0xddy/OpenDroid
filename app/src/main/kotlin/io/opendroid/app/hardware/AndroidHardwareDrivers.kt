@@ -298,6 +298,7 @@ class AndroidCamera2Source(private val context: Context) : HostCameraSource {
         val h = Handler(ht.looper)
         val openDeferred = CompletableDeferred<Result<CameraDevice>>()
         val closedLatch = CountDownLatch(1)
+        val attemptAborted = AtomicBoolean(false)
 
         synchronized(lock) {
             handlerThread = ht
@@ -310,6 +311,14 @@ class AndroidCamera2Source(private val context: Context) : HostCameraSource {
                 cameraId,
                 object : CameraDevice.StateCallback() {
                     override fun onOpened(camera: CameraDevice) {
+                        if (attemptAborted.get()) {
+                            // Late onOpened arrival after timeout/cancellation: release device immediately.
+                            runCatching { camera.close() }
+                            return
+                        }
+                        synchronized(lock) {
+                            cameraDevice = camera
+                        }
                         openDeferred.complete(Result.success(camera))
                     }
 
@@ -350,10 +359,12 @@ class AndroidCamera2Source(private val context: Context) : HostCameraSource {
 
         val deviceRes = withTimeoutOrNull(5_000L) { openDeferred.await() }
             ?: run {
+                attemptAborted.set(true)
                 closeLens(1000L)
                 return@withContext Result.failure(IllegalStateException("打开真机相机超时"))
             }
         val device = deviceRes.getOrElse {
+            attemptAborted.set(true)
             closeLens(1000L)
             return@withContext Result.failure(it)
         }
