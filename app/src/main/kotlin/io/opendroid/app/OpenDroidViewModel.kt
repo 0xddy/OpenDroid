@@ -1,5 +1,6 @@
 package io.opendroid.app
 
+import android.Manifest
 import android.app.Application
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -8,9 +9,12 @@ import android.os.Environment
 import android.provider.OpenableColumns
 import android.util.DisplayMetrics
 import android.view.WindowManager
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import io.opendroid.engine.api.BridgeChannel
 import io.opendroid.engine.api.EngineCapabilities
+import io.opendroid.engine.api.HardwareChannelMetrics
 import io.opendroid.engine.api.TouchAction
 import io.opendroid.engine.api.TouchContact
 import io.opendroid.image.ImageCheckResult
@@ -77,6 +81,9 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
 
     private val _deleteEstimateBytes = MutableStateFlow<Long?>(null)
     val deleteEstimateBytes: StateFlow<Long?> = _deleteEstimateBytes.asStateFlow()
+
+    private val _hardwareMetrics = MutableStateFlow<Map<BridgeChannel, HardwareChannelMetrics>>(emptyMap())
+    val hardwareMetrics: StateFlow<Map<BridgeChannel, HardwareChannelMetrics>> = _hardwareMetrics.asStateFlow()
 
     init {
         refreshLocalFiles()
@@ -452,17 +459,38 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    // --- R04–R08: Policies ---
+    // --- R04–R08: Policies & Hardware Sharing ---
+
+    fun hasPermissions(permissions: Array<String>): Boolean =
+        permissions.all {
+            ContextCompat.checkSelfPermission(app, it) == PackageManager.PERMISSION_GRANTED
+        }
+
+    fun hasAnyLocationPermission(): Boolean =
+        ContextCompat.checkSelfPermission(app, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+            ContextCompat.checkSelfPermission(app, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+
+    fun showBanner(message: String) {
+        _bannerMessage.value = message
+    }
+
+    fun refreshHardwareMetrics() {
+        _hardwareMetrics.value = controller.hardwareMetricsSnapshot()
+    }
 
     fun updateHardwareShares(instanceId: String, policy: HardwareSharePolicy) {
         app.appScope.launch(Dispatchers.IO) {
-            controller.submit(
+            val receipt = controller.submit(
                 InstanceCommand.UpdateHardwareShares(
                     operationId = "hw-${System.nanoTime()}",
                     instanceId = instanceId,
                     policy = policy,
                 ),
             )
+            _hardwareMetrics.value = controller.hardwareMetricsSnapshot()
+            if (!receipt.accepted && receipt.message.isNotBlank()) {
+                _bannerMessage.value = receipt.message
+            }
         }
     }
 
@@ -474,7 +502,38 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
                     instanceId = instanceId,
                 ),
             )
+            _hardwareMetrics.value = controller.hardwareMetricsSnapshot()
             _bannerMessage.value = receipt.message
+        }
+    }
+
+    fun onHostBackgrounded() {
+        app.appScope.launch(Dispatchers.IO) {
+            val active = instances.value.filter { it.isActive && it.hardwareShares.activeChannels().isNotEmpty() }
+            for (inst in active) {
+                controller.submit(
+                    InstanceCommand.PauseHardwareForBackground(
+                        operationId = "bg-${System.nanoTime()}",
+                        instanceId = inst.instanceId,
+                    ),
+                )
+            }
+            _hardwareMetrics.value = controller.hardwareMetricsSnapshot()
+        }
+    }
+
+    fun resumeHardwareAfterForeground(instanceId: String) {
+        app.appScope.launch(Dispatchers.IO) {
+            val receipt = controller.submit(
+                InstanceCommand.ResumeHardwareAfterForeground(
+                    operationId = "fg-${System.nanoTime()}",
+                    instanceId = instanceId,
+                ),
+            )
+            _hardwareMetrics.value = controller.hardwareMetricsSnapshot()
+            if (receipt.message.isNotBlank()) {
+                _bannerMessage.value = receipt.message
+            }
         }
     }
 

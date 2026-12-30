@@ -1,7 +1,9 @@
 package io.opendroid.instance
 
+import io.opendroid.engine.api.BridgeChannel
 import io.opendroid.engine.api.EngineErrorCode
 import io.opendroid.engine.api.GuestAppInfo
+import io.opendroid.engine.api.HardwareChannelMetrics
 import io.opendroid.engine.api.RendererMode
 import io.opendroid.permission.HardwareSharePolicy
 import io.opendroid.permission.RootGrantRecord
@@ -86,6 +88,9 @@ data class InstanceState(
     val errorMessage: String? = null,
     val metadata: InstanceMetadata? = null,
     val hardwareShares: HardwareSharePolicy = HardwareSharePolicy(),
+    val hardwarePausedForBackground: Boolean = false,
+    val hardwarePausedNotice: String? = null,
+    val hardwareMetrics: Map<BridgeChannel, HardwareChannelMetrics> = emptyMap(),
     val containerRootEnabled: Boolean = false,
     val containerRootPendingRestart: Boolean = false,
     val activeRootGrants: List<RootGrantRecord> = emptyList(),
@@ -141,6 +146,8 @@ data class SanitizedDiagnosticReport(
     val bootCount: Int? = null,
     val desktopReadyDurationMs: Long? = null,
     val activeHardwareShareCount: Int = 0,
+    val maxHardwareReleaseMs: Long? = null,
+    val samplesAfterRevoke: Long = 0L,
     val containerRootEnabled: Boolean = false,
     val generatedAtMs: Long = System.currentTimeMillis(),
 ) {
@@ -174,6 +181,10 @@ data class SanitizedDiagnosticReport(
                 appendLine("最近桌面就绪耗时: ${desktopReadyDurationMs} ms")
             }
             appendLine("已启用硬件共享数: $activeHardwareShareCount")
+            if (maxHardwareReleaseMs != null) {
+                appendLine("硬件最大释放耗时: ${maxHardwareReleaseMs} ms")
+                appendLine("撤权后残留样本数: $samplesAfterRevoke")
+            }
             appendLine("容器内 Root 开关: ${if (containerRootEnabled) "已开启" else "已关闭"}")
         }
         appendLine()
@@ -256,6 +267,16 @@ sealed interface InstanceCommand {
     ) : InstanceCommand
 
     data class RevokeAllHardwareShares(
+        override val operationId: String,
+        override val instanceId: String,
+    ) : InstanceCommand
+
+    data class PauseHardwareForBackground(
+        override val operationId: String,
+        override val instanceId: String,
+    ) : InstanceCommand
+
+    data class ResumeHardwareAfterForeground(
         override val operationId: String,
         override val instanceId: String,
     ) : InstanceCommand

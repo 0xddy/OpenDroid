@@ -1,0 +1,95 @@
+package io.opendroid.bridge.camera
+
+import io.opendroid.engine.api.BridgeChannel
+import io.opendroid.engine.api.CameraFrameSummary
+import io.opendroid.engine.api.CameraLensFacing
+import io.opendroid.engine.api.CameraLensInfo
+import io.opendroid.engine.api.EngineErrorCode
+import io.opendroid.engine.api.InstanceId
+import io.opendroid.engine.api.OpenRequest
+import io.opendroid.engine.api.OpenResult
+import io.opendroid.engine.api.RunId
+import io.opendroid.engine.api.StopReason
+import io.opendroid.permission.HardwareSharePolicy
+import io.opendroid.permission.PermissionPolicyManager
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class CameraHardwareBrokerTest {
+
+    private class FakeCameraSource : HostCameraSource {
+        var permission = true
+        var failCloseWithTimeout = false
+        val callLog = mutableListOf<String>()
+        val lenses = listOf(
+            CameraLensInfo("0", CameraLensFacing.BACK, 640, 480, 90),
+            CameraLensInfo("1", CameraLensFacing.FRONT, 640, 480, 270),
+        )
+        var onFrameCb: ((CameraFrameSummary) -> Unit)? = null
+
+        override fun hasCameraPermission(): Boolean = permission
+        override fun enumerateLenses(): List<CameraLensInfo> = lenses
+
+        override suspend fun openLens(
+            cameraId: String,
+            onFrame: (CameraFrameSummary) -> Unit,
+            onError: (EngineErrorCode, String) -> Unit,
+        ): Result<CameraLensInfo> {
+            callLog.add("open:$cameraId")
+            onFrameCb = onFrame
+            return Result.success(lenses.first { it.cameraId == cameraId })
+        }
+
+        override suspend fun capturePhoto(): Result<ByteArray> {
+            callLog.add("capture")
+            return Result.success(byteArrayOf(1, 2, 3, 4))
+        }
+
+        override suspend fun closeLens(timeoutMs: Long): Result<Long> {
+            callLog.add("close")
+            onFrameCb = null
+            return if (failCloseWithTimeout) {
+                Result.failure(IllegalStateException("close timeout"))
+            } else {
+                Result.success(12L)
+            }
+        }
+    }
+
+    @Test
+    fun switchLensClosesOldBeforeOpeningNewAndHandlesBusyAndCloseTimeout() = runTest {
+        val perms = PermissionPolicyManager()
+        val source = FakeCameraSource()
+        val broker = CameraHardwareBroker(perms, source)
+        val id = InstanceId("inst-cam")
+        val run1 = RunId("run-1")
+
+        perms.updateHardwareSharePolicy(id, HardwareSharePolicy(camera = true))
+        val granted = broker.open(OpenRequest(id, run1, BridgeChannel.CAMERA)) as OpenResult.Granted
+        assertEquals("0", granted.negotiatedParams["cameraId"])
+
+        // Concurrent open while active returns BUSY
+        val busy = broker.open(OpenRequest(id, run1, BridgeChannel.CAMERA))
+        assertEquals(EngineErrorCode.BUSY, (busy as OpenResult.Rejected).errorCode)
+
+        // Switch to FRONT -> must log open:0, close, open:1 in strict order
+        val switched = broker.switchLens(granted.sessionId, CameraLensFacing.FRONT)
+        assertTrue(switched.isSuccess)
+        assertEquals(listOf("open:0", "close", "open:1"), source.callLog)
+
+        // Photo capture succeeds
+        assertTrue(broker.capturePhoto(granted.sessionId).isSuccess)
+
+        // Simulate CLOSE_TIMEOUT -> reports CLOSE_TIMEOUT and blocks subsequent opens
+        source.failCloseWithTimeout = true
+        val closeTimeout = broker.close(granted.sessionId, StopReason.BACKGROUNDED)
+        assertFalse(closeTimeout.released)
+        assertEquals(EngineErrorCode.CLOSE_TIMEOUT, closeTimeout.errorCode)
+
+        val blocked = broker.open(OpenRequest(id, run1, BridgeChannel.CAMERA))
+        assertEquals(EngineErrorCode.CLOSE_TIMEOUT, (blocked as OpenResult.Rejected).errorCode)
+    }
+}

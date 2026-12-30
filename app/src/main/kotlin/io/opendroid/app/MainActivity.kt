@@ -9,6 +9,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import io.opendroid.app.ui.OpenDroidRoot
+import io.opendroid.permission.HardwareSharePolicy
 import java.io.File
 
 class MainActivity : ComponentActivity() {
@@ -31,8 +32,32 @@ class MainActivity : ComponentActivity() {
         handleDebugLaunchIntent(intent)
     }
 
+    override fun onStop() {
+        super.onStop()
+        // PRD §3 / DEV §4: Leaving foreground pauses host hardware acquisition and waits for user resume.
+        if (!isChangingConfigurations) {
+            vm.onHostBackgrounded()
+        }
+    }
+
     private fun handleDebugLaunchIntent(intent: Intent?) {
         if (!BuildConfig.DEBUG || intent == null) return
+
+        val hwInstanceId = intent.getStringExtra(EXTRA_DEBUG_HW_INSTANCE)
+        val hwChannels = intent.getStringExtra(EXTRA_DEBUG_HW_CHANNELS)
+        if (!hwInstanceId.isNullOrBlank() && hwChannels != null) {
+            val tokens = hwChannels.split(',').map { it.trim().lowercase() }.toSet()
+            vm.updateHardwareShares(
+                hwInstanceId,
+                HardwareSharePolicy(
+                    location = "location" in tokens,
+                    motionSensors = "sensors" in tokens || "motion" in tokens,
+                    camera = "camera" in tokens,
+                    microphone = "mic" in tokens || "microphone" in tokens,
+                ),
+            )
+            return
+        }
 
         val installInstanceId = intent.getStringExtra(EXTRA_DEBUG_INSTALL_INSTANCE)
         val apkPath = intent.getStringExtra(EXTRA_DEBUG_INSTALL_APK)
@@ -73,5 +98,7 @@ class MainActivity : ComponentActivity() {
         const val EXTRA_DEBUG_INSTALL_INSTANCE = "debug_install_instance"
         const val EXTRA_DEBUG_INSTALL_APK = "debug_install_apk"
         const val EXTRA_DEBUG_LAUNCH_AFTER_INSTALL = "debug_launch_after_install"
+        const val EXTRA_DEBUG_HW_INSTANCE = "debug_hw_instance"
+        const val EXTRA_DEBUG_HW_CHANNELS = "debug_hw_channels"
     }
 }

@@ -1,5 +1,6 @@
 package io.opendroid.app.ui
 
+import android.Manifest
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.Surface
@@ -74,6 +75,8 @@ import io.opendroid.app.BuildConfig
 import io.opendroid.app.HostCompatibilityReport
 import io.opendroid.app.OpenDroidViewModel
 import io.opendroid.app.VromPreviewState
+import io.opendroid.engine.api.BridgeChannel
+import io.opendroid.engine.api.HardwareChannelMetrics
 import io.opendroid.engine.api.TouchAction
 import io.opendroid.engine.api.TouchContact
 import io.opendroid.instance.BootStage
@@ -461,10 +464,44 @@ private fun InstanceDetailScreen(
     val localApks by vm.localApks.collectAsStateWithLifecycle()
     val isInstallingApk by vm.isInstallingApk.collectAsStateWithLifecycle()
     val deleteEstimateBytes by vm.deleteEstimateBytes.collectAsStateWithLifecycle()
+    val hwMetrics by vm.hardwareMetrics.collectAsStateWithLifecycle()
     val banner by vm.bannerMessage.collectAsStateWithLifecycle()
 
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var showRawDebug by remember { mutableStateOf(false) }
+    var pendingPermissionChannel by remember { mutableStateOf<BridgeChannel?>(null) }
+
+    val requestHwPermissions = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) { results ->
+        val channel = pendingPermissionChannel
+        pendingPermissionChannel = null
+        if (channel == null) return@rememberLauncherForActivityResult
+        val granted = when (channel) {
+            BridgeChannel.LOCATION -> results[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+                results[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+            BridgeChannel.CAMERA -> results[Manifest.permission.CAMERA] == true
+            BridgeChannel.AUDIO_INPUT -> results[Manifest.permission.RECORD_AUDIO] == true
+            else -> true
+        }
+        if (granted) {
+            val nextPolicy = when (channel) {
+                BridgeChannel.LOCATION -> state.hardwareShares.copy(location = true)
+                BridgeChannel.CAMERA -> state.hardwareShares.copy(camera = true)
+                BridgeChannel.AUDIO_INPUT -> state.hardwareShares.copy(microphone = true)
+                else -> state.hardwareShares
+            }
+            vm.updateHardwareShares(instanceId, nextPolicy)
+        } else {
+            val label = when (channel) {
+                BridgeChannel.LOCATION -> "定位"
+                BridgeChannel.CAMERA -> "相机"
+                BridgeChannel.AUDIO_INPUT -> "麦克风"
+                else -> "硬件"
+            }
+            vm.showBanner("未授予真机${label}权限，已保持关闭，其余功能不受影响。")
+        }
+    }
 
     val pickApk = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
@@ -480,8 +517,16 @@ private fun InstanceDetailScreen(
 
     LaunchedEffect(instanceId, state.status, state.bootCompleted) {
         vm.loadSanitizedReport(instanceId)
+        vm.refreshHardwareMetrics()
         if (state.isActive && state.bootCompleted) {
             vm.refreshInstalledApps(instanceId)
+        }
+    }
+
+    LaunchedEffect(instanceId, state.isActive) {
+        while (state.isActive) {
+            vm.refreshHardwareMetrics()
+            delay(1500L)
         }
     }
 
@@ -699,20 +744,80 @@ private fun InstanceDetailScreen(
             }
 
             Card(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("真机硬件共享开关（R05–R08）", style = MaterialTheme.typography.titleMedium)
-                    Text("宿主统一控制共享开关，关闭后立即撤销会话；完整 HAL 桥接将在 M3 阶段交付。", style = MaterialTheme.typography.bodySmall)
-                    ShareToggleRow("定位与 GPS", state.hardwareShares.location) {
-                        vm.updateHardwareShares(instanceId, state.hardwareShares.copy(location = it))
+                    Text(
+                        "宿主统一控制开关，容器内 Root 无法绕过。关闭共享或切回后台后立即停止采集并释放设备；仅统计状态与耗时，不记录原始坐标、画面或录音。",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    if (state.hardwarePausedForBackground) {
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    state.hardwarePausedNotice ?: "切回后台已暂停真机硬件采集，返回前台后请手动操作。",
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(onClick = { vm.resumeHardwareAfterForeground(instanceId) }) {
+                                        Text("恢复共享")
+                                    }
+                                    OutlinedButton(onClick = { vm.revokeAllHardwareShares(instanceId) }) {
+                                        Text("保持关闭")
+                                    }
+                                }
+                            }
+                        }
                     }
-                    ShareToggleRow("运动传感器（陀螺仪/加速度计）", state.hardwareShares.motionSensors) {
-                        vm.updateHardwareShares(instanceId, state.hardwareShares.copy(motionSensors = it))
+                    ShareToggleRow(
+                        label = "定位与 GPS（R05）",
+                        subtitle = formatChannelTelemetry(hwMetrics[BridgeChannel.LOCATION]),
+                        checked = state.hardwareShares.location,
+                    ) { enabled ->
+                        if (enabled && !vm.hasAnyLocationPermission()) {
+                            pendingPermissionChannel = BridgeChannel.LOCATION
+                            requestHwPermissions.launch(
+                                arrayOf(
+                                    Manifest.permission.ACCESS_FINE_LOCATION,
+                                    Manifest.permission.ACCESS_COARSE_LOCATION,
+                                ),
+                            )
+                        } else {
+                            vm.updateHardwareShares(instanceId, state.hardwareShares.copy(location = enabled))
+                        }
                     }
-                    ShareToggleRow("真机相机", state.hardwareShares.camera) {
-                        vm.updateHardwareShares(instanceId, state.hardwareShares.copy(camera = it))
+                    ShareToggleRow(
+                        label = "运动传感器 · 陀螺仪/加速度计（R06）",
+                        subtitle = formatChannelTelemetry(hwMetrics[BridgeChannel.MOTION_SENSORS]),
+                        checked = state.hardwareShares.motionSensors,
+                    ) { enabled ->
+                        vm.updateHardwareShares(instanceId, state.hardwareShares.copy(motionSensors = enabled))
                     }
-                    ShareToggleRow("真机麦克风", state.hardwareShares.microphone) {
-                        vm.updateHardwareShares(instanceId, state.hardwareShares.copy(microphone = it))
+                    ShareToggleRow(
+                        label = "真机相机（R07）",
+                        subtitle = formatChannelTelemetry(hwMetrics[BridgeChannel.CAMERA]),
+                        checked = state.hardwareShares.camera,
+                    ) { enabled ->
+                        if (enabled && !vm.hasPermissions(arrayOf(Manifest.permission.CAMERA))) {
+                            pendingPermissionChannel = BridgeChannel.CAMERA
+                            requestHwPermissions.launch(arrayOf(Manifest.permission.CAMERA))
+                        } else {
+                            vm.updateHardwareShares(instanceId, state.hardwareShares.copy(camera = enabled))
+                        }
+                    }
+                    ShareToggleRow(
+                        label = "真机麦克风（R08）",
+                        subtitle = formatChannelTelemetry(hwMetrics[BridgeChannel.AUDIO_INPUT]),
+                        checked = state.hardwareShares.microphone,
+                    ) { enabled ->
+                        if (enabled && !vm.hasPermissions(arrayOf(Manifest.permission.RECORD_AUDIO))) {
+                            pendingPermissionChannel = BridgeChannel.AUDIO_INPUT
+                            requestHwPermissions.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
+                        } else {
+                            vm.updateHardwareShares(instanceId, state.hardwareShares.copy(microphone = enabled))
+                        }
                     }
                     OutlinedButton(
                         onClick = { vm.revokeAllHardwareShares(instanceId) },
@@ -794,13 +899,23 @@ private fun InstanceDetailScreen(
 }
 
 @Composable
-private fun ShareToggleRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+private fun ShareToggleRow(
+    label: String,
+    subtitle: String,
+    checked: Boolean,
+    onChange: (Boolean) -> Unit,
+) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(label)
+        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+            Text(label)
+            if (subtitle.isNotBlank()) {
+                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
         Switch(checked = checked, onCheckedChange = onChange)
     }
 }
@@ -937,6 +1052,31 @@ private fun ContainerDisplayScreen(
                                 .verticalScroll(rememberScrollState()),
                         )
                     }
+                }
+            }
+        }
+
+        if (state.hardwarePausedForBackground && state.isActive) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .background(Color(0xDD4A3500))
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    "后台已暂停硬件共享",
+                    color = Color.White,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = { vm.resumeHardwareAfterForeground(instanceId) }) {
+                    Text("恢复", color = Color(0xFFFFE082))
+                }
+                TextButton(onClick = { vm.revokeAllHardwareShares(instanceId) }) {
+                    Text("保持关闭", color = Color.White)
                 }
             }
         }
@@ -1155,7 +1295,29 @@ private fun stageTitle(status: InstanceStatus, stage: BootStage): String = when 
     else -> statusLabel(status)
 }
 
+private fun formatChannelTelemetry(metrics: HardwareChannelMetrics?): String {
+    if (metrics == null) return "未开启"
+    val parts = mutableListOf(metrics.statusMessage)
+    if (metrics.deliveredSamples > 0L || metrics.droppedSamples > 0L) {
+        parts.add("已交付 ${metrics.deliveredSamples} / 丢弃 ${metrics.droppedSamples}")
+    }
+    if (metrics.maxReleaseDurationMs > 0L) {
+        parts.add("最大释放 ${metrics.maxReleaseDurationMs} ms")
+    }
+    return parts.joinToString(" · ")
+}
+
 private fun shareSummary(policy: HardwareSharePolicy): String {
     val active = policy.activeChannels()
-    return if (active.isEmpty()) "全部关闭" else "${active.size} 项已开启"
+    if (active.isEmpty()) return "全部关闭"
+    val names = active.mapNotNull { ch ->
+        when (ch) {
+            BridgeChannel.LOCATION -> "定位"
+            BridgeChannel.MOTION_SENSORS -> "运动"
+            BridgeChannel.CAMERA -> "相机"
+            BridgeChannel.AUDIO_INPUT -> "麦克风"
+            BridgeChannel.AUDIO_OUTPUT -> null
+        }
+    }
+    return names.joinToString("/")
 }

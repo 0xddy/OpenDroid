@@ -1,7 +1,9 @@
 package io.opendroid.instance
 
+import io.opendroid.engine.api.BridgeChannel
 import io.opendroid.engine.api.EngineCapabilities
 import io.opendroid.engine.api.EngineExecResult
+import io.opendroid.engine.api.HardwareChannelMetrics
 import io.opendroid.engine.api.TouchAction
 import io.opendroid.engine.api.TouchContact
 import io.opendroid.image.ImageCheckResult
@@ -51,6 +53,8 @@ interface InstanceController {
     ): SanitizedDiagnosticReport
 
     suspend fun rawDebugDiagnostics(instanceId: String): String
+
+    fun hardwareMetricsSnapshot(): Map<BridgeChannel, HardwareChannelMetrics>
 
     fun displayBufferPath(instanceId: String): String?
 }

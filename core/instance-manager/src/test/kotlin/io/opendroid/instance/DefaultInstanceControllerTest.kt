@@ -139,13 +139,25 @@ class DefaultInstanceControllerTest {
     }
 
     private class RecordingHardwareBroker : HardwareBroker {
+        val openedChannels = CopyOnWriteArrayList<BridgeChannel>()
+        val revokedChannels = CopyOnWriteArrayList<Pair<BridgeChannel, StopReason>>()
         val revokedRuns = CopyOnWriteArrayList<Pair<String, StopReason>>()
+        var rejectOpenCode: EngineErrorCode? = null
 
-        override suspend fun open(request: OpenRequest): OpenResult =
-            OpenResult.Rejected(EngineErrorCode.UNSUPPORTED, retryable = false, message = "fake")
+        override suspend fun open(request: OpenRequest): OpenResult {
+            rejectOpenCode?.let {
+                return OpenResult.Rejected(it, retryable = false, message = "denied")
+            }
+            openedChannels.add(request.channel)
+            return OpenResult.Granted(sessionId = "sess-${request.channel.name}")
+        }
 
         override suspend fun close(sessionId: String, reason: StopReason): CloseResult =
             CloseResult(sessionId, released = true, releaseDurationMs = 1L)
+
+        override suspend fun revokeChannel(runId: String, channel: BridgeChannel, reason: StopReason) {
+            revokedChannels.add(channel to reason)
+        }
 
         override suspend fun revokeAll(runId: String, reason: StopReason) {
             revokedRuns.add(runId to reason)
@@ -675,6 +687,77 @@ class DefaultInstanceControllerTest {
         } finally {
             root.deleteRecursively()
             fakeApk.delete()
+        }
+    }
+
+    @Test
+    fun hardwareSharePerChannelRevokeAndBackgroundPauseRequireExplicitResume() = runTest(UnconfinedTestDispatcher()) {
+        val root = Files.createTempDirectory("opendroid-test-hw").toFile()
+        try {
+            val engine = FakeEngine()
+            val broker = RecordingHardwareBroker()
+            val controller = DefaultInstanceController(
+                engine = engine,
+                imageManager = DefaultImageManager(),
+                permissions = PermissionPolicyManager(),
+                hardwareBroker = broker,
+                instancesRootDir = root,
+                hostEnvironmentProvider = { HostImageEnvironment(setOf("arm64-v8a"), 4096, 10L * 1024 * 1024 * 1024) },
+                scope = backgroundScope,
+            )
+            writeSeedMetadata(
+                root,
+                InstanceMetadata(
+                    instanceId = "inst-hw",
+                    name = "硬件共享测试",
+                    imageSha256 = "abc",
+                    imageDisplayName = "OpenDroid13",
+                    androidVersion = "13",
+                    apiLevel = 33,
+                    createdAtMs = 1000L,
+                ),
+            )
+            controller.loadExistingInstances()
+            controller.submit(InstanceCommand.Start("op-start", "inst-hw"))
+            val runId = controller.observe("inst-hw").value.activeRunId!!
+            engine.emitEvent(EngineEvent(InstanceId("inst-hw"), RunId(runId), EngineStage.BOOT_COMPLETED, bootCompleted = true))
+            controller.submit(InstanceCommand.MarkFirstFrame("op-frame", "inst-hw", runId))
+
+            // Enable Location + Motion
+            val enable = controller.submit(
+                InstanceCommand.UpdateHardwareShares(
+                    "op-hw-1",
+                    "inst-hw",
+                    io.opendroid.permission.HardwareSharePolicy(location = true, motionSensors = true),
+                ),
+            )
+            assertTrue(enable.accepted)
+            assertTrue(BridgeChannel.LOCATION in broker.openedChannels)
+            assertTrue(BridgeChannel.MOTION_SENSORS in broker.openedChannels)
+
+            // Disable only Location -> revokes only Location channel without touching Motion
+            controller.submit(
+                InstanceCommand.UpdateHardwareShares(
+                    "op-hw-2",
+                    "inst-hw",
+                    io.opendroid.permission.HardwareSharePolicy(location = false, motionSensors = true),
+                ),
+            )
+            assertTrue(broker.revokedChannels.any { it.first == BridgeChannel.LOCATION && it.second == StopReason.USER_DISABLED })
+            assertFalse(broker.revokedChannels.any { it.first == BridgeChannel.MOTION_SENSORS })
+
+            // Backgrounding revokes active run and marks paused waiting for explicit user resume
+            controller.submit(InstanceCommand.PauseHardwareForBackground("op-bg", "inst-hw"))
+            assertTrue(controller.observe("inst-hw").value.hardwarePausedForBackground)
+            assertTrue(broker.revokedRuns.any { it.first == runId && it.second == StopReason.BACKGROUNDED })
+
+            // Explicit user resume re-opens enabled channels and clears paused state
+            broker.openedChannels.clear()
+            controller.submit(InstanceCommand.ResumeHardwareAfterForeground("op-fg", "inst-hw"))
+            assertFalse(controller.observe("inst-hw").value.hardwarePausedForBackground)
+            assertEquals(listOf(BridgeChannel.MOTION_SENSORS), broker.openedChannels)
+        } finally {
+            root.deleteRecursively()
         }
     }
 }

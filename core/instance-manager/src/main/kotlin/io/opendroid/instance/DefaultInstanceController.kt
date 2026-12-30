@@ -1,5 +1,6 @@
 package io.opendroid.instance
 
+import io.opendroid.engine.api.BridgeChannel
 import io.opendroid.engine.api.ContainerEngine
 import io.opendroid.engine.api.EngineCapabilities
 import io.opendroid.engine.api.EngineErrorCode
@@ -7,8 +8,11 @@ import io.opendroid.engine.api.EngineEvent
 import io.opendroid.engine.api.EngineExecResult
 import io.opendroid.engine.api.EngineStage
 import io.opendroid.engine.api.HardwareBroker
+import io.opendroid.engine.api.HardwareChannelMetrics
 import io.opendroid.engine.api.InstanceConfig
 import io.opendroid.engine.api.InstanceId
+import io.opendroid.engine.api.OpenRequest
+import io.opendroid.engine.api.OpenResult
 import io.opendroid.engine.api.RunId
 import io.opendroid.engine.api.StopReason
 import io.opendroid.engine.api.TouchAction
@@ -177,6 +181,8 @@ class DefaultInstanceController(
             is InstanceCommand.LaunchApp -> handleLaunchApp(command)
             is InstanceCommand.UpdateHardwareShares -> handleUpdateHardwareShares(command)
             is InstanceCommand.RevokeAllHardwareShares -> handleRevokeAllHardwareShares(command)
+            is InstanceCommand.PauseHardwareForBackground -> handlePauseHardwareForBackground(command)
+            is InstanceCommand.ResumeHardwareAfterForeground -> handleResumeHardwareAfterForeground(command)
             is InstanceCommand.SetContainerRootEnabled -> handleSetRoot(command)
             is InstanceCommand.GrantRootAccess -> handleGrantRoot(command)
             is InstanceCommand.RevokeRootGrant -> handleRevokeRootGrant(command)
@@ -253,6 +259,9 @@ class DefaultInstanceController(
         val caps = engine.capabilities()
         val state = instanceId?.takeIf(::isValidInstanceId)?.let { states[it]?.value }
         val meta = state?.metadata
+        val hwMetrics = hardwareBroker.metricsSnapshot()
+        val maxRel = hwMetrics.values.map { it.maxReleaseDurationMs }.maxOrNull()?.takeIf { it > 0L }
+        val afterRevokeTotal = hwMetrics.values.sumOf { it.samplesAfterRevoke }
         return SanitizedDiagnosticReport(
             appVersion = hostInfo.appVersion,
             versionCode = hostInfo.versionCode,
@@ -279,6 +288,8 @@ class DefaultInstanceController(
             bootCount = meta?.bootCount,
             desktopReadyDurationMs = state?.bootTimings?.desktopReadyDurationMs,
             activeHardwareShareCount = state?.hardwareShares?.activeChannels()?.size ?: 0,
+            maxHardwareReleaseMs = maxRel,
+            samplesAfterRevoke = afterRevokeTotal,
             containerRootEnabled = state?.containerRootEnabled ?: false,
         )
     }
@@ -287,6 +298,9 @@ class DefaultInstanceController(
         if (!isValidInstanceId(instanceId)) return ""
         return engine.rawDebugDiagnostics(InstanceId(instanceId))
     }
+
+    override fun hardwareMetricsSnapshot(): Map<BridgeChannel, HardwareChannelMetrics> =
+        hardwareBroker.metricsSnapshot()
 
     override fun displayBufferPath(instanceId: String): String? {
         if (!isValidInstanceId(instanceId)) return null
@@ -638,6 +652,9 @@ class DefaultInstanceController(
                     errorCode = null,
                     errorMessage = null,
                     metadata = meta,
+                    hardwarePausedForBackground = false,
+                    hardwarePausedNotice = null,
+                    hardwareMetrics = hardwareBroker.metricsSnapshot(),
                     containerRootPendingRestart = false,
                     activeRootGrants = emptyList(),
                     installedApps = emptyList(),
@@ -841,12 +858,44 @@ class DefaultInstanceController(
             val id = InstanceId(cmd.instanceId)
             val previous = permissions.hardwareSharePolicy(id)
             permissions.updateHardwareSharePolicy(id, cmd.policy)
-            val runId = stateFlowFor(cmd.instanceId).value.activeRunId
-            if (runId != null && previous.activeChannels().any { it !in cmd.policy.activeChannels() }) {
-                hardwareBroker.revokeAll(runId, StopReason.USER_DISABLED)
+            val state = stateFlowFor(cmd.instanceId).value
+            val runId = state.activeRunId
+            val messages = mutableListOf<String>()
+
+            if (runId != null) {
+                val removed = previous.activeChannels() - cmd.policy.activeChannels()
+                for (ch in removed) {
+                    hardwareBroker.revokeChannel(runId, ch, StopReason.USER_DISABLED)
+                }
+                val added = cmd.policy.activeChannels() - previous.activeChannels()
+                if (state.isActive && state.bootCompleted && !state.hardwarePausedForBackground) {
+                    for (ch in added) {
+                        when (val res = hardwareBroker.open(OpenRequest(id, RunId(runId), ch))) {
+                            is OpenResult.Granted -> Unit
+                            is OpenResult.Rejected -> {
+                                // Revert toggle if rejected due to missing permission or unsupported device
+                                val reverted = disableChannel(permissions.hardwareSharePolicy(id), ch)
+                                permissions.updateHardwareSharePolicy(id, reverted)
+                                messages.add(res.message)
+                            }
+                        }
+                    }
+                }
             }
-            updateState(cmd.instanceId) { it.copy(hardwareShares = cmd.policy) }
-            OperationReceipt(cmd.operationId, accepted = true)
+            val finalPolicy = permissions.hardwareSharePolicy(id)
+            updateState(cmd.instanceId) {
+                it.copy(
+                    hardwareShares = finalPolicy,
+                    hardwarePausedForBackground = if (finalPolicy.activeChannels().isEmpty()) false else it.hardwarePausedForBackground,
+                    hardwarePausedNotice = if (finalPolicy.activeChannels().isEmpty()) null else it.hardwarePausedNotice,
+                    hardwareMetrics = hardwareBroker.metricsSnapshot(),
+                )
+            }
+            if (messages.isEmpty()) {
+                OperationReceipt(cmd.operationId, accepted = true)
+            } else {
+                OperationReceipt(cmd.operationId, accepted = false, message = messages.joinToString("；"))
+            }
         }
     }
 
@@ -857,10 +906,79 @@ class DefaultInstanceController(
             stateFlowFor(cmd.instanceId).value.activeRunId?.let { runId ->
                 hardwareBroker.revokeAll(runId, StopReason.USER_DISABLED)
             }
-            updateState(cmd.instanceId) { it.copy(hardwareShares = HardwareSharePolicy()) }
+            updateState(cmd.instanceId) {
+                it.copy(
+                    hardwareShares = HardwareSharePolicy(),
+                    hardwarePausedForBackground = false,
+                    hardwarePausedNotice = null,
+                    hardwareMetrics = hardwareBroker.metricsSnapshot(),
+                )
+            }
             OperationReceipt(cmd.operationId, accepted = true, message = "已停止全部真机硬件共享")
         }
     }
+
+    private suspend fun handlePauseHardwareForBackground(cmd: InstanceCommand.PauseHardwareForBackground): OperationReceipt {
+        return lockFor(cmd.instanceId).withLock {
+            val state = stateFlowFor(cmd.instanceId).value
+            val runId = state.activeRunId ?: return@withLock OperationReceipt(cmd.operationId, accepted = true)
+            val activeChannels = state.hardwareShares.activeChannels()
+            if (activeChannels.isEmpty()) {
+                return@withLock OperationReceipt(cmd.operationId, accepted = true)
+            }
+            hardwareBroker.revokeAll(runId, StopReason.BACKGROUNDED)
+            updateState(cmd.instanceId) {
+                it.copy(
+                    hardwarePausedForBackground = true,
+                    hardwarePausedNotice = "切回后台已暂停真机硬件采集并释放设备，回到前台后请手动恢复或保持关闭。",
+                    hardwareMetrics = hardwareBroker.metricsSnapshot(),
+                )
+            }
+            OperationReceipt(cmd.operationId, accepted = true, message = "已暂停后台硬件采集")
+        }
+    }
+
+    private suspend fun handleResumeHardwareAfterForeground(cmd: InstanceCommand.ResumeHardwareAfterForeground): OperationReceipt {
+        return lockFor(cmd.instanceId).withLock {
+            val id = InstanceId(cmd.instanceId)
+            val state = stateFlowFor(cmd.instanceId).value
+            val runId = state.activeRunId
+            val policy = permissions.hardwareSharePolicy(id)
+            val failures = mutableListOf<String>()
+            if (runId != null && state.isActive && state.bootCompleted) {
+                for (ch in policy.activeChannels()) {
+                    val res = hardwareBroker.open(OpenRequest(id, RunId(runId), ch))
+                    if (res is OpenResult.Rejected) {
+                        val reverted = disableChannel(permissions.hardwareSharePolicy(id), ch)
+                        permissions.updateHardwareSharePolicy(id, reverted)
+                        failures.add(res.message)
+                    }
+                }
+            }
+            updateState(cmd.instanceId) {
+                it.copy(
+                    hardwareShares = permissions.hardwareSharePolicy(id),
+                    hardwarePausedForBackground = false,
+                    hardwarePausedNotice = null,
+                    hardwareMetrics = hardwareBroker.metricsSnapshot(),
+                )
+            }
+            if (failures.isEmpty()) {
+                OperationReceipt(cmd.operationId, accepted = true, message = "已恢复真机硬件共享")
+            } else {
+                OperationReceipt(cmd.operationId, accepted = false, message = failures.joinToString("；"))
+            }
+        }
+    }
+
+    private fun disableChannel(policy: HardwareSharePolicy, channel: BridgeChannel): HardwareSharePolicy =
+        when (channel) {
+            BridgeChannel.LOCATION -> policy.copy(location = false)
+            BridgeChannel.MOTION_SENSORS -> policy.copy(motionSensors = false)
+            BridgeChannel.CAMERA -> policy.copy(camera = false)
+            BridgeChannel.AUDIO_INPUT -> policy.copy(microphone = false)
+            BridgeChannel.AUDIO_OUTPUT -> policy
+        }
 
     private suspend fun handleSetRoot(cmd: InstanceCommand.SetContainerRootEnabled): OperationReceipt {
         return lockFor(cmd.instanceId).withLock {
@@ -1049,6 +1167,9 @@ class DefaultInstanceController(
                             firstFrameRendered = false,
                             stageMessage = "已停止",
                             metadata = meta ?: it.metadata,
+                            hardwarePausedForBackground = false,
+                            hardwarePausedNotice = null,
+                            hardwareMetrics = hardwareBroker.metricsSnapshot(),
                             activeRootGrants = emptyList(),
                             installedApps = emptyList(),
                         )

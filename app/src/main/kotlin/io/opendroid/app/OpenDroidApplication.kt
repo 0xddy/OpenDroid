@@ -6,7 +6,14 @@ import android.os.StatFs
 import android.system.Os
 import android.system.OsConstants
 import android.view.Surface
+import io.opendroid.app.hardware.AndroidCamera2Source
+import io.opendroid.app.hardware.AndroidLocationSource
+import io.opendroid.app.hardware.AndroidMicrophoneSource
+import io.opendroid.app.hardware.AndroidMotionSensorSource
+import io.opendroid.app.hardware.GuestLocationShellInjector
+import io.opendroid.app.hardware.HardwareBridgeServer
 import io.opendroid.app.service.OpenDroidContainerService
+import io.opendroid.engine.api.BridgeChannel
 import io.opendroid.engine.api.ContainerEngine
 import io.opendroid.engine.api.DisplayStats
 import io.opendroid.engine.wayondroid.WayondroidDisplayBinding
@@ -69,6 +76,8 @@ class OpenDroidApplication : Application() {
         private set
     lateinit var hardwareBroker: CompositeHardwareBroker
         private set
+    lateinit var hardwareBridgeServer: HardwareBridgeServer
+        private set
     lateinit var controller: InstanceController
         private set
 
@@ -80,9 +89,6 @@ class OpenDroidApplication : Application() {
         vromsDir = (getExternalFilesDir("vroms") ?: File(filesDir, "vroms")).apply { mkdirs() }
         apksDir = (getExternalFilesDir("apks") ?: File(filesDir, "apks")).apply { mkdirs() }
 
-        permissions = PermissionPolicyManager()
-        hardwareBroker = CompositeHardwareBroker(permissions)
-
         val debugSocket = if (BuildConfig.DEBUG) File(filesDir, "opendroid-rootless.sock").absolutePath else null
         // Dependency assembly point: concrete engine created here and passed as ContainerEngine.
         engine = WayondroidEngine(
@@ -91,6 +97,22 @@ class OpenDroidApplication : Application() {
                 nativeLibraryDir = applicationInfo.nativeLibraryDir,
                 debugSocketPath = debugSocket,
             ),
+            scope = appScope,
+        )
+
+        permissions = PermissionPolicyManager()
+        hardwareBroker = CompositeHardwareBroker(
+            permissions = permissions,
+            locationSource = AndroidLocationSource(this),
+            locationGuestSink = GuestLocationShellInjector { engine },
+            sensorSource = AndroidMotionSensorSource(this),
+            cameraSource = AndroidCamera2Source(this),
+            micSource = AndroidMicrophoneSource(this),
+            scope = appScope,
+        )
+        hardwareBridgeServer = HardwareBridgeServer(
+            broker = hardwareBroker,
+            instancesDir = instancesDir,
             scope = appScope,
         )
 
@@ -108,7 +130,7 @@ class OpenDroidApplication : Application() {
             controller.loadExistingInstances()
         }
 
-        // Own foreground-service lifecycle at Application scope so Activity/ViewModel recreation never desyncs it.
+        // Own foreground-service & hardware bridge server lifecycle at Application scope.
         appScope.launch {
             var serviceActive = false
             var lastTitle = ""
@@ -116,20 +138,41 @@ class OpenDroidApplication : Application() {
             controller.observeAll().collect { list ->
                 val running = list.firstOrNull { it.isActive }
                 if (running != null) {
+                    val runId = running.activeRunId
+                    if (runId != null) {
+                        hardwareBridgeServer.startForRun(running.instanceId, runId)
+                    }
                     val name = running.metadata?.name ?: running.instanceId
+                    val shareTags = running.hardwareShares.activeChannels().mapNotNull { ch ->
+                        when (ch) {
+                            BridgeChannel.LOCATION -> "定位"
+                            BridgeChannel.MOTION_SENSORS -> "运动"
+                            BridgeChannel.CAMERA -> "相机"
+                            BridgeChannel.AUDIO_INPUT -> "麦克风"
+                            BridgeChannel.AUDIO_OUTPUT -> null
+                        }
+                    }
+                    val shareSuffix = when {
+                        running.hardwarePausedForBackground -> "（硬件共享已暂停）"
+                        shareTags.isNotEmpty() -> " · 共享：${shareTags.joinToString("/")}"
+                        else -> ""
+                    }
                     val title = "OpenDroid：$name 正在运行"
-                    val subtitle = running.stageMessage.ifBlank { "容器运行中（软件渲染）" }
+                    val subtitle = (running.stageMessage.ifBlank { "容器运行中（软件渲染）" }) + shareSuffix
                     if (!serviceActive || title != lastTitle || subtitle != lastSubtitle) {
                         OpenDroidContainerService.start(this@OpenDroidApplication, title, subtitle)
                         serviceActive = true
                         lastTitle = title
                         lastSubtitle = subtitle
                     }
-                } else if (serviceActive) {
-                    OpenDroidContainerService.stop(this@OpenDroidApplication)
-                    serviceActive = false
-                    lastTitle = ""
-                    lastSubtitle = ""
+                } else {
+                    hardwareBridgeServer.stop()
+                    if (serviceActive) {
+                        OpenDroidContainerService.stop(this@OpenDroidApplication)
+                        serviceActive = false
+                        lastTitle = ""
+                        lastSubtitle = ""
+                    }
                 }
             }
         }
