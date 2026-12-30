@@ -1,0 +1,25 @@
+# Build outputs
+build/
+*/build/
+*/*/build/
+.gradle/
+.cxx/
+*/.cxx/
+*/*/.cxx/
+local.properties
+keystore.properties
+
+# Local ROM images and binaries (never commit)
+images/
+*.vrom
+*.img
+*.apk
+*.aab
+
+# IDE & OS metadata
+.idea/
+*.iml
+.DS_Store
+._*
+*.swp
+*~
