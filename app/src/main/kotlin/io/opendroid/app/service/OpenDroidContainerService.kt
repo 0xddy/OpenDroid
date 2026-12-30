@@ -79,13 +79,16 @@ class OpenDroidContainerService : Service() {
         const val EXTRA_TITLE = "title"
         const val EXTRA_SUBTITLE = "subtitle"
 
-        fun start(context: Context, title: String, subtitle: String) {
+        fun start(context: Context, title: String, subtitle: String): Result<Unit> {
             val intent = Intent(context, OpenDroidContainerService::class.java).apply {
                 action = ACTION_START
                 putExtra(EXTRA_TITLE, title)
                 putExtra(EXTRA_SUBTITLE, subtitle)
             }
-            runCatching { ContextCompat.startForegroundService(context, intent) }
+            return runCatching {
+                ContextCompat.startForegroundService(context, intent)
+                Unit
+            }
         }
 
         fun stop(context: Context) {

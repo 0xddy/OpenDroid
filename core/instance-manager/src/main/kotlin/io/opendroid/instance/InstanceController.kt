@@ -57,4 +57,7 @@ interface InstanceController {
     fun hardwareMetricsSnapshot(): Map<BridgeChannel, HardwareChannelMetrics>
 
     fun displayBufferPath(instanceId: String): String?
+
+    /** Synchronously records whether the host UI is currently foregrounded. */
+    fun setHostForeground(inForeground: Boolean) = Unit
 }

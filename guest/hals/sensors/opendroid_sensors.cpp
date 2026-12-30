@@ -28,6 +28,8 @@
 #include <thread>
 #include <time.h>
 #include <unistd.h>
+#include <deque>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -93,8 +95,10 @@ struct SensorsState {
     std::vector<SensorDef> sensors;
     std::mutex active_mu;
     std::unordered_set<int32_t> active_handles;
+    std::unordered_map<int32_t, int> handle_rates_hz;
     std::mutex fmq_mu;
     MqMapped event_mq;
+    std::deque<int32_t> pending_flushes;
     AIBinder* callback = nullptr;
     std::atomic<int> requested_rate_hz{50};
     std::atomic<bool> rate_dirty{false};
@@ -252,17 +256,17 @@ bool read_mq_descriptor(const AParcel* in, MqMapped* out_mq) {
     return true;
 }
 
-void push_event_locked(int64_t ts_ns, int32_t handle, int32_t type,
+bool push_event_locked(int64_t ts_ns, int32_t handle, int32_t type,
                        float x, float y, float z, float w, float v5,
                        uint8_t accuracy, uint8_t tag, uint32_t meta_what) {
     MqMapped& mq = g_st.event_mq;
-    if (!mq.ring || !mq.read_ptr || !mq.write_ptr || mq.quantum == 0) return;
+    if (!mq.ring || !mq.read_ptr || !mq.write_ptr || mq.quantum == 0) return false;
 
     const uint64_t rd = __atomic_load_n(reinterpret_cast<uint64_t*>(mq.read_ptr), __ATOMIC_ACQUIRE);
     const uint64_t wr = __atomic_load_n(reinterpret_cast<uint64_t*>(mq.write_ptr), __ATOMIC_RELAXED);
     const size_t slots = mq.ring_bytes / mq.quantum;
-    if (slots == 0) return;
-    if (wr >= rd && (wr - rd) / mq.quantum >= slots) return;
+    if (slots == 0) return false;
+    if (wr >= rd && (wr - rd) / mq.quantum >= slots) return false;
 
     const size_t byte_off = static_cast<size_t>(wr % mq.ring_bytes);
     uint8_t* dst = mq.ring + byte_off;
@@ -302,6 +306,36 @@ void push_event_locked(int64_t ts_ns, int32_t handle, int32_t type,
     if (mq.event_flag) {
         __atomic_fetch_or(reinterpret_cast<uint32_t*>(mq.event_flag), 1u, __ATOMIC_RELEASE);
         syscall(__NR_futex, mq.event_flag, FUTEX_WAKE, INT_MAX, nullptr, nullptr, 0);
+    }
+    return true;
+}
+
+void drain_pending_flushes_locked() {
+    while (!g_st.pending_flushes.empty()) {
+        const int32_t fh = g_st.pending_flushes.front();
+        if (!push_event_locked(guest_boottime_ns(), fh, 0, 0, 0, 0, 0, 0, 0, 3, 1)) {
+            break;
+        }
+        g_st.pending_flushes.pop_front();
+    }
+}
+
+void recompute_fastest_rate_locked() {
+    int fastest = 5;
+    bool found = false;
+    for (int32_t h : g_st.active_handles) {
+        auto it = g_st.handle_rates_hz.find(h);
+        const int hz = (it != g_st.handle_rates_hz.end()) ? it->second : 50;
+        if (!found || hz > fastest) {
+            fastest = hz;
+            found = true;
+        }
+    }
+    if (found) {
+        const int clamped = std::max(5, std::min(50, fastest));
+        if (clamped != g_st.requested_rate_hz.exchange(clamped)) {
+            g_st.rate_dirty = true;
+        }
     }
 }
 
@@ -430,7 +464,11 @@ void sensors_worker_loop() {
             active_session_id.clear();
             continue;
         }
-        if (pr == 0) continue;
+        if (pr == 0) {
+            std::lock_guard<std::mutex> lock(g_st.fmq_mu);
+            drain_pending_flushes_locked();
+            continue;
+        }
 
         char chunk[2048];
         ssize_t r = recv(fd, chunk, sizeof(chunk), 0);
@@ -500,7 +538,8 @@ void sensors_worker_loop() {
             const uint8_t acc_u8 = static_cast<uint8_t>(std::max<int64_t>(0, std::min<int64_t>(3, acc)));
             const uint8_t tag = payload_tag_for_type(handle);
             std::lock_guard<std::mutex> lock(g_st.fmq_mu);
-            push_event_locked(
+            drain_pending_flushes_locked();
+            (void)push_event_locked(
                 mapped_ts, handle, handle,
                 static_cast<float>(dx), static_cast<float>(dy), static_cast<float>(dz),
                 static_cast<float>(dw), static_cast<float>(dv5),
@@ -550,14 +589,34 @@ binder_status_t sensors_on_transact(AIBinder*, transaction_code_t code, const AP
             return st;
         }
         case TX_INITIALIZE: {
-            std::lock_guard<std::mutex> lock(g_st.fmq_mu);
-            if (!read_mq_descriptor(in, &g_st.event_mq)) return hal::aidl::write_unsupported(out);
-            (void)read_mq_descriptor(in, nullptr);
+            MqMapped next_mq;
+            if (!read_mq_descriptor(in, &next_mq)) {
+                return hal::aidl::write_illegal_argument(out, "invalid event FMQ");
+            }
+            if (!read_mq_descriptor(in, nullptr)) {
+                unmap_mq(next_mq);
+                return hal::aidl::write_illegal_argument(out, "invalid wake-lock FMQ");
+            }
             AIBinder* cb = nullptr;
-            if (AParcel_readStrongBinder(in, &cb) == STATUS_OK && cb) {
+            if (AParcel_readStrongBinder(in, &cb) != STATUS_OK || !cb) {
+                if (cb) AIBinder_decStrong(cb);
+                unmap_mq(next_mq);
+                return hal::aidl::write_illegal_argument(out, "missing callback");
+            }
+            {
+                std::lock_guard<std::mutex> alock(g_st.active_mu);
+                g_st.active_handles.clear();
+                g_st.handle_rates_hz.clear();
+            }
+            {
+                std::lock_guard<std::mutex> lock(g_st.fmq_mu);
+                unmap_mq(g_st.event_mq);
+                g_st.event_mq = std::move(next_mq);
+                g_st.pending_flushes.clear();
                 if (g_st.callback) AIBinder_decStrong(g_st.callback);
                 g_st.callback = cb;
             }
+            g_st.rate_dirty = true;
             return hal::aidl::write_ok(out);
         }
         case TX_ACTIVATE: {
@@ -568,6 +627,7 @@ binder_status_t sensors_on_transact(AIBinder*, transaction_code_t code, const AP
             std::lock_guard<std::mutex> lock(g_st.active_mu);
             if (enabled) g_st.active_handles.insert(handle);
             else g_st.active_handles.erase(handle);
+            recompute_fastest_rate_locked();
             return hal::aidl::write_ok(out);
         }
         case TX_BATCH: {
@@ -577,15 +637,25 @@ binder_status_t sensors_on_transact(AIBinder*, transaction_code_t code, const AP
             AParcel_readInt64(in, &period_ns);
             if (period_ns > 0) {
                 const int hz = std::max(5, std::min(50, static_cast<int>(1000000000LL / period_ns)));
-                if (hz != g_st.requested_rate_hz.exchange(hz)) g_st.rate_dirty = true;
+                std::lock_guard<std::mutex> lock(g_st.active_mu);
+                g_st.handle_rates_hz[handle] = hz;
+                recompute_fastest_rate_locked();
             }
             return hal::aidl::write_ok(out);
         }
         case TX_FLUSH: {
             int32_t handle = 0;
             AParcel_readInt32(in, &handle);
+            if (!is_handle_active(handle)) {
+                return hal::aidl::write_illegal_argument(out, "sensor handle not active");
+            }
             std::lock_guard<std::mutex> lock(g_st.fmq_mu);
-            push_event_locked(guest_boottime_ns(), handle, 0, 0, 0, 0, 0, 0, 0, 3, 1);
+            drain_pending_flushes_locked();
+            if (!push_event_locked(guest_boottime_ns(), handle, 0, 0, 0, 0, 0, 0, 0, 3, 1)) {
+                if (g_st.pending_flushes.size() < 64) {
+                    g_st.pending_flushes.push_back(handle);
+                }
+            }
             return hal::aidl::write_ok(out);
         }
         case TX_CONFIG_DIRECT:
@@ -599,7 +669,7 @@ binder_status_t sensors_on_transact(AIBinder*, transaction_code_t code, const AP
         case TX_UNREGISTER_DIRECT:
             return hal::aidl::write_ok(out);
         default:
-            return hal::aidl::write_unsupported(out);
+            return STATUS_UNKNOWN_TRANSACTION;
     }
 }
 

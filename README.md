@@ -10,17 +10,19 @@
 
 ## 仓库结构
 
-- `app/` — OpenDroid 宿主应用（中文 Jetpack Compose 界面、前台服务、依赖装配）
-- `core/engine-api/` — 中立的 `ContainerEngine`、`HardwareBroker` 接口与错误码（纯 Kotlin/JVM）
-- `core/engine-wayondroid/` — Wayondroid 引擎适配库（从子模块暂存源码构建原生组件与 JNI 绑定）
-- `core/instance-manager/` — `InstanceController`、单实例写锁、启动前 R11 兼容性检查与单元测试
+- `app/` — 【应用模块】OpenDroid 宿主应用壳层（拆分后的中文 Jetpack Compose 页面、ViewModel、前台服务，不直接依赖具体容器引擎）
+- `engine/api/` — 【引擎契约】中立的 `ContainerEngine`、`HardwareBroker`、`BridgeWireProtocol` 接口与错误码（纯 Kotlin/JVM）
+- `engine/wayondroid/` — 【引擎实现】Wayondroid 引擎适配库（从锁定子模块暂存源码构建 10 个 ARM64 原生组件与 JNI 绑定）
+- `engine/guest-hals/` — 【容器叠加层】`guest/` 7 个零特征容器端 AIDL HAL / `su` 构建与 `GuestOverlayProvisioner`、`GuestPackageIdentityResolver`
+- `engine/runtime/` — 【运行期门面】`OpenDroidRuntime` 与 `RootAuthorizationCoordinator`，统一编排引擎、叠加层、宿主桥接与实例控制
+- `core/instance-manager/` — `InstanceController`、`DeviceEnvironmentProfile`（默认镜像宿主 + 旗舰机型预设/自定义）、脱敏报告
 - `core/image-manager/` — `.vrom` 镜像校验、SHA-256 核对与安全解包
 - `core/permission-manager/` — 容器内按应用 Root 授权与真机硬件共享策略
-- `bridge/` — 宿主侧 `HardwareBroker`（`location`、`sensors`、`camera`、`audio`）
-- `guest/` — 容器端 HAL 与镜像补丁说明
+- `bridge/` — 硬件桥接层：纯 JVM 通道 Broker（`location`、`sensors`、`camera`、`audio`）+ Android 真机驱动与 TCP 桥服务（`bridge/android/`）
+- `guest/` — 容器端 C/C++ AIDL HAL（GNSS / 12 类全传感器 / Camera2 / Health / Vibrator / gralloc）与 `su` 源码
 - `third_party/wayondroid/` — Git Submodule，锁定至 `0xddy/wayondroid` 的已验证提交
 - `patches/wayondroid/` — Fork 补丁索引
-- `samples/probe/` — 容器持久化与硬件探针测试应用
+- `samples/probe/` — 容器持久化、零特征体检与全硬件标准 API 探针应用
 - `scripts/` — 子模块校验、跨平台 NDK 构建与 ROM 打包脚本
 
 ## 初始化与构建

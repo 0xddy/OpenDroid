@@ -8,7 +8,7 @@ kotlin {
 }
 
 dependencies {
-    api(project(":core:engine-api"))
+    api(project(":engine:api"))
     api(project(":core:image-manager"))
     api(project(":core:permission-manager"))
     implementation(libs.coroutines.core)

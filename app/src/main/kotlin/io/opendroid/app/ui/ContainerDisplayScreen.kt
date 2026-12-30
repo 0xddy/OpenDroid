@@ -1,0 +1,313 @@
+package io.opendroid.app.ui
+
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.Surface
+import android.view.SurfaceHolder
+import android.view.SurfaceView
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Apps
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.PowerSettingsNew
+import androidx.compose.material.icons.filled.Security
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.opendroid.app.OpenDroidViewModel
+import io.opendroid.engine.api.TouchAction
+import io.opendroid.engine.api.TouchContact
+import kotlinx.coroutines.delay
+
+@Composable
+internal fun ContainerDisplayScreen(
+    vm: OpenDroidViewModel,
+    instanceId: String,
+    onBack: () -> Unit,
+    onOpenDetail: () -> Unit,
+) {
+    val state by vm.controller.observe(instanceId).collectAsStateWithLifecycle()
+    val displaySession = remember(instanceId) { vm.createDisplaySession() }
+    var guestWidth by remember { mutableIntStateOf(0) }
+    var guestHeight by remember { mutableIntStateOf(0) }
+    var guestFrames by remember { mutableLongStateOf(0L) }
+    var showOverlayDiag by remember { mutableStateOf(false) }
+    val rawDebugLog by vm.rawDebugLogText.collectAsStateWithLifecycle()
+
+    DisposableEffect(instanceId) {
+        onDispose { displaySession.close() }
+    }
+
+    LaunchedEffect(instanceId, state.isActive, state.activeRunId) {
+        var opened = false
+        var firstFrameMarked = false
+        try {
+            while (true) {
+                if (state.isActive) {
+                    val fbPath = vm.controller.displayBufferPath(instanceId)
+                    if (!opened && !fbPath.isNullOrBlank()) {
+                        opened = displaySession.open(fbPath, state.metadata?.refreshHz ?: 60)
+                    }
+                    if (opened) {
+                        val stats = displaySession.pollStats()
+                        if (stats.width > 0 && stats.height > 0) {
+                            guestWidth = stats.width
+                            guestHeight = stats.height
+                        }
+                        guestFrames = stats.guestFrames
+                        if (stats.framesDrawn > 0L && !firstFrameMarked) {
+                            firstFrameMarked = true
+                            state.activeRunId?.let { runId ->
+                                vm.markFirstFrame(instanceId, runId)
+                            }
+                        }
+                    }
+                } else if (opened) {
+                    displaySession.close()
+                    opened = false
+                    guestFrames = 0L
+                }
+                delay(if (opened) 400L else 500L)
+            }
+        } finally {
+            displaySession.close()
+        }
+    }
+
+    val aspectRatio = if (guestWidth > 0 && guestHeight > 0) {
+        guestWidth.toFloat() / guestHeight.toFloat()
+    } else {
+        9f / 16f
+    }
+
+    Box(modifier = Modifier.fillMaxSize().background(Color.Black).statusBarsPadding().navigationBarsPadding()) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(bottom = 64.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            ContainerSurfaceView(
+                onSurfaceReady = { displaySession.attachSurface(it) },
+                onSurfaceDestroyed = { displaySession.detachSurface() },
+                onTouch = { action, index, contacts -> vm.sendTouch(instanceId, action, index, contacts) },
+                modifier = Modifier.aspectRatio(aspectRatio),
+            )
+        }
+
+        if (guestFrames == 0L || !state.isActive) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(bottom = 64.dp)
+                    .background(Color.Black.copy(alpha = 0.85f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(
+                    modifier = Modifier.padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    if (state.isActive) {
+                        CircularProgressIndicator(color = Color.White)
+                    }
+                    Text(
+                        text = stageTitle(state.status, state.bootStage),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = Color.White,
+                    )
+                    Text(
+                        text = state.stageMessage.ifBlank { "等待容器首帧输出…" },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Color.White.copy(alpha = 0.8f),
+                    )
+                    if (!state.errorMessage.isNullOrBlank()) {
+                        Text(
+                            text = state.errorMessage.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color(0xFFFF8A80),
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                showOverlayDiag = !showOverlayDiag
+                                if (showOverlayDiag) vm.loadRawDebugLog(instanceId)
+                            },
+                        ) { Text(if (showOverlayDiag) "隐藏调试" else "查看实时调试") }
+                        if (!state.isActive) {
+                            Button(onClick = { vm.startInstance(instanceId) }) { Text("重新启动") }
+                        }
+                    }
+                    if (showOverlayDiag) {
+                        Text(
+                            text = rawDebugLog.takeLast(1600).ifBlank { "正在读取引擎调试输出…" },
+                            color = Color(0xFFB9F6CA),
+                            fontFamily = FontFamily.Monospace,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(220.dp)
+                                .verticalScroll(rememberScrollState()),
+                        )
+                    }
+                }
+            }
+        }
+
+        if (state.hardwarePausedForBackground && state.isActive) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .background(Color(0xDD4A3500))
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    "后台已暂停硬件共享",
+                    color = Color.White,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = { vm.resumeHardwareAfterForeground(instanceId) }) {
+                    Text("恢复", color = Color(0xFFFFE082))
+                }
+                TextButton(onClick = { vm.revokeAllHardwareShares(instanceId) }) {
+                    Text("保持关闭", color = Color.White)
+                }
+            }
+        }
+
+        // Bottom control bar required by PRD §2
+        Row(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .height(64.dp)
+                .background(Color(0xEE181818))
+                .padding(horizontal = 4.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = { vm.pressKey(instanceId, KeyEvent.KEYCODE_BACK) }) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "容器返回", tint = Color.White)
+            }
+            IconButton(onClick = { vm.pressKey(instanceId, KeyEvent.KEYCODE_HOME) }) {
+                Icon(Icons.Filled.Home, contentDescription = "容器主页", tint = Color.White)
+            }
+            IconButton(onClick = onOpenDetail) {
+                Icon(Icons.Filled.Apps, contentDescription = "应用与详情", tint = Color.White)
+            }
+            TextButton(onClick = { vm.revokeAllHardwareShares(instanceId) }) {
+                Icon(Icons.Filled.Security, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    if (state.hardwareShares.activeChannels().isEmpty()) "无共享" else "停共享",
+                    color = Color.White,
+                )
+            }
+            TextButton(onClick = {
+                vm.onHostBackgrounded()
+                onBack()
+            }) {
+                Text("回宿主", color = Color.White)
+            }
+            IconButton(onClick = {
+                vm.stopInstance(instanceId)
+                onBack()
+            }) {
+                Icon(Icons.Filled.PowerSettingsNew, contentDescription = "停止容器", tint = Color(0xFFFF8A80))
+            }
+        }
+    }
+}
+
+@Composable
+private fun ContainerSurfaceView(
+    onSurfaceReady: (Surface) -> Unit,
+    onSurfaceDestroyed: () -> Unit,
+    onTouch: (TouchAction, Int, List<TouchContact>) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val readyCb by rememberUpdatedState(onSurfaceReady)
+    val destroyedCb by rememberUpdatedState(onSurfaceDestroyed)
+    val touchCb by rememberUpdatedState(onTouch)
+
+    AndroidView(
+        factory = { ctx ->
+            SurfaceView(ctx).apply {
+                holder.addCallback(object : SurfaceHolder.Callback {
+                    override fun surfaceCreated(holder: SurfaceHolder) = readyCb(holder.surface)
+                    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {}
+                    override fun surfaceDestroyed(holder: SurfaceHolder) = destroyedCb()
+                })
+                setOnTouchListener { view, event ->
+                    val action = when (event.actionMasked) {
+                        MotionEvent.ACTION_DOWN -> TouchAction.DOWN
+                        MotionEvent.ACTION_UP -> TouchAction.UP
+                        MotionEvent.ACTION_MOVE -> TouchAction.MOVE
+                        MotionEvent.ACTION_CANCEL -> TouchAction.CANCEL
+                        MotionEvent.ACTION_POINTER_DOWN -> TouchAction.POINTER_DOWN
+                        MotionEvent.ACTION_POINTER_UP -> TouchAction.POINTER_UP
+                        else -> null
+                    }
+                    if (action != null && view.width > 0 && view.height > 0) {
+                        val w = view.width.toFloat()
+                        val h = view.height.toFloat()
+                        val contacts = List(event.pointerCount) { idx ->
+                            TouchContact(
+                                id = event.getPointerId(idx),
+                                normalizedX = event.getX(idx) / w,
+                                normalizedY = event.getY(idx) / h,
+                            )
+                        }
+                        touchCb(action, event.actionIndex, contacts)
+                    }
+                    true
+                }
+            }
+        },
+        modifier = modifier,
+    )
+}

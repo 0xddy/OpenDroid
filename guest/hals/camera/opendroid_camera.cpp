@@ -612,8 +612,9 @@ public:
         wait_idle();
         std::lock_guard<std::mutex> l(mu_);
         if (in.streams.empty()) return fail_status(Status::ILLEGAL_ARGUMENT);
-        streams_.clear();
-        out->clear();
+        std::map<int32_t, Stream> next_streams;
+        std::vector<HalStream> next_out;
+        next_out.reserve(in.streams.size());
         for (const Stream& s : in.streams) {
             if (s.streamType != StreamType::OUTPUT) return fail_status(Status::ILLEGAL_ARGUMENT);
             HalStream h;
@@ -633,12 +634,30 @@ public:
             Stream copy = s;
             copy.format = h.overrideFormat;
             copy.usage = BufferUsage(int64_t(s.usage) | int64_t(h.producerUsage));
-            streams_[s.id] = copy;
-            out->push_back(h);
+            next_streams[s.id] = copy;
+            next_out.push_back(std::move(h));
         }
-        for (auto& kv : buffers_) AHardwareBuffer_release(kv.second);
-        buffers_.clear();
-        LOGI("Camera %s configured %zu stream(s)", spec_.id.c_str(), streams_.size());
+        // Release cached buffers only for streams removed or reconfigured with different geometry/format.
+        for (auto it = buffers_.begin(); it != buffers_.end();) {
+            const int32_t sid = it->first.first;
+            auto old_s = streams_.find(sid);
+            auto new_s = next_streams.find(sid);
+            const bool keep = (new_s != next_streams.end()) && (old_s != streams_.end()) &&
+                              old_s->second.width == new_s->second.width &&
+                              old_s->second.height == new_s->second.height &&
+                              old_s->second.format == new_s->second.format &&
+                              old_s->second.bufferSize == new_s->second.bufferSize;
+            if (!keep) {
+                AHardwareBuffer_release(it->second);
+                it = buffers_.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        streams_ = std::move(next_streams);
+        *out = std::move(next_out);
+        LOGI("Camera %s configured %zu stream(s) (retained %zu buffers)",
+             spec_.id.c_str(), streams_.size(), buffers_.size());
         return ScopedAStatus::ok();
     }
 
@@ -881,10 +900,25 @@ private:
 
         std::vector<NotifyMsg> buf_errors;
         for (StreamBuffer& b : j.outputs) {
+            bool fence_ok = true;
             if (!b.acquireFence.fds.empty()) {
                 pollfd p = {b.acquireFence.fds[0].get(), POLLIN, 0};
-                poll(&p, 1, 1000);
-                b.acquireFence = NativeHandle();
+                int pr = 0;
+                do {
+                    pr = poll(&p, 1, 1000);
+                } while (pr < 0 && errno == EINTR);
+                if (pr > 0 && (p.revents & POLLIN) && !(p.revents & (POLLERR | POLLNVAL))) {
+                    b.acquireFence = NativeHandle();
+                } else {
+                    fence_ok = false;
+                    b.releaseFence = std::move(b.acquireFence);
+                    b.acquireFence = NativeHandle();
+                }
+            }
+            if (!fence_ok) {
+                b.status = BufferStatus::ERROR;
+                buf_errors.push_back(make_error(j.frame_number, b.streamId, ErrorCode::ERROR_BUFFER));
+                continue;
             }
             Stream s;
             AHardwareBuffer* hb = nullptr;

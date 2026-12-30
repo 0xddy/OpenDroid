@@ -22,7 +22,7 @@ Fork 补丁明细与上游合入追踪见 [patches/wayondroid/INDEX.md](../patch
 | Kotlin | `2.1.21` | JVM / Android / Compose 编译器插件 |
 | Android SDK | `compileSdk = 36`、`minSdk = 29`、`targetSdk = 36` | `platforms;android-36`、`build-tools;36.0.0` |
 | Android NDK | `27.3.13750724` | 交叉编译 `libtawcroot.so`、`libbinderd.so` 及 7 个 CMake 原生产物 |
-| CMake | `3.22.1` | 构建 `:core:engine-wayondroid` 原生组件 |
+| CMake | `3.22.1` | 构建 `:engine:wayondroid` 原生组件 |
 | Python | Python 3.9+ | 运行 `scripts/build_tawcroot.py` 与 `scripts/pack_vrom.py` |
 
 ## 3. 源码构建产物与外部依赖边界
@@ -46,4 +46,4 @@ cd OpenDroid
 bash scripts/verify_all.sh
 ```
 
-说明：功能复现（10 个模块单测通过、10 个 ARM64 `.so` 与 17 个零特征容器叠加层资源打包完整、Manifest 无上游泄漏、容器二进制零特征审计通过、构建前后子模块干净、容器可独立启动）与二进制逐字节一致分开记录。
+说明：功能复现（13 个模块单测通过、10 个 ARM64 `.so` 与 17 个零特征容器叠加层资源打包完整、Manifest 无上游泄漏、容器二进制零特征审计通过、构建前后子模块干净、容器可独立启动）与二进制逐字节一致分开记录。

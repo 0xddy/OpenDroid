@@ -46,10 +46,19 @@ inline binder_status_t write_ok(AParcel* out) {
     return AParcel_writeInt32(out, 0);
 }
 
+inline binder_status_t write_exception(AParcel* out, binder_exception_t code, const char* msg) {
+    AStatus* st = msg ? AStatus_fromExceptionCodeWithMessage(code, msg) : AStatus_fromExceptionCode(code);
+    const binder_status_t r = AParcel_writeStatusHeader(out, st);
+    AStatus_delete(st);
+    return r;
+}
+
 inline binder_status_t write_unsupported(AParcel* out) {
-    binder_status_t st = AParcel_writeInt32(out, -7);
-    if (st != STATUS_OK) return st;
-    return AParcel_writeString(out, "unsupported", 11);
+    return write_exception(out, EX_UNSUPPORTED_OPERATION, "unsupported");
+}
+
+inline binder_status_t write_illegal_argument(AParcel* out, const char* msg = "illegal argument") {
+    return write_exception(out, EX_ILLEGAL_ARGUMENT, msg);
 }
 
 inline binder_status_t write_str(AParcel* out, const std::string& s) {

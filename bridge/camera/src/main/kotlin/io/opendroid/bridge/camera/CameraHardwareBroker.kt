@@ -13,9 +13,13 @@ import io.opendroid.engine.api.OpenResult
 import io.opendroid.engine.api.StopReason
 import io.opendroid.permission.PermissionPolicyManager
 import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -38,7 +42,7 @@ interface HostCameraSource {
 
     fun latestPreviewBuffer(): CameraPreviewBuffer? = null
 
-    suspend fun capturePhoto(): Result<ByteArray>
+    suspend fun capturePhoto(quality: Int = 85, orientationDeg: Int = 0): Result<ByteArray>
 
     /** Closes active camera device and returns release duration in milliseconds. */
     suspend fun closeLens(timeoutMs: Long = 1000L): Result<Long>
@@ -53,7 +57,7 @@ object NoOpHostCameraSource : HostCameraSource {
         onError: (EngineErrorCode, String) -> Unit,
     ): Result<CameraLensInfo> = Result.failure(IllegalStateException("无可用真机相机"))
 
-    override suspend fun capturePhoto(): Result<ByteArray> =
+    override suspend fun capturePhoto(quality: Int, orientationDeg: Int): Result<ByteArray> =
         Result.failure(IllegalStateException("相机未打开"))
 
     override suspend fun closeLens(timeoutMs: Long): Result<Long> = Result.success(0L)
@@ -71,10 +75,12 @@ data class RoutedCameraFrame(
  * - Advertises only verified host lenses from enumerateLenses().
  * - Strictly closes old lens before opening new lens during switchLens() so frames never mix.
  * - Tracks CLOSE_TIMEOUT (> 1000 ms) and pauses new opens until camera device is confirmed released.
+ * - Tears down active session immediately on driver disconnect/fatal error so stale frames are never served.
  */
 class CameraHardwareBroker(
     private val permissions: PermissionPolicyManager,
     private val source: HostCameraSource = NoOpHostCameraSource,
+    private val scope: CoroutineScope = CoroutineScope(Dispatchers.IO + SupervisorJob()),
 ) : HardwareBroker {
 
     private data class ActiveCameraSession(
@@ -113,10 +119,14 @@ class CameraHardwareBroker(
     @Volatile
     private var statusMessage: String = "未开启"
 
+    @Volatile
+    var onSessionTerminated: ((runId: String, sessionId: String, reason: StopReason) -> Unit)? = null
+
     private val frameFlow = MutableSharedFlow<RoutedCameraFrame>(extraBufferCapacity = MAX_BUFFERED_FRAMES)
     val routedFrames: SharedFlow<RoutedCameraFrame> = frameFlow.asSharedFlow()
 
-    fun hasActiveSession(sessionId: String): Boolean = activeSession?.sessionId == sessionId
+    fun hasActiveSession(sessionId: String): Boolean =
+        acceptingFrames && activeSession?.sessionId == sessionId
 
     fun latestPreviewBuffer(sessionId: String): CameraPreviewBuffer? {
         val current = activeSession ?: return null
@@ -148,7 +158,6 @@ class CameraHardwareBroker(
                 return@withLock OpenResult.Rejected(EngineErrorCode.DENIED, retryable = false, message = statusMessage)
             }
             if (closeTimedOut) {
-                // Attempt recovery close so a previous CLOSE_TIMEOUT does not wedge camera forever once released.
                 val recovery = source.closeLens(CLOSE_TIMEOUT_MS)
                 if (recovery.isSuccess) {
                     closeTimedOut = false
@@ -179,45 +188,49 @@ class CameraHardwareBroker(
                 ?: lenses.first()
 
             val sessionId = "cam-${sessionSeq.incrementAndGet()}"
+            val runId = request.runId.value
             acceptingFrames = true
-            val opened = source.openLens(
-                cameraId = chosen.cameraId,
-                onFrame = { frame -> onFrameArrived(sessionId, request.runId.value, chosen.cameraId, frame) },
-                onError = { code, msg ->
-                    lastErrorCode = code
-                    statusMessage = msg
-                },
-            )
-            opened.fold(
-                onSuccess = { lens ->
-                    activeSession = ActiveCameraSession(sessionId, request.runId.value, lens)
-                    lastErrorCode = null
-                    pausedReason = null
-                    statusMessage = "相机预览中（${facingLabel(lens.facing)} ${lens.previewWidth}x${lens.previewHeight}）"
-                    OpenResult.Granted(
-                        sessionId = sessionId,
-                        negotiatedParams = mapOf(
-                            "cameraId" to lens.cameraId,
-                            "facing" to lens.facing.name,
-                            "width" to lens.previewWidth.toString(),
-                            "height" to lens.previewHeight.toString(),
-                            "orientation" to lens.sensorOrientation.toString(),
-                        ),
-                    )
-                },
-                onFailure = { err ->
+            try {
+                val opened = source.openLens(
+                    cameraId = chosen.cameraId,
+                    onFrame = { frame -> onFrameArrived(sessionId, runId, chosen.cameraId, frame) },
+                    onError = { code, msg -> onDriverFatalError(sessionId, runId, code, msg) },
+                )
+                opened.fold(
+                    onSuccess = { lens ->
+                        activeSession = ActiveCameraSession(sessionId, runId, lens)
+                        lastErrorCode = null
+                        pausedReason = null
+                        statusMessage = "相机预览中（${facingLabel(lens.facing)} ${lens.previewWidth}x${lens.previewHeight}）"
+                        OpenResult.Granted(
+                            sessionId = sessionId,
+                            negotiatedParams = mapOf(
+                                "cameraId" to lens.cameraId,
+                                "facing" to lens.facing.name,
+                                "width" to lens.previewWidth.toString(),
+                                "height" to lens.previewHeight.toString(),
+                                "orientation" to lens.sensorOrientation.toString(),
+                            ),
+                        )
+                    },
+                    onFailure = { err ->
+                        acceptingFrames = false
+                        val msg = err.message ?: "无法打开真机摄像头"
+                        val code = if (msg.contains("busy", ignoreCase = true) || msg.contains("in use", ignoreCase = true)) {
+                            EngineErrorCode.BUSY
+                        } else {
+                            EngineErrorCode.START_FAILED
+                        }
+                        lastErrorCode = code
+                        statusMessage = msg
+                        OpenResult.Rejected(code, retryable = true, message = msg)
+                    },
+                )
+            } finally {
+                if (activeSession?.sessionId != sessionId) {
                     acceptingFrames = false
-                    val msg = err.message ?: "无法打开真机摄像头"
-                    val code = if (msg.contains("busy", ignoreCase = true) || msg.contains("in use", ignoreCase = true)) {
-                        EngineErrorCode.BUSY
-                    } else {
-                        EngineErrorCode.START_FAILED
-                    }
-                    lastErrorCode = code
-                    statusMessage = msg
-                    OpenResult.Rejected(code, retryable = true, message = msg)
-                },
-            )
+                }
+            }
         }
     }
 
@@ -242,32 +255,44 @@ class CameraHardwareBroker(
         }
 
         acceptingFrames = true
-        val reopened = source.openLens(
-            cameraId = nextLens.cameraId,
-            onFrame = { frame -> onFrameArrived(sessionId, current.runId, nextLens.cameraId, frame) },
-            onError = { code, msg ->
-                lastErrorCode = code
-                statusMessage = msg
-            },
-        )
-        reopened.onSuccess { lens ->
-            current.lens = lens
-            lastErrorCode = null
-            statusMessage = "相机预览中（${facingLabel(lens.facing)} ${lens.previewWidth}x${lens.previewHeight}）"
-        }.onFailure {
-            acceptingFrames = false
-            activeSession = null
-            lastErrorCode = EngineErrorCode.BUSY
-            statusMessage = it.message ?: "切换镜头失败"
+        var switchedOk = false
+        try {
+            val reopened = source.openLens(
+                cameraId = nextLens.cameraId,
+                onFrame = { frame -> onFrameArrived(sessionId, current.runId, nextLens.cameraId, frame) },
+                onError = { code, msg -> onDriverFatalError(sessionId, current.runId, code, msg) },
+            )
+            reopened.onSuccess { lens ->
+                current.lens = lens
+                switchedOk = true
+                lastErrorCode = null
+                statusMessage = "相机预览中（${facingLabel(lens.facing)} ${lens.previewWidth}x${lens.previewHeight}）"
+            }.onFailure {
+                acceptingFrames = false
+                activeSession = null
+                lastErrorCode = EngineErrorCode.BUSY
+                statusMessage = it.message ?: "切换镜头失败"
+            }
+        } finally {
+            if (!switchedOk) {
+                acceptingFrames = false
+                activeSession = null
+            }
         }
     }
 
-    suspend fun capturePhoto(sessionId: String): Result<ByteArray> = lock.withLock {
+    suspend fun capturePhoto(
+        sessionId: String,
+        quality: Int = 85,
+        orientationDeg: Int = 0,
+    ): Result<ByteArray> = lock.withLock {
         val current = activeSession
         if (current == null || current.sessionId != sessionId || !acceptingFrames) {
             return@withLock Result.failure(IllegalStateException("相机未处于有效预览会话"))
         }
-        source.capturePhoto()
+        val clampedQuality = quality.coerceIn(50, 100)
+        val normalizedOrientation = ((orientationDeg % 360) + 360) % 360
+        source.capturePhoto(clampedQuality, normalizedOrientation)
     }
 
     override suspend fun close(sessionId: String, reason: StopReason): CloseResult = lock.withLock {
@@ -289,7 +314,7 @@ class CameraHardwareBroker(
     override fun metricsSnapshot(): Map<BridgeChannel, HardwareChannelMetrics> = mapOf(
         BridgeChannel.CAMERA to HardwareChannelMetrics(
             channel = BridgeChannel.CAMERA,
-            activeSessions = if (activeSession != null) 1 else 0,
+            activeSessions = if (activeSession != null && acceptingFrames) 1 else 0,
             deliveredSamples = deliveredCount.get(),
             droppedSamples = droppedCount.get(),
             staleDroppedCount = staleDroppedCount.get(),
@@ -300,6 +325,31 @@ class CameraHardwareBroker(
             statusMessage = statusMessage,
         ),
     )
+
+    private fun onDriverFatalError(sessionId: String, runId: String, code: EngineErrorCode, msg: String) {
+        lastErrorCode = code
+        statusMessage = msg
+        val current = activeSession
+        if (current == null || current.sessionId != sessionId) return
+        // Immediately stop serving frames from the failed session even before async close completes.
+        acceptingFrames = false
+        scope.launch {
+            val terminated = lock.withLock {
+                val cur = activeSession
+                if (cur == null || cur.sessionId != sessionId) {
+                    false
+                } else {
+                    releaseCameraLocked(sessionId, StopReason.DISCONNECTED)
+                    lastErrorCode = code
+                    statusMessage = msg
+                    true
+                }
+            }
+            if (terminated) {
+                onSessionTerminated?.invoke(runId, sessionId, StopReason.DISCONNECTED)
+            }
+        }
+    }
 
     private fun onFrameArrived(sessionId: String, runId: String, expectedCameraId: String, frame: CameraFrameSummary) {
         val current = activeSession

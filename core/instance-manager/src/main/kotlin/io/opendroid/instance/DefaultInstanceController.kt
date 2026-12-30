@@ -7,12 +7,11 @@ import io.opendroid.engine.api.EngineErrorCode
 import io.opendroid.engine.api.EngineEvent
 import io.opendroid.engine.api.EngineExecResult
 import io.opendroid.engine.api.EngineStage
+import io.opendroid.engine.api.EngineStartIndeterminateException
 import io.opendroid.engine.api.HardwareBroker
 import io.opendroid.engine.api.HardwareChannelMetrics
 import io.opendroid.engine.api.InstanceConfig
 import io.opendroid.engine.api.InstanceId
-import io.opendroid.engine.api.OpenRequest
-import io.opendroid.engine.api.OpenResult
 import io.opendroid.engine.api.RunId
 import io.opendroid.engine.api.StopReason
 import io.opendroid.engine.api.TouchAction
@@ -25,19 +24,12 @@ import io.opendroid.permission.HardwareSharePolicy
 import io.opendroid.permission.PermissionPolicyManager
 import io.opendroid.permission.RootGrantRecord
 import java.io.File
-import java.io.IOException
-import java.nio.file.FileVisitResult
 import java.nio.file.Files
-import java.nio.file.LinkOption
-import java.nio.file.Path
-import java.nio.file.SimpleFileVisitor
-import java.nio.file.attribute.BasicFileAttributes
 import java.security.MessageDigest
 import java.util.Collections
 import java.util.LinkedHashMap
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
@@ -52,8 +44,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
 
 class DefaultInstanceController(
     private val engine: ContainerEngine,
@@ -65,20 +55,21 @@ class DefaultInstanceController(
     private val scope: CoroutineScope,
 ) : InstanceController {
 
-    private val json = Json {
-        prettyPrint = true
-        ignoreUnknownKeys = true
-        encodeDefaults = true
-    }
+    private val metadataStore = InstanceMetadataStore(instancesRootDir, METADATA_FILENAME)
+
+    private val initMutex = Mutex()
+    @Volatile
+    private var initialized = false
 
     private val admissionLock = Mutex()
+    private val allStatesLock = Any()
     private val startingInstances = mutableSetOf<String>()
     private val importInProgress = AtomicBoolean(false)
+    private val hostInForeground = AtomicBoolean(true)
     private val locks = ConcurrentHashMap<String, Mutex>()
     private val states = ConcurrentHashMap<String, MutableStateFlow<InstanceState>>()
     private val eventCollectors = ConcurrentHashMap<String, Job>()
     private val inFlightInstallRuns = ConcurrentHashMap<String, String>()
-    private val controllerLocationSessions = ConcurrentHashMap<String, String>()
     private val bootStartMonotonicNs = ConcurrentHashMap<String, Long>()
     private val runCounter = AtomicLong(0L)
     private val allStatesFlow = MutableStateFlow<List<InstanceState>>(emptyList())
@@ -97,71 +88,99 @@ class DefaultInstanceController(
 
     override fun observeAll(): StateFlow<List<InstanceState>> = allStatesFlow.asStateFlow()
 
+    override fun setHostForeground(inForeground: Boolean) {
+        hostInForeground.set(inForeground)
+    }
+
     override suspend fun inspectImage(vromFile: File): ImageCheckResult =
         imageManager.inspect(vromFile, hostEnvironmentProvider())
 
     override suspend fun loadExistingInstances() {
+        initMutex.withLock {
+            loadExistingInstancesLocked()
+            initialized = true
+        }
+    }
+
+    private suspend fun ensureInitialized() {
+        if (initialized) return
+        initMutex.withLock {
+            if (!initialized) {
+                loadExistingInstancesLocked()
+                initialized = true
+            }
+        }
+    }
+
+    private suspend fun loadExistingInstancesLocked() {
         instancesRootDir.mkdirs()
 
-        // Clean up any abandoned staging directories or trash items from interrupted operations.
-        cleanupLeftoverArtifacts()
+        // Clean up any abandoned staging directories or committed trash items from interrupted operations.
+        metadataStore.cleanupLeftoverArtifacts()
 
         val dirs = instancesRootDir.listFiles { f ->
             !Files.isSymbolicLink(f.toPath()) && f.isDirectory && !f.name.startsWith(".")
         }.orEmpty()
 
-        for (dir in dirs) {
-            if (!isValidInstanceId(dir.name)) continue
-            val meta = readMetadata(dir)
-            if (meta == null) {
-                // Keep directory untouched and mark incompatible rather than silently deleting unknown user data.
+        val loadedEngineConfigs = mutableListOf<InstanceConfig>()
+        synchronized(allStatesLock) {
+            for (dir in dirs) {
+                if (!isValidInstanceId(dir.name)) continue
+                val meta = metadataStore.read(dir)
+                if (meta == null) {
+                    // Keep directory untouched and mark incompatible rather than silently deleting unknown user data.
+                    stateFlowFor(dir.name).value = InstanceState(
+                        instanceId = dir.name,
+                        status = InstanceStatus.INCOMPATIBLE,
+                        stageMessage = "实例元数据缺失或已损坏，原目录已保留",
+                        errorCode = EngineErrorCode.INSTANCE_INCOMPATIBLE,
+                        errorMessage = "无法读取 $METADATA_FILENAME，已拒绝自动清除。",
+                    )
+                    continue
+                }
+                if (meta.pendingCleanup) {
+                    // Legacy pre-trash-commit marker: clean up orphaned deletion safely.
+                    metadataStore.moveToTrashAndPurge(dir)
+                    continue
+                }
+                val id = InstanceId(dir.name)
+                val normalizedMeta = meta.copy(
+                    instanceId = dir.name,
+                    storagePath = dir.absolutePath,
+                )
+                permissions.setContainerRootEnabled(id, normalizedMeta.containerRootEnabled)
+
+                val initialStatus = if (normalizedMeta.wasRunningBeforeExit) {
+                    InstanceStatus.INTERRUPTED
+                } else {
+                    InstanceStatus.STOPPED
+                }
+                val stageMessage = if (initialStatus == InstanceStatus.INTERRUPTED) {
+                    "上次运行中断，实例数据已保留"
+                } else {
+                    "已停止，数据已保留"
+                }
                 stateFlowFor(dir.name).value = InstanceState(
                     instanceId = dir.name,
-                    status = InstanceStatus.INCOMPATIBLE,
-                    stageMessage = "实例元数据缺失或已损坏，原目录已保留",
-                    errorCode = EngineErrorCode.INSTANCE_INCOMPATIBLE,
-                    errorMessage = "无法读取 ${METADATA_FILENAME}，已拒绝自动清除。",
+                    status = initialStatus,
+                    bootStage = BootStage.NONE,
+                    stageMessage = stageMessage,
+                    metadata = normalizedMeta,
+                    hardwareShares = permissions.hardwareSharePolicy(id),
+                    containerRootEnabled = normalizedMeta.containerRootEnabled,
+                    containerRootPendingRestart = false,
+                    environmentProfile = normalizedMeta.environmentProfile,
+                    environmentProfilePendingRestart = false,
+                    activeRootGrants = emptyList(),
                 )
-                continue
+                loadedEngineConfigs.add(normalizedMeta.toEngineConfig(dir))
             }
-            if (meta.pendingCleanup) {
-                moveToTrashAndDelete(dir)
-                continue
-            }
-            val id = InstanceId(dir.name)
-            val normalizedMeta = meta.copy(
-                instanceId = dir.name,
-                storagePath = dir.absolutePath,
-            )
-            permissions.setContainerRootEnabled(id, normalizedMeta.containerRootEnabled)
-
-            val initialStatus = if (normalizedMeta.wasRunningBeforeExit) {
-                InstanceStatus.INTERRUPTED
-            } else {
-                InstanceStatus.STOPPED
-            }
-            val stageMessage = if (initialStatus == InstanceStatus.INTERRUPTED) {
-                "上次运行中断，实例数据已保留"
-            } else {
-                "已停止，数据已保留"
-            }
-            val state = InstanceState(
-                instanceId = dir.name,
-                status = initialStatus,
-                bootStage = BootStage.NONE,
-                stageMessage = stageMessage,
-                metadata = normalizedMeta,
-                hardwareShares = permissions.hardwareSharePolicy(id),
-                containerRootEnabled = normalizedMeta.containerRootEnabled,
-                containerRootPendingRestart = false,
-                environmentProfile = normalizedMeta.environmentProfile,
-                environmentProfilePendingRestart = false,
-                activeRootGrants = emptyList(),
-            )
-            stateFlowFor(dir.name).value = state
-            engine.create(normalizedMeta.toEngineConfig(dir))
+            publishAllStatesLocked()
         }
-        publishAllStates()
+
+        for (cfg in loadedEngineConfigs) {
+            engine.create(cfg)
+        }
     }
 
     override suspend fun submit(command: InstanceCommand): OperationReceipt {
@@ -173,6 +192,7 @@ class DefaultInstanceController(
                 errorCode = EngineErrorCode.DENIED,
             )
         }
+        ensureInitialized()
         recentReceipts[command.operationId]?.let { return it }
 
         val receipt = when (command) {
@@ -235,27 +255,7 @@ class DefaultInstanceController(
 
     override suspend fun estimateInstanceSizeBytes(instanceId: String): Long = withContext(Dispatchers.IO) {
         if (!isValidInstanceId(instanceId)) return@withContext 0L
-        val dir = resolveInstanceDir(instanceId)
-        val rootPath = dir.toPath()
-        if (!Files.exists(rootPath, LinkOption.NOFOLLOW_LINKS)) return@withContext 0L
-        var total = 0L
-        runCatching {
-            Files.walkFileTree(
-                rootPath,
-                object : SimpleFileVisitor<Path>() {
-                    override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
-                        if (attrs.isRegularFile) {
-                            total += attrs.size()
-                        }
-                        return FileVisitResult.CONTINUE
-                    }
-
-                    override fun visitFileFailed(file: Path, exc: IOException): FileVisitResult =
-                        FileVisitResult.CONTINUE
-                },
-            )
-        }
-        total
+        metadataStore.estimateSizeBytes(resolveInstanceDir(instanceId))
     }
 
     override fun buildSanitizedReport(
@@ -386,15 +386,20 @@ class DefaultInstanceController(
                             containerRootEnabled = false,
                             bootCount = 0,
                         )
-                        writeMetadata(stagingDir, meta)
+                        metadataStore.writeAtomic(stagingDir, meta)
                         createdMeta = meta
                     },
                 )
 
                 unpackResult.fold(
                     onSuccess = {
-                        val meta = createdMeta ?: readMetadata(targetDir)
-                            ?: throw IllegalStateException("实例元数据未能提交")
+                        val meta = createdMeta ?: metadataStore.read(targetDir)
+                            ?: return@fold OperationReceipt(
+                                cmd.operationId,
+                                accepted = false,
+                                message = "实例元数据未能提交",
+                                errorCode = EngineErrorCode.IMAGE_INVALID,
+                            )
                         engine.create(meta.toEngineConfig(targetDir))
                         updateState(cmd.instanceId) {
                             it.copy(
@@ -436,10 +441,11 @@ class DefaultInstanceController(
     }
 
     private suspend fun handleStart(cmd: InstanceCommand.Start): OperationReceipt {
-        // Single-instance admission guard (dev preview runs at most one active container at a time).
+        // Single-instance admission guard (dev preview runs at most one active or unconfirmed container at a time).
         val conflictId = admissionLock.withLock {
             val active = states.entries.firstOrNull { (id, flow) ->
-                id != cmd.instanceId && (flow.value.isActive || flow.value.status == InstanceStatus.STOPPING)
+                val s = flow.value
+                id != cmd.instanceId && (s.isActive || s.status == InstanceStatus.STOPPING || s.activeRunId != null)
             }?.key
             val starting = startingInstances.firstOrNull { it != cmd.instanceId }
             val conflict = active ?: starting
@@ -459,142 +465,195 @@ class DefaultInstanceController(
 
         try {
             return lockFor(cmd.instanceId).withLock {
-            val current = stateFlowFor(cmd.instanceId).value
-            if (current.isActive) {
-                return@withLock OperationReceipt(cmd.operationId, accepted = true, message = "容器已在运行或启动中")
-            }
-            if (current.status == InstanceStatus.STOPPING) {
-                return@withLock OperationReceipt(
-                    cmd.operationId,
-                    accepted = false,
-                    message = "容器仍在停止中，请先确认停止完成",
-                    errorCode = EngineErrorCode.BUSY,
-                )
-            }
-
-            val instanceDir = resolveInstanceDir(cmd.instanceId)
-            // Always read metadata from disk; never fall back to stale in-memory metadata if disk is missing/corrupt.
-            val meta = readMetadata(instanceDir)
-            if (meta == null) {
-                val msg = "缺少或损坏实例元数据（$METADATA_FILENAME），为保护原有文件已拒绝启动"
-                updateState(cmd.instanceId) {
-                    it.copy(
-                        status = InstanceStatus.INCOMPATIBLE,
-                        bootStage = BootStage.NONE,
-                        lastFailedStage = BootStage.VALIDATING,
-                        errorCode = EngineErrorCode.INSTANCE_INCOMPATIBLE,
-                        errorMessage = msg,
-                        stageMessage = msg,
+                val current = stateFlowFor(cmd.instanceId).value
+                if (current.isActive) {
+                    return@withLock OperationReceipt(cmd.operationId, accepted = true, message = "容器已在运行或启动中")
+                }
+                if (current.status == InstanceStatus.STOPPING || current.activeRunId != null) {
+                    return@withLock OperationReceipt(
+                        cmd.operationId,
+                        accepted = false,
+                        message = "容器上次启动或停止尚未确认退出，请先点击停止再重试",
+                        errorCode = EngineErrorCode.BUSY,
                     )
                 }
-                return@withLock OperationReceipt(
-                    cmd.operationId,
-                    accepted = false,
-                    message = msg,
-                    errorCode = EngineErrorCode.INSTANCE_INCOMPATIBLE,
-                )
-            }
 
-            // R11 read-only pre-boot compatibility & provisioned-data integrity checks before any writes or launch.
-            val caps = engine.capabilities()
-            val incompatibleReason = checkCompatibility(meta, caps)
-                ?: checkProvisionedIntegrity(instanceDir)
-            if (incompatibleReason != null) {
-                updateState(cmd.instanceId) {
-                    it.copy(
-                        status = InstanceStatus.INCOMPATIBLE,
-                        bootStage = BootStage.NONE,
-                        lastFailedStage = BootStage.VALIDATING,
+                val instanceDir = resolveInstanceDir(cmd.instanceId)
+                // Always read metadata from disk; never fall back to stale in-memory metadata if disk is missing/corrupt.
+                val meta = metadataStore.read(instanceDir)
+                if (meta == null) {
+                    val msg = "缺少或损坏实例元数据（$METADATA_FILENAME），为保护原有文件已拒绝启动"
+                    updateState(cmd.instanceId) {
+                        it.copy(
+                            status = InstanceStatus.INCOMPATIBLE,
+                            bootStage = BootStage.NONE,
+                            lastFailedStage = BootStage.VALIDATING,
+                            errorCode = EngineErrorCode.INSTANCE_INCOMPATIBLE,
+                            errorMessage = msg,
+                            stageMessage = msg,
+                        )
+                    }
+                    return@withLock OperationReceipt(
+                        cmd.operationId,
+                        accepted = false,
+                        message = msg,
                         errorCode = EngineErrorCode.INSTANCE_INCOMPATIBLE,
-                        errorMessage = incompatibleReason,
-                        stageMessage = "当前引擎暂不支持此实例或数据校验不匹配，原数据已保留",
-                        metadata = meta,
                     )
                 }
-                return@withLock OperationReceipt(
-                    cmd.operationId,
-                    accepted = false,
-                    message = incompatibleReason,
-                    errorCode = EngineErrorCode.INSTANCE_INCOMPATIBLE,
+                if (meta.pendingCleanup) {
+                    val msg = "实例已被标记待清理，拒绝重新启动以免下次启动被自动清除"
+                    return@withLock OperationReceipt(
+                        cmd.operationId,
+                        accepted = false,
+                        message = msg,
+                        errorCode = EngineErrorCode.INSTANCE_INCOMPATIBLE,
+                    )
+                }
+
+                // R11 read-only pre-boot compatibility & provisioned-data integrity checks before any writes or launch.
+                val caps = engine.capabilities()
+                val incompatibleReason = checkCompatibility(meta, caps)
+                    ?: metadataStore.checkProvisionedIntegrity(instanceDir)
+                if (incompatibleReason != null) {
+                    updateState(cmd.instanceId) {
+                        it.copy(
+                            status = InstanceStatus.INCOMPATIBLE,
+                            bootStage = BootStage.NONE,
+                            lastFailedStage = BootStage.VALIDATING,
+                            errorCode = EngineErrorCode.INSTANCE_INCOMPATIBLE,
+                            errorMessage = incompatibleReason,
+                            stageMessage = "当前引擎暂不支持此实例或数据校验不匹配，原数据已保留",
+                            metadata = meta,
+                        )
+                    }
+                    return@withLock OperationReceipt(
+                        cmd.operationId,
+                        accepted = false,
+                        message = incompatibleReason,
+                        errorCode = EngineErrorCode.INSTANCE_INCOMPATIBLE,
+                    )
+                }
+
+                val now = System.currentTimeMillis()
+                val updatedMeta = meta.copy(
+                    instanceId = cmd.instanceId,
+                    storagePath = instanceDir.absolutePath,
+                    displayWidth = cmd.displayWidth ?: meta.displayWidth,
+                    displayHeight = cmd.displayHeight ?: meta.displayHeight,
+                    dpi = cmd.dpi ?: meta.dpi,
+                    bootCount = meta.bootCount + 1,
+                    lastOperationPhase = "starting",
+                    wasRunningBeforeExit = true,
                 )
-            }
+                val persisted = runCatching { metadataStore.writeAtomic(instanceDir, updatedMeta) }
+                if (persisted.isFailure) {
+                    val msg = "写入启动状态元数据失败（存储空间可能不足）：${persisted.exceptionOrNull()?.message}"
+                    updateState(cmd.instanceId) {
+                        it.copy(
+                            status = InstanceStatus.ERROR,
+                            bootStage = BootStage.NONE,
+                            lastFailedStage = BootStage.VALIDATING,
+                            errorCode = EngineErrorCode.NO_SPACE,
+                            errorMessage = msg,
+                            stageMessage = "无法写入实例元数据",
+                        )
+                    }
+                    return@withLock OperationReceipt(
+                        cmd.operationId,
+                        accepted = false,
+                        message = msg,
+                        errorCode = EngineErrorCode.NO_SPACE,
+                    )
+                }
 
-            val now = System.currentTimeMillis()
-            val updatedMeta = meta.copy(
-                instanceId = cmd.instanceId,
-                storagePath = instanceDir.absolutePath,
-                displayWidth = cmd.displayWidth ?: meta.displayWidth,
-                displayHeight = cmd.displayHeight ?: meta.displayHeight,
-                dpi = cmd.dpi ?: meta.dpi,
-                bootCount = meta.bootCount + 1,
-                lastOperationPhase = "starting",
-                wasRunningBeforeExit = true,
-            )
-            writeMetadata(instanceDir, updatedMeta)
+                val id = InstanceId(cmd.instanceId)
+                // Invalidate prior run grants, enforce current foreground status on hardware sharing, and apply persisted root toggle.
+                permissions.invalidateRunGrants(id)
+                val shouldPauseForBg = !hostInForeground.get() && permissions.hardwareSharePolicy(id).activeChannels().isNotEmpty()
+                permissions.setHardwarePausedForBackground(id, shouldPauseForBg)
+                permissions.setContainerRootEnabled(id, updatedMeta.containerRootEnabled)
+                bootStartMonotonicNs[cmd.instanceId] = System.nanoTime()
 
-            val id = InstanceId(cmd.instanceId)
-            // Invalidate any previous run grants, clear background pause, and apply persisted root toggle on fresh start.
-            permissions.invalidateRunGrants(id)
-            permissions.setHardwarePausedForBackground(id, false)
-            permissions.setContainerRootEnabled(id, updatedMeta.containerRootEnabled)
-            controllerLocationSessions.remove(cmd.instanceId)
-            bootStartMonotonicNs[cmd.instanceId] = System.nanoTime()
-
-            val runId = RunId("run-${runCounter.incrementAndGet()}-${UUID.randomUUID().toString().take(8)}")
-            updateState(cmd.instanceId) {
-                it.copy(
-                    status = InstanceStatus.BOOTING,
-                    bootStage = BootStage.STARTING,
-                    progress = 0.25f,
-                    stageMessage = "正在启动容器引擎与 Android 13 系统服务…",
-                    activeRunId = runId.value,
-                    bootCompleted = false,
-                    firstFrameRendered = false,
-                    bootTimings = BootTimings(startedAtMs = now),
-                    lastFailedStage = null,
-                    errorCode = null,
-                    errorMessage = null,
-                    metadata = updatedMeta,
-                    hardwarePausedForBackground = false,
-                    hardwarePausedNotice = null,
-                    containerRootEnabled = updatedMeta.containerRootEnabled,
-                    containerRootPendingRestart = false,
-                    environmentProfile = updatedMeta.environmentProfile,
-                    environmentProfilePendingRestart = false,
-                    activeRootGrants = emptyList(),
-                    installedApps = emptyList(),
-                )
-            }
-
-            try {
-                engine.initialize()
-                engine.create(updatedMeta.toEngineConfig(instanceDir))
-                ensureEventCollector(id)
-                engine.start(id, runId)
-                OperationReceipt(cmd.operationId, accepted = true, message = "已提交启动请求")
-            } catch (e: Exception) {
-                if (e is CancellationException) throw e
-                val msg = e.message ?: "容器启动失败"
-                writeMetadata(
-                    instanceDir,
-                    updatedMeta.copy(lastOperationPhase = "error", wasRunningBeforeExit = false),
-                )
+                val runId = RunId("run-${runCounter.incrementAndGet()}-${UUID.randomUUID().toString().take(8)}")
                 updateState(cmd.instanceId) {
                     it.copy(
-                        status = InstanceStatus.ERROR,
-                        bootStage = BootStage.NONE,
-                        stageMessage = "启动失败",
-                        activeRunId = null,
+                        status = InstanceStatus.BOOTING,
+                        bootStage = BootStage.STARTING,
+                        progress = 0.25f,
+                        stageMessage = "正在启动容器引擎与 Android 13 系统服务…",
+                        activeRunId = runId.value,
                         bootCompleted = false,
                         firstFrameRendered = false,
-                        lastFailedStage = BootStage.STARTING,
-                        errorCode = EngineErrorCode.START_FAILED,
-                        errorMessage = msg,
+                        bootTimings = BootTimings(startedAtMs = now),
+                        lastFailedStage = null,
+                        errorCode = null,
+                        errorMessage = null,
+                        metadata = updatedMeta,
+                        hardwarePausedForBackground = shouldPauseForBg,
+                        hardwarePausedNotice = if (shouldPauseForBg) {
+                            "当前处于后台，硬件采集已保持暂停，返回前台后请手动恢复。"
+                        } else {
+                            null
+                        },
+                        containerRootEnabled = updatedMeta.containerRootEnabled,
+                        containerRootPendingRestart = false,
+                        environmentProfile = updatedMeta.environmentProfile,
+                        environmentProfilePendingRestart = false,
+                        activeRootGrants = emptyList(),
+                        installedApps = emptyList(),
                     )
                 }
-                OperationReceipt(cmd.operationId, accepted = false, message = msg, errorCode = EngineErrorCode.START_FAILED)
+
+                try {
+                    engine.initialize()
+                    engine.create(updatedMeta.toEngineConfig(instanceDir))
+                    ensureEventCollector(id)
+                    engine.start(id, runId)
+                    OperationReceipt(cmd.operationId, accepted = true, message = "已提交启动请求")
+                } catch (e: EngineStartIndeterminateException) {
+                    // Start reply timed out after dispatch: helper may still be booting.
+                    // Keep activeRunId and wasRunningBeforeExit=true so late events remain observed,
+                    // Delete stays blocked, and Stop reconciles shutdown with the helper.
+                    val msg = e.message ?: "启动请求超时，容器可能仍在后台启动，请先停止确认后再试"
+                    val interruptedMeta = updatedMeta.copy(lastOperationPhase = "interrupted", wasRunningBeforeExit = true)
+                    runCatching { metadataStore.writeAtomic(instanceDir, interruptedMeta) }
+                    updateState(cmd.instanceId) {
+                        it.copy(
+                            status = InstanceStatus.INTERRUPTED,
+                            bootStage = BootStage.NONE,
+                            stageMessage = "启动响应超时，请先停止确认容器状态",
+                            activeRunId = runId.value,
+                            bootCompleted = false,
+                            firstFrameRendered = false,
+                            lastFailedStage = BootStage.STARTING,
+                            errorCode = EngineErrorCode.BOOT_TIMEOUT,
+                            errorMessage = msg,
+                            metadata = interruptedMeta,
+                        )
+                    }
+                    OperationReceipt(cmd.operationId, accepted = false, message = msg, errorCode = EngineErrorCode.BOOT_TIMEOUT)
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    val msg = e.message ?: "容器启动失败"
+                    val failedMeta = updatedMeta.copy(lastOperationPhase = "error", wasRunningBeforeExit = false)
+                    runCatching { metadataStore.writeAtomic(instanceDir, failedMeta) }
+                    updateState(cmd.instanceId) {
+                        it.copy(
+                            status = InstanceStatus.ERROR,
+                            bootStage = BootStage.NONE,
+                            stageMessage = "启动失败",
+                            activeRunId = null,
+                            bootCompleted = false,
+                            firstFrameRendered = false,
+                            lastFailedStage = BootStage.STARTING,
+                            errorCode = EngineErrorCode.START_FAILED,
+                            errorMessage = msg,
+                            metadata = failedMeta,
+                        )
+                    }
+                    OperationReceipt(cmd.operationId, accepted = false, message = msg, errorCode = EngineErrorCode.START_FAILED)
+                }
             }
-        }
         } finally {
             admissionLock.withLock { startingInstances.remove(cmd.instanceId) }
         }
@@ -622,7 +681,6 @@ class DefaultInstanceController(
             }
 
             permissions.setHardwarePausedForBackground(id, false)
-            controllerLocationSessions.remove(cmd.instanceId)
             if (runIdStr != null) {
                 hardwareBroker.revokeAll(runIdStr, StopReason.INSTANCE_STOPPING)
             }
@@ -651,12 +709,12 @@ class DefaultInstanceController(
             }
 
             val instanceDir = resolveInstanceDir(cmd.instanceId)
-            val meta = (readMetadata(instanceDir) ?: current.metadata)?.copy(
+            val meta = (metadataStore.read(instanceDir) ?: current.metadata)?.copy(
                 lastOperationPhase = "stopped",
                 wasRunningBeforeExit = false,
             )
             if (meta != null && instanceDir.isDirectory) {
-                writeMetadata(instanceDir, meta)
+                runCatching { metadataStore.writeAtomic(instanceDir, meta) }
             }
 
             updateState(cmd.instanceId) {
@@ -728,29 +786,24 @@ class DefaultInstanceController(
 
             val id = InstanceId(cmd.instanceId)
             val instanceDir = resolveInstanceDir(cmd.instanceId)
-            val diskMeta = readMetadata(instanceDir) ?: current.metadata
-            if (diskMeta != null && instanceDir.isDirectory) {
-                writeMetadata(instanceDir, diskMeta.copy(pendingCleanup = true, lastOperationPhase = "deleting"))
-            }
 
             permissions.invalidateRunGrants(id)
             permissions.disableAllHardwareShares(id)
 
             try {
                 engine.destroy(id)
-                if (Files.exists(instanceDir.toPath(), LinkOption.NOFOLLOW_LINKS)) {
-                    moveToTrashAndDelete(instanceDir)
-                }
-                if (Files.exists(instanceDir.toPath(), LinkOption.NOFOLLOW_LINKS)) {
-                    throw IllegalStateException("实例私有目录未能完全删除")
-                }
+                // Moving into `.trash/` is the atomic deletion commit point: if it fails, the
+                // instance directory remains clean and intact without any `pendingCleanup` poison flag.
+                val trashedDir = metadataStore.moveToTrash(instanceDir)
                 eventCollectors.remove(cmd.instanceId)?.cancel()
-                states.remove(cmd.instanceId)
-                publishAllStates()
+                removeState(cmd.instanceId)
+                if (trashedDir != null) {
+                    runCatching { metadataStore.deleteTreeNoFollow(trashedDir) }
+                }
                 OperationReceipt(cmd.operationId, accepted = true, message = "实例已删除，外部原始镜像已保留")
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
-                val msg = e.message ?: "实例删除中断，已标记待清理"
+                val msg = e.message ?: "实例删除失败，原实例文件未被破坏"
                 updateState(cmd.instanceId) {
                     it.copy(
                         status = InstanceStatus.ERROR,
@@ -790,7 +843,7 @@ class DefaultInstanceController(
                     lastOperationPhase = "running",
                     wasRunningBeforeExit = true,
                 )?.also {
-                    if (instanceDir.isDirectory) writeMetadata(instanceDir, it)
+                    if (instanceDir.isDirectory) runCatching { metadataStore.writeAtomic(instanceDir, it) }
                 }
             } else {
                 current.metadata
@@ -856,10 +909,40 @@ class DefaultInstanceController(
                 )
             }
 
-            // Re-validate run identity under instance lock so a concurrent Stop/Restart invalidates obsolete install results.
+            if (!result.success) {
+                val stillSameRun = lockFor(cmd.instanceId).withLock {
+                    val nowState = stateFlowFor(cmd.instanceId).value
+                    nowState.isActive && nowState.activeRunId == capturedRunId
+                }
+                return if (!stillSameRun) {
+                    OperationReceipt(
+                        cmd.operationId,
+                        accepted = false,
+                        message = "容器在安装期间已停止或重启，本次安装结果已作废",
+                        errorCode = EngineErrorCode.STALE_SESSION,
+                    )
+                } else {
+                    OperationReceipt(
+                        cmd.operationId,
+                        accepted = false,
+                        message = result.message.ifBlank { "容器系统未能完成 APK 安装" },
+                        errorCode = EngineErrorCode.INSTALL_FAILED,
+                    )
+                }
+            }
+
+            val apps = runCatching { engine.listApps(id) }.getOrNull()
+            // Validate run identity after the final async query so a replacement run never receives stale apps or triggers launch.
             val stillSameRun = lockFor(cmd.instanceId).withLock {
                 val nowState = stateFlowFor(cmd.instanceId).value
-                nowState.isActive && nowState.activeRunId == capturedRunId
+                if (nowState.isActive && nowState.activeRunId == capturedRunId) {
+                    if (apps != null) {
+                        updateState(cmd.instanceId) { it.copy(installedApps = apps) }
+                    }
+                    true
+                } else {
+                    false
+                }
             }
             if (!stillSameRun) {
                 return OperationReceipt(
@@ -869,23 +952,6 @@ class DefaultInstanceController(
                     errorCode = EngineErrorCode.STALE_SESSION,
                 )
             }
-            if (!result.success) {
-                return OperationReceipt(
-                    cmd.operationId,
-                    accepted = false,
-                    message = result.message.ifBlank { "容器系统未能完成 APK 安装" },
-                    errorCode = EngineErrorCode.INSTALL_FAILED,
-                )
-            }
-            val apps = runCatching { engine.listApps(id) }.getOrNull()
-            if (apps != null) {
-                lockFor(cmd.instanceId).withLock {
-                    val nowState = stateFlowFor(cmd.instanceId).value
-                    if (nowState.isActive && nowState.activeRunId == capturedRunId) {
-                        updateState(cmd.instanceId) { it.copy(installedApps = apps) }
-                    }
-                }
-            }
             val pkgHint = result.packageName?.let { "（$it）" }.orEmpty()
             return OperationReceipt(cmd.operationId, accepted = true, message = "APK 安装成功$pkgHint")
         } finally {
@@ -894,9 +960,18 @@ class DefaultInstanceController(
     }
 
     private suspend fun handleRefreshApps(cmd: InstanceCommand.RefreshApps): OperationReceipt {
-        val current = stateFlowFor(cmd.instanceId).value
-        if (!current.isActive || !current.bootCompleted) {
-            return OperationReceipt(cmd.operationId, accepted = false, message = "容器尚未启动完成", errorCode = EngineErrorCode.BUSY)
+        val capturedRunId = lockFor(cmd.instanceId).withLock {
+            val current = stateFlowFor(cmd.instanceId).value
+            val runId = current.activeRunId
+            if (!current.isActive || !current.bootCompleted || runId == null) {
+                return OperationReceipt(
+                    cmd.operationId,
+                    accepted = false,
+                    message = "容器尚未启动完成",
+                    errorCode = EngineErrorCode.BUSY,
+                )
+            }
+            runId
         }
         val apps = try {
             engine.listApps(InstanceId(cmd.instanceId))
@@ -904,18 +979,39 @@ class DefaultInstanceController(
             if (e is CancellationException) throw e
             return OperationReceipt(cmd.operationId, accepted = false, message = "读取容器应用列表失败：${e.message}")
         }
-        lockFor(cmd.instanceId).withLock {
-            if (stateFlowFor(cmd.instanceId).value.isActive) {
+        val committed = lockFor(cmd.instanceId).withLock {
+            val current = stateFlowFor(cmd.instanceId).value
+            if (current.isActive && current.activeRunId == capturedRunId) {
                 updateState(cmd.instanceId) { it.copy(installedApps = apps) }
+                true
+            } else {
+                false
             }
         }
-        return OperationReceipt(cmd.operationId, accepted = true, message = "已发现 ${apps.size} 个第三方应用")
+        return if (committed) {
+            OperationReceipt(cmd.operationId, accepted = true, message = "已发现 ${apps.size} 个第三方应用")
+        } else {
+            OperationReceipt(
+                cmd.operationId,
+                accepted = false,
+                message = "容器运行状态已变更，应用列表刷新已丢弃",
+                errorCode = EngineErrorCode.STALE_SESSION,
+            )
+        }
     }
 
     private suspend fun handleLaunchApp(cmd: InstanceCommand.LaunchApp): OperationReceipt {
         val current = stateFlowFor(cmd.instanceId).value
         if (!current.isActive || !current.bootCompleted) {
             return OperationReceipt(cmd.operationId, accepted = false, message = "容器尚未启动完成", errorCode = EngineErrorCode.BUSY)
+        }
+        if (cmd.expectedRunId != null && current.activeRunId != cmd.expectedRunId) {
+            return OperationReceipt(
+                cmd.operationId,
+                accepted = false,
+                message = "容器已重启，忽略旧运行会话的应用启动请求",
+                errorCode = EngineErrorCode.STALE_SESSION,
+            )
         }
         val launched = try {
             engine.launchApp(InstanceId(cmd.instanceId), cmd.packageName)
@@ -937,52 +1033,39 @@ class DefaultInstanceController(
             permissions.updateHardwareSharePolicy(id, cmd.policy)
             val state = stateFlowFor(cmd.instanceId).value
             val runId = state.activeRunId
-            val messages = mutableListOf<String>()
 
             if (runId != null) {
                 val removed = previous.activeChannels() - cmd.policy.activeChannels()
                 for (ch in removed) {
-                    if (ch == BridgeChannel.LOCATION) {
-                        controllerLocationSessions.remove(cmd.instanceId)?.let { sid ->
-                            hardwareBroker.close(sid, StopReason.USER_DISABLED)
-                        }
-                    }
                     hardwareBroker.revokeChannel(runId, ch, StopReason.USER_DISABLED)
-                }
-
-                // Separate host share permission from guest acquisition:
-                // - Motion/Camera/Audio sessions are owned by guest bridge clients so host toggles never steal Camera's slot.
-                // - Location uses proactive host->guest injection, so the controller explicitly tracks its own sessionId.
-                if (cmd.policy.location &&
-                    !previous.location &&
-                    state.isActive &&
-                    state.bootCompleted &&
-                    !permissions.isHardwarePausedForBackground(id)
-                ) {
-                    ensureControllerLocationSessionLocked(cmd.instanceId, runId)?.let { errMsg ->
-                        permissions.updateHardwareSharePolicy(id, permissions.hardwareSharePolicy(id).copy(location = false))
-                        messages.add(errMsg)
-                    }
                 }
             }
 
             val finalPolicy = permissions.hardwareSharePolicy(id)
             if (finalPolicy.activeChannels().isEmpty()) {
                 permissions.setHardwarePausedForBackground(id, false)
+            } else if (!hostInForeground.get()) {
+                // Synchronous background check: queued share updates after onStop() never allow background acquisition.
+                permissions.setHardwarePausedForBackground(id, true)
+                if (runId != null) {
+                    hardwareBroker.revokeAll(runId, StopReason.BACKGROUNDED)
+                }
             }
+
+            val isPaused = permissions.isHardwarePausedForBackground(id)
             updateState(cmd.instanceId) {
                 it.copy(
                     hardwareShares = finalPolicy,
-                    hardwarePausedForBackground = permissions.isHardwarePausedForBackground(id),
-                    hardwarePausedNotice = if (permissions.isHardwarePausedForBackground(id)) it.hardwarePausedNotice else null,
+                    hardwarePausedForBackground = isPaused,
+                    hardwarePausedNotice = if (isPaused) {
+                        it.hardwarePausedNotice ?: "切回后台已暂停真机硬件采集并释放设备，回到前台后请手动恢复或保持关闭。"
+                    } else {
+                        null
+                    },
                     hardwareMetrics = hardwareBroker.metricsSnapshot(),
                 )
             }
-            if (messages.isEmpty()) {
-                OperationReceipt(cmd.operationId, accepted = true)
-            } else {
-                OperationReceipt(cmd.operationId, accepted = false, message = messages.joinToString("；"))
-            }
+            OperationReceipt(cmd.operationId, accepted = true)
         }
     }
 
@@ -990,7 +1073,6 @@ class DefaultInstanceController(
         return lockFor(cmd.instanceId).withLock {
             val id = InstanceId(cmd.instanceId)
             permissions.disableAllHardwareShares(id)
-            controllerLocationSessions.remove(cmd.instanceId)
             stateFlowFor(cmd.instanceId).value.activeRunId?.let { runId ->
                 hardwareBroker.revokeAll(runId, StopReason.USER_DISABLED)
             }
@@ -1017,7 +1099,6 @@ class DefaultInstanceController(
             }
             // Authoritatively block all broker opens BEFORE revoking existing sessions so no channel can reopen in background.
             permissions.setHardwarePausedForBackground(id, true)
-            controllerLocationSessions.remove(cmd.instanceId)
             hardwareBroker.revokeAll(runId, StopReason.BACKGROUNDED)
             updateState(cmd.instanceId) {
                 it.copy(
@@ -1032,18 +1113,16 @@ class DefaultInstanceController(
 
     private suspend fun handleResumeHardwareAfterForeground(cmd: InstanceCommand.ResumeHardwareAfterForeground): OperationReceipt {
         return lockFor(cmd.instanceId).withLock {
-            val id = InstanceId(cmd.instanceId)
-            val state = stateFlowFor(cmd.instanceId).value
-            val runId = state.activeRunId
-            permissions.setHardwarePausedForBackground(id, false)
-            val policy = permissions.hardwareSharePolicy(id)
-            val failures = mutableListOf<String>()
-            if (runId != null && state.isActive && state.bootCompleted && policy.location) {
-                ensureControllerLocationSessionLocked(cmd.instanceId, runId)?.let { errMsg ->
-                    permissions.updateHardwareSharePolicy(id, permissions.hardwareSharePolicy(id).copy(location = false))
-                    failures.add(errMsg)
-                }
+            if (!hostInForeground.get()) {
+                return@withLock OperationReceipt(
+                    cmd.operationId,
+                    accepted = false,
+                    message = "当前应用不在前台，无法恢复真机硬件共享",
+                    errorCode = EngineErrorCode.REVOKED,
+                )
             }
+            val id = InstanceId(cmd.instanceId)
+            permissions.setHardwarePausedForBackground(id, false)
             updateState(cmd.instanceId) {
                 it.copy(
                     hardwareShares = permissions.hardwareSharePolicy(id),
@@ -1052,23 +1131,7 @@ class DefaultInstanceController(
                     hardwareMetrics = hardwareBroker.metricsSnapshot(),
                 )
             }
-            if (failures.isEmpty()) {
-                OperationReceipt(cmd.operationId, accepted = true, message = "已恢复真机硬件共享")
-            } else {
-                OperationReceipt(cmd.operationId, accepted = false, message = failures.joinToString("；"))
-            }
-        }
-    }
-
-    private suspend fun ensureControllerLocationSessionLocked(instanceId: String, runId: String): String? {
-        if (controllerLocationSessions.containsKey(instanceId)) return null
-        return when (val res = hardwareBroker.open(OpenRequest(InstanceId(instanceId), RunId(runId), BridgeChannel.LOCATION))) {
-            is OpenResult.Granted -> {
-                controllerLocationSessions[instanceId] = res.sessionId
-                null
-            }
-
-            is OpenResult.Rejected -> res.message
+            OperationReceipt(cmd.operationId, accepted = true, message = "已恢复真机硬件共享")
         }
     }
 
@@ -1077,7 +1140,7 @@ class DefaultInstanceController(
             val id = InstanceId(cmd.instanceId)
             val current = stateFlowFor(cmd.instanceId).value
             val instanceDir = resolveInstanceDir(cmd.instanceId)
-            val diskMeta = readMetadata(instanceDir)
+            val diskMeta = metadataStore.read(instanceDir)
             if (diskMeta == null || checkCompatibility(diskMeta, engine.capabilities()) != null) {
                 return@withLock OperationReceipt(
                     cmd.operationId,
@@ -1088,7 +1151,15 @@ class DefaultInstanceController(
             }
             val updatedMeta = diskMeta.copy(containerRootEnabled = cmd.enabled)
             if (instanceDir.isDirectory) {
-                writeMetadata(instanceDir, updatedMeta)
+                val written = runCatching { metadataStore.writeAtomic(instanceDir, updatedMeta) }
+                if (written.isFailure) {
+                    return@withLock OperationReceipt(
+                        cmd.operationId,
+                        accepted = false,
+                        message = "保存容器 Root 配置失败：${written.exceptionOrNull()?.message}",
+                        errorCode = EngineErrorCode.NO_SPACE,
+                    )
+                }
             }
 
             // R04: Enabling Root while running requires restarting the instance before grants take effect.
@@ -1108,7 +1179,7 @@ class DefaultInstanceController(
                     containerRootEnabled = cmd.enabled,
                     containerRootPendingRestart = pendingRestart,
                     activeRootGrants = permissions.activeRootGrants(id, activeRunId),
-                    metadata = updatedMeta ?: it.metadata,
+                    metadata = updatedMeta,
                 )
             }
             val msg = when {
@@ -1125,7 +1196,7 @@ class DefaultInstanceController(
         return lockFor(cmd.instanceId).withLock {
             val current = stateFlowFor(cmd.instanceId).value
             val instanceDir = resolveInstanceDir(cmd.instanceId)
-            val diskMeta = readMetadata(instanceDir)
+            val diskMeta = metadataStore.read(instanceDir)
             if (diskMeta == null || checkCompatibility(diskMeta, engine.capabilities()) != null) {
                 return@withLock OperationReceipt(
                     cmd.operationId,
@@ -1136,7 +1207,15 @@ class DefaultInstanceController(
             }
             val updatedMeta = diskMeta.copy(environmentProfile = cmd.profile)
             if (instanceDir.isDirectory) {
-                writeMetadata(instanceDir, updatedMeta)
+                val written = runCatching { metadataStore.writeAtomic(instanceDir, updatedMeta) }
+                if (written.isFailure) {
+                    return@withLock OperationReceipt(
+                        cmd.operationId,
+                        accepted = false,
+                        message = "保存设备环境配置失败：${written.exceptionOrNull()?.message}",
+                        errorCode = EngineErrorCode.NO_SPACE,
+                    )
+                }
             }
             val pendingRestart = current.isActive
             updateState(cmd.instanceId) {
@@ -1161,10 +1240,28 @@ class DefaultInstanceController(
             val current = stateFlowFor(cmd.instanceId).value
             val runIdStr = current.activeRunId
             if (!current.isActive || runIdStr == null) {
-                return@withLock OperationReceipt(cmd.operationId, accepted = false, message = "容器未运行，无法授予本次运行 Root 权限", errorCode = EngineErrorCode.DENIED)
+                return@withLock OperationReceipt(
+                    cmd.operationId,
+                    accepted = false,
+                    message = "容器未运行，无法授予本次运行 Root 权限",
+                    errorCode = EngineErrorCode.DENIED,
+                )
+            }
+            if (cmd.expectedRunId != null && cmd.expectedRunId != runIdStr) {
+                return@withLock OperationReceipt(
+                    cmd.operationId,
+                    accepted = false,
+                    message = "容器运行会话已变更，本次 Root 授权请求已过期",
+                    errorCode = EngineErrorCode.STALE_SESSION,
+                )
             }
             if (!permissions.isContainerRootEnabled(id) || current.containerRootPendingRestart) {
-                return@withLock OperationReceipt(cmd.operationId, accepted = false, message = "请先开启容器内 Root 并重启实例", errorCode = EngineErrorCode.DENIED)
+                return@withLock OperationReceipt(
+                    cmd.operationId,
+                    accepted = false,
+                    message = "请先开启容器内 Root 并重启实例",
+                    errorCode = EngineErrorCode.DENIED,
+                )
             }
             permissions.grantRoot(
                 RootGrantRecord(
@@ -1197,13 +1294,33 @@ class DefaultInstanceController(
     }
 
     private fun ensureEventCollector(id: InstanceId) {
-        eventCollectors.computeIfAbsent(id.value) {
-            // UNDISPATCHED guarantees subscription is active before engine.start() emits synchronous events.
-            scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                engine.observe(id).collect { event ->
+        val existing = eventCollectors[id.value]
+        if (existing != null && existing.isActive) return
+        if (existing != null) {
+            eventCollectors.remove(id.value, existing)
+        }
+        // UNDISPATCHED guarantees subscription is active before engine.start() emits synchronous events.
+        val job = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            engine.observe(id).collect { event ->
+                try {
                     onEngineEvent(event)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // Guard against unexpected I/O errors terminating the collector loop.
                 }
             }
+        }
+        val prev = eventCollectors.putIfAbsent(id.value, job)
+        if (prev != null && prev.isActive) {
+            job.cancel()
+            return
+        }
+        if (prev != null) {
+            eventCollectors[id.value] = job
+        }
+        job.invokeOnCompletion {
+            eventCollectors.remove(id.value, job)
         }
     }
 
@@ -1258,12 +1375,6 @@ class DefaultInstanceController(
                         },
                     )
                     val id = InstanceId(instanceId)
-                    // Start controller-owned Location injection if user enabled Location before boot finished.
-                    if (permissions.hardwareSharePolicy(id).location && !permissions.isHardwarePausedForBackground(id)) {
-                        ensureControllerLocationSessionLocked(instanceId, event.runId.value)?.let {
-                            permissions.updateHardwareSharePolicy(id, permissions.hardwareSharePolicy(id).copy(location = false))
-                        }
-                    }
                     val instanceDir = resolveInstanceDir(instanceId)
                     val meta = if (alreadyHasFrame) {
                         current.metadata?.copy(
@@ -1271,7 +1382,7 @@ class DefaultInstanceController(
                             lastOperationPhase = "running",
                             wasRunningBeforeExit = true,
                         )?.also {
-                            if (instanceDir.isDirectory) writeMetadata(instanceDir, it)
+                            if (instanceDir.isDirectory) runCatching { metadataStore.writeAtomic(instanceDir, it) }
                         }
                     } else {
                         current.metadata
@@ -1303,12 +1414,12 @@ class DefaultInstanceController(
                     hardwareBroker.revokeAll(event.runId.value, StopReason.INSTANCE_STOPPING)
                     permissions.invalidateRunGrants(event.instanceId)
                     val instanceDir = resolveInstanceDir(instanceId)
-                    val meta = (readMetadata(instanceDir) ?: current.metadata)?.copy(
+                    val meta = (metadataStore.read(instanceDir) ?: current.metadata)?.copy(
                         lastOperationPhase = "stopped",
                         wasRunningBeforeExit = false,
                     )
                     if (meta != null && instanceDir.isDirectory) {
-                        writeMetadata(instanceDir, meta)
+                        runCatching { metadataStore.writeAtomic(instanceDir, meta) }
                     }
                     updateState(instanceId) {
                         it.copy(
@@ -1332,12 +1443,12 @@ class DefaultInstanceController(
                     hardwareBroker.revokeAll(event.runId.value, StopReason.ERROR)
                     permissions.invalidateRunGrants(event.instanceId)
                     val instanceDir = resolveInstanceDir(instanceId)
-                    val meta = (readMetadata(instanceDir) ?: current.metadata)?.copy(
+                    val meta = (metadataStore.read(instanceDir) ?: current.metadata)?.copy(
                         lastOperationPhase = "error",
                         wasRunningBeforeExit = false,
                     )
                     if (meta != null && instanceDir.isDirectory) {
-                        writeMetadata(instanceDir, meta)
+                        runCatching { metadataStore.writeAtomic(instanceDir, meta) }
                     }
                     val failedStage = current.bootStage.takeIf { it != BootStage.NONE } ?: BootStage.STARTING
                     updateState(instanceId) {
@@ -1378,110 +1489,6 @@ class DefaultInstanceController(
         return null
     }
 
-    /**
-     * Read-only integrity check against Wayondroid's rootfs.stamp before launch.
-     * Prevents Wayondroid's extract_rootfs() from wiping existing guest /data if rootfs.stamp
-     * is missing or out of sync with system.img / vendor.img.
-     */
-    private fun checkProvisionedIntegrity(instanceDir: File): String? {
-        val manifestFile = File(instanceDir, "manifest.json")
-        val systemImg = File(instanceDir, "system.img")
-        val vendorImg = File(instanceDir, "vendor.img")
-
-        if (manifestFile.isFile && (!systemImg.isFile || systemImg.length() <= 0L)) {
-            return "实例缺少有效的 system.img，原数据已保留且未修改。"
-        }
-
-        val rootlessDir = File(instanceDir, "rootless")
-        val guestDataDir = File(rootlessDir, "data")
-        val tawcrootDir = File(rootlessDir, "tawcroot")
-        val hasProvisionedData = Files.exists(guestDataDir.toPath(), LinkOption.NOFOLLOW_LINKS) ||
-            Files.exists(tawcrootDir.toPath(), LinkOption.NOFOLLOW_LINKS)
-        if (!hasProvisionedData) return null
-
-        if (!systemImg.isFile || systemImg.length() <= 0L) {
-            return "检测到已有容器数据但缺少 system.img；为避免覆盖现有数据已拒绝启动。"
-        }
-        val rootfsDir = File(rootlessDir, "rootfs")
-        val stampFile = File(rootlessDir, "rootfs.stamp")
-        if (!rootfsDir.isDirectory || !stampFile.isFile) {
-            return "检测到已有容器数据但根文件系统标记（rootfs.stamp）缺失；为防止重建覆盖现有应用与数据，已拒绝启动并保留原文件。"
-        }
-
-        val expectedLines = buildList {
-            add("vine-rootfs 1")
-            add(formatStampEntry("system.img", systemImg))
-            if (vendorImg.isFile) {
-                add(formatStampEntry("vendor.img", vendorImg))
-            }
-        }
-        val actualLines = runCatching {
-            stampFile.readLines().map { it.trim() }.filter { it.isNotEmpty() }
-        }.getOrNull() ?: return "无法读取 rootfs.stamp，为保护现有容器数据已拒绝启动。"
-
-        if (actualLines != expectedLines) {
-            return "检测到镜像文件与现有根文件系统校验标记不一致；为防止引擎自动重建并清除容器内应用与数据，已拒绝启动并保留原文件。"
-        }
-        return null
-    }
-
-    private fun formatStampEntry(name: String, file: File): String {
-        val mtimeSec = Files.getLastModifiedTime(file.toPath(), LinkOption.NOFOLLOW_LINKS)
-            .to(TimeUnit.SECONDS)
-        return "$name ${file.length()} $mtimeSec"
-    }
-
-    private fun cleanupLeftoverArtifacts() {
-        val stagingDirs = instancesRootDir.listFiles { f ->
-            f.name.startsWith(".") && f.name.endsWith(".staging")
-        }.orEmpty()
-        for (dir in stagingDirs) {
-            runCatching { deleteTreeNoFollow(dir) }
-        }
-        val trashDir = File(instancesRootDir, TRASH_DIR_NAME)
-        if (Files.exists(trashDir.toPath(), LinkOption.NOFOLLOW_LINKS)) {
-            runCatching { deleteTreeNoFollow(trashDir) }
-        }
-    }
-
-    private fun moveToTrashAndDelete(instanceDir: File) {
-        val trashRoot = File(instancesRootDir, TRASH_DIR_NAME).apply { mkdirs() }
-        val trashTarget = File(trashRoot, "${instanceDir.name}-${System.nanoTime()}")
-        if (instanceDir.renameTo(trashTarget)) {
-            deleteTreeNoFollow(trashTarget)
-        } else {
-            deleteTreeNoFollow(instanceDir)
-        }
-    }
-
-    private fun deleteTreeNoFollow(root: File) {
-        val rootPath = root.toPath()
-        if (!Files.exists(rootPath, LinkOption.NOFOLLOW_LINKS)) return
-        Files.walkFileTree(
-            rootPath,
-            object : SimpleFileVisitor<Path>() {
-                override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
-                    if (!attrs.isSymbolicLink) {
-                        dir.toFile().setReadable(true, true)
-                        dir.toFile().setWritable(true, true)
-                        dir.toFile().setExecutable(true, true)
-                    }
-                    return FileVisitResult.CONTINUE
-                }
-
-                override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
-                    Files.deleteIfExists(file)
-                    return FileVisitResult.CONTINUE
-                }
-
-                override fun postVisitDirectory(dir: Path, exc: IOException?): FileVisitResult {
-                    Files.deleteIfExists(dir)
-                    return FileVisitResult.CONTINUE
-                }
-            },
-        )
-    }
-
     private fun isValidInstanceId(instanceId: String): Boolean =
         INSTANCE_ID_REGEX.matches(instanceId) && instanceId != "." && instanceId != ".."
 
@@ -1506,40 +1513,24 @@ class DefaultInstanceController(
         states.computeIfAbsent(instanceId) { MutableStateFlow(InstanceState(instanceId = instanceId)) }
 
     private fun updateState(instanceId: String, transform: (InstanceState) -> InstanceState) {
-        val flow = stateFlowFor(instanceId)
-        flow.value = transform(flow.value)
-        publishAllStates()
+        synchronized(allStatesLock) {
+            val flow = stateFlowFor(instanceId)
+            flow.value = transform(flow.value)
+            publishAllStatesLocked()
+        }
     }
 
-    private fun publishAllStates() {
+    private fun removeState(instanceId: String) {
+        synchronized(allStatesLock) {
+            states.remove(instanceId)
+            publishAllStatesLocked()
+        }
+    }
+
+    private fun publishAllStatesLocked() {
         allStatesFlow.value = states.values
             .map { it.value }
             .sortedByDescending { it.metadata?.createdAtMs ?: 0L }
-    }
-
-    private fun metadataFile(instanceDir: File): File = File(instanceDir, METADATA_FILENAME)
-
-    private fun readMetadata(instanceDir: File): InstanceMetadata? {
-        val file = metadataFile(instanceDir)
-        if (!file.isFile) return null
-        return runCatching {
-            json.decodeFromString(InstanceMetadata.serializer(), file.readText())
-        }.getOrNull()
-    }
-
-    private fun writeMetadata(instanceDir: File, meta: InstanceMetadata) {
-        instanceDir.mkdirs()
-        val tmp = File(instanceDir, "$METADATA_FILENAME.${UUID.randomUUID()}.tmp")
-        try {
-            tmp.writeText(json.encodeToString(meta))
-            val target = metadataFile(instanceDir)
-            if (!tmp.renameTo(target)) {
-                target.writeText(tmp.readText())
-                tmp.delete()
-            }
-        } finally {
-            if (tmp.exists()) tmp.delete()
-        }
     }
 
     private fun InstanceMetadata.toEngineConfig(trustedInstanceDir: File): InstanceConfig = InstanceConfig(
@@ -1555,7 +1546,6 @@ class DefaultInstanceController(
 
     companion object {
         const val METADATA_FILENAME = "opendroid-instance.json"
-        private const val TRASH_DIR_NAME = ".trash"
         private const val MAX_RECENT_RECEIPTS = 128
         private val INSTANCE_ID_REGEX = Regex("^[A-Za-z0-9._-]{1,64}$")
     }

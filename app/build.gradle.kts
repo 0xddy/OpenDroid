@@ -4,8 +4,6 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
-val generatedGuestAssetsDir = layout.buildDirectory.dir("generated/guestAssets")
-
 android {
     namespace = "io.opendroid.app"
     compileSdk = 36
@@ -36,12 +34,6 @@ android {
         }
     }
 
-    sourceSets {
-        getByName("main") {
-            assets.srcDir(generatedGuestAssetsDir)
-        }
-    }
-
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -59,7 +51,7 @@ android {
     packaging {
         jniLibs {
             // Required so executable helpers (libvine_helper.so, libtawcroot.so, libbinderd.so, etc.)
-            // are extracted into applicationInfo.nativeLibraryDir on install.
+            // contributed by :engine:wayondroid are extracted into applicationInfo.nativeLibraryDir on install.
             useLegacyPackaging = true
         }
         resources {
@@ -74,52 +66,21 @@ android {
     }
 }
 
-val buildGuestHals = tasks.register<Exec>("buildGuestHals") {
-    description = "Compiles ARM64 guest binaries (opendroid-su, opendroid-sensors, opendroid-camera) into generated assets."
-    val scriptFile = rootProject.file("scripts/build_guest_hals.sh")
-    inputs.file(scriptFile)
-    inputs.dir(rootProject.file("guest"))
-    outputs.dir(generatedGuestAssetsDir)
-
-    doFirst {
-        val outGuestDir = generatedGuestAssetsDir.get().dir("guest").asFile
-        outGuestDir.mkdirs()
-        commandLine(
-            "bash",
-            scriptFile.absolutePath,
-            "--out-dir",
-            outGuestDir.absolutePath,
-        )
-    }
-}
-
-tasks.configureEach {
-    if (name.startsWith("merge") && name.endsWith("Assets")) {
-        dependsOn(buildGuestHals)
-    }
-}
-
-tasks.named("preBuild") {
-    dependsOn(buildGuestHals)
-}
-
 dependencies {
-    implementation(project(":core:engine-api"))
+    // :app depends strictly on neutral engine APIs, the runtime facade, and pure domain modules.
+    // Concrete engines (:engine:wayondroid), guest HAL compilation (:engine:guest-hals), and
+    // Android host hardware drivers (:bridge:android) are fully encapsulated behind :engine:runtime.
+    implementation(project(":engine:api"))
+    implementation(project(":engine:runtime"))
     implementation(project(":core:instance-manager"))
     implementation(project(":core:image-manager"))
     implementation(project(":core:permission-manager"))
-    implementation(project(":core:engine-wayondroid"))
-    implementation(project(":bridge:location"))
-    implementation(project(":bridge:sensors"))
-    implementation(project(":bridge:camera"))
-    implementation(project(":bridge:audio"))
 
     implementation(libs.core.ktx)
     implementation(libs.activity.compose)
     implementation(libs.lifecycle.runtime.ktx)
     implementation(libs.lifecycle.runtime.compose)
     implementation(libs.lifecycle.viewmodel.compose)
-    implementation(libs.navigation.compose)
     implementation(libs.coroutines.android)
 
     implementation(platform(libs.compose.bom))

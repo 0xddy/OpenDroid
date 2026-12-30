@@ -152,7 +152,7 @@ binder_status_t vib_on_transact(AIBinder*, transaction_code_t code, const AParce
             return st == STATUS_OK ? AParcel_writeInt32(out, 0) : st;
         }
         default:
-            return hal::aidl::write_unsupported(out);
+            return STATUS_UNKNOWN_TRANSACTION;
     }
 }
 

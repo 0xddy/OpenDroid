@@ -31,6 +31,7 @@ class CameraHardwareBrokerTest {
             CameraLensInfo("1", CameraLensFacing.FRONT, 640, 480, 270),
         )
         var onFrameCb: ((CameraFrameSummary) -> Unit)? = null
+        var onErrorCb: ((EngineErrorCode, String) -> Unit)? = null
         var previewBuf: CameraPreviewBuffer? = null
 
         override fun hasCameraPermission(): Boolean = permission
@@ -44,11 +45,12 @@ class CameraHardwareBrokerTest {
         ): Result<CameraLensInfo> {
             callLog.add("open:$cameraId")
             onFrameCb = onFrame
+            onErrorCb = onError
             return Result.success(lenses.first { it.cameraId == cameraId })
         }
 
-        override suspend fun capturePhoto(): Result<ByteArray> {
-            callLog.add("capture")
+        override suspend fun capturePhoto(quality: Int, orientationDeg: Int): Result<ByteArray> {
+            callLog.add("capture:$quality:$orientationDeg")
             return Result.success(byteArrayOf(1, 2, 3, 4))
         }
 
@@ -129,5 +131,33 @@ class CameraHardwareBrokerTest {
 
         broker.revokeAll(run1.value, StopReason.USER_DISABLED)
         assertNull(broker.latestPreviewBuffer(granted.sessionId))
+    }
+
+    @Test
+    fun driverDisconnectTearsDownSessionAndCapturePhotoForwardsQualityAndOrientation() = runTest {
+        val perms = PermissionPolicyManager()
+        val source = FakeCameraSource()
+        val broker = CameraHardwareBroker(perms, source, backgroundScope)
+        val id = InstanceId("inst-cam-err")
+        val run1 = RunId("run-err")
+        var terminatedSession: String? = null
+        broker.onSessionTerminated = { _, sid, _ -> terminatedSession = sid }
+
+        perms.updateHardwareSharePolicy(id, HardwareSharePolicy(camera = true))
+        val granted = broker.open(OpenRequest(id, run1, BridgeChannel.CAMERA)) as OpenResult.Granted
+        source.previewBuf = CameraPreviewBuffer(640, 480, true, ByteArray(16), 2L)
+
+        // P1-19: quality & orientation forwarded cleanly
+        assertTrue(broker.capturePhoto(granted.sessionId, quality = 72, orientationDeg = 90).isSuccess)
+        assertTrue(source.callLog.contains("capture:72:90"))
+
+        // P1-11: runtime disconnect immediately stops serving stale frames and releases lens
+        source.onErrorCb!!.invoke(EngineErrorCode.BUSY, "camera evicted")
+        assertNull(broker.latestPreviewBuffer(granted.sessionId))
+        kotlinx.coroutines.yield()
+        testScheduler.advanceUntilIdle()
+        assertFalse(broker.hasActiveSession(granted.sessionId))
+        assertTrue("Expected close in callLog, got: ${source.callLog}", source.callLog.contains("close"))
+        assertEquals(granted.sessionId, terminatedSession)
     }
 }

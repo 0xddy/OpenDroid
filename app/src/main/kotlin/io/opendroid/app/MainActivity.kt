@@ -32,6 +32,11 @@ class MainActivity : ComponentActivity() {
         handleDebugLaunchIntent(intent)
     }
 
+    override fun onStart() {
+        super.onStart()
+        vm.onHostForegrounded()
+    }
+
     override fun onStop() {
         super.onStop()
         // PRD §3 / DEV §4: Leaving foreground pauses host hardware acquisition and waits for user resume.

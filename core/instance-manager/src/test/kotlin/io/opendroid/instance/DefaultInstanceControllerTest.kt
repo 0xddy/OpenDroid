@@ -8,6 +8,7 @@ import io.opendroid.engine.api.EngineCapabilities
 import io.opendroid.engine.api.EngineErrorCode
 import io.opendroid.engine.api.EngineEvent
 import io.opendroid.engine.api.EngineStage
+import io.opendroid.engine.api.EngineStartIndeterminateException
 import io.opendroid.engine.api.GuestAppInfo
 import io.opendroid.engine.api.HardwareBroker
 import io.opendroid.engine.api.InstanceConfig
@@ -56,6 +57,7 @@ class DefaultInstanceControllerTest {
         val stopCount = AtomicInteger(0)
         val destroyCount = AtomicInteger(0)
         val failNextStop = AtomicBoolean(false)
+        val failNextDestroy = AtomicBoolean(false)
         var onStartHook: (suspend (InstanceId, RunId, MutableSharedFlow<EngineEvent>) -> Unit)? = null
         var stopGate: CompletableDeferred<Unit>? = null
         val installedPackages = CopyOnWriteArrayList<GuestAppInfo>()
@@ -96,6 +98,9 @@ class DefaultInstanceControllerTest {
 
         override suspend fun destroy(id: InstanceId) {
             destroyCount.incrementAndGet()
+            if (failNextDestroy.getAndSet(false)) {
+                throw IllegalStateException("simulated destroy failure before trash move")
+            }
         }
 
         override suspend fun installApk(id: InstanceId, apkPath: String, expectedPackageName: String?): ApkInstallResult {
@@ -724,7 +729,8 @@ class DefaultInstanceControllerTest {
             controller.submit(InstanceCommand.MarkFirstFrame("op-frame", "inst-hw", runId))
 
             // Enable Location + Motion + Camera:
-            // Controller opens only proactive Location session; Motion/Camera remain owned by guest clients so Camera is never stolen as BUSY.
+            // All hardware channels (GNSS, Motion, Camera, Mic) are owned by guest HAL bridge sessions,
+            // so updating host share policy never proactively opens redundant host sessions (P2-01).
             val enable = controller.submit(
                 InstanceCommand.UpdateHardwareShares(
                     "op-hw-1",
@@ -733,7 +739,7 @@ class DefaultInstanceControllerTest {
                 ),
             )
             assertTrue(enable.accepted)
-            assertEquals(listOf(BridgeChannel.LOCATION), broker.openedChannels)
+            assertTrue(broker.openedChannels.isEmpty())
 
             // Disable only Location -> revokes only Location channel without touching Motion
             controller.submit(
@@ -754,15 +760,99 @@ class DefaultInstanceControllerTest {
                     io.opendroid.permission.HardwareSharePolicy(location = true, motionSensors = true, camera = true),
                 ),
             )
+            controller.setHostForeground(false)
             controller.submit(InstanceCommand.PauseHardwareForBackground("op-bg", "inst-hw"))
             assertTrue(controller.observe("inst-hw").value.hardwarePausedForBackground)
             assertTrue(broker.revokedRuns.any { it.first == runId && it.second == StopReason.BACKGROUNDED })
 
-            // Explicit user resume re-opens controller-owned Location session and clears paused state
-            broker.openedChannels.clear()
-            controller.submit(InstanceCommand.ResumeHardwareAfterForeground("op-fg", "inst-hw"))
+            // Resume while still backgrounded is rejected (P1-05)
+            val bgResume = controller.submit(InstanceCommand.ResumeHardwareAfterForeground("op-fg-denied", "inst-hw"))
+            assertFalse(bgResume.accepted)
+            assertEquals(EngineErrorCode.REVOKED, bgResume.errorCode)
+
+            // Explicit user resume once foregrounded clears paused state cleanly
+            controller.setHostForeground(true)
+            val fgResume = controller.submit(InstanceCommand.ResumeHardwareAfterForeground("op-fg", "inst-hw"))
+            assertTrue(fgResume.accepted)
             assertFalse(controller.observe("inst-hw").value.hardwarePausedForBackground)
-            assertEquals(listOf(BridgeChannel.LOCATION), broker.openedChannels)
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun indeterminateStartTimeoutStaysInterruptedAndFailedDeleteDoesNotAutoWipeOnRestart() = runTest(UnconfinedTestDispatcher()) {
+        val root = Files.createTempDirectory("opendroid-test-p0-reg").toFile()
+        try {
+            val engine = FakeEngine()
+            val controller = DefaultInstanceController(
+                engine = engine,
+                imageManager = DefaultImageManager(),
+                permissions = PermissionPolicyManager(),
+                hardwareBroker = RecordingHardwareBroker(),
+                instancesRootDir = root,
+                hostEnvironmentProvider = { HostImageEnvironment(setOf("arm64-v8a"), 4096, 10L * 1024 * 1024 * 1024) },
+                scope = backgroundScope,
+            )
+            val dir = writeSeedMetadata(
+                root,
+                InstanceMetadata(
+                    instanceId = "inst-p0",
+                    name = "P0 回归实例",
+                    imageSha256 = "abc",
+                    imageDisplayName = "OpenDroid13",
+                    androidVersion = "13",
+                    apiLevel = 33,
+                    createdAtMs = 1000L,
+                ),
+            )
+            controller.loadExistingInstances()
+
+            // P0-01: Indeterminate start timeout transitions to INTERRUPTED keeping activeRunId & blocking Delete
+            engine.onStartHook = { _, _, _ ->
+                throw EngineStartIndeterminateException("start timed out after dispatch")
+            }
+            val timedOut = controller.submit(InstanceCommand.Start("op-start-timeout", "inst-p0"))
+            assertFalse(timedOut.accepted)
+            assertEquals(EngineErrorCode.BOOT_TIMEOUT, timedOut.errorCode)
+            val interruptedState = controller.observe("inst-p0").value
+            assertEquals(InstanceStatus.INTERRUPTED, interruptedState.status)
+            assertNotNull(interruptedState.activeRunId)
+            assertTrue(interruptedState.metadata?.wasRunningBeforeExit == true)
+
+            val blockedDelete = controller.submit(InstanceCommand.Delete("op-del-blocked", "inst-p0", confirmedByUser = true))
+            assertFalse(blockedDelete.accepted)
+            assertEquals(EngineErrorCode.BUSY, blockedDelete.errorCode)
+
+            // Reconciling via Stop confirms shutdown cleanly
+            assertTrue(controller.submit(InstanceCommand.Stop("op-stop-reconcile", "inst-p0")).accepted)
+            assertEquals(InstanceStatus.STOPPED, controller.observe("inst-p0").value.status)
+
+            // P0-02: Failed delete before .trash commit must NOT leave pendingCleanup=true poisoning future restarts
+            engine.failNextDestroy.set(true)
+            val failedDel = controller.submit(InstanceCommand.Delete("op-del-fail", "inst-p0", confirmedByUser = true))
+            assertFalse(failedDel.accepted)
+            assertEquals(EngineErrorCode.DELETE_FAILED, failedDel.errorCode)
+            assertTrue(dir.isDirectory)
+
+            // User recovers and starts the instance again
+            engine.onStartHook = null
+            assertTrue(controller.submit(InstanceCommand.Start("op-start-recover", "inst-p0")).accepted)
+            assertTrue(controller.submit(InstanceCommand.Stop("op-stop-recover", "inst-p0")).accepted)
+
+            // Next cold app launch must NOT delete the recovered instance
+            val reloaded = DefaultInstanceController(
+                engine = engine,
+                imageManager = DefaultImageManager(),
+                permissions = PermissionPolicyManager(),
+                hardwareBroker = RecordingHardwareBroker(),
+                instancesRootDir = root,
+                hostEnvironmentProvider = { HostImageEnvironment(setOf("arm64-v8a"), 4096, 10L * 1024 * 1024 * 1024) },
+                scope = backgroundScope,
+            )
+            reloaded.loadExistingInstances()
+            assertTrue("Recovered instance must survive next loadExistingInstances()", dir.isDirectory)
+            assertEquals(InstanceStatus.STOPPED, reloaded.observe("inst-p0").value.status)
         } finally {
             root.deleteRecursively()
         }

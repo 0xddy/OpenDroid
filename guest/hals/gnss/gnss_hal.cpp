@@ -67,6 +67,7 @@ struct GnssState {
     std::atomic<bool> sv_active{false};
     std::atomic<bool> nmea_active{false};
     std::atomic<int> interval_ms{1000};
+    std::atomic<int> recurrence{0}; // 0=PERIODIC, 1=SINGLE
     std::atomic<bool> alive{true};
     std::thread worker;
 };
@@ -107,8 +108,10 @@ void call_cb(transaction_code_t tx, Fn&& write_args) {
 }
 
 void emit_capabilities_and_sysinfo() {
+    // Advertise only supported capabilities: MSA/MSB/ON_DEMAND_TIME/LOW_POWER are omitted;
+    // keep basic GNSS fix + SV + NMEA without claiming unsupported scheduling modes.
     call_cb(CB_SET_CAPABILITIES, [](AParcel* p) {
-        return AParcel_writeInt32(p, 1 | 2 | 4 | 16 | 32);
+        return AParcel_writeInt32(p, 1 | 2 | 4);
     });
     call_cb(CB_SET_SYSTEM_INFO, [](AParcel* p) {
         binder_status_t h = AParcel_writeInt32(p, 1);
@@ -253,6 +256,8 @@ void gnss_worker_loop() {
     std::string rx_buf;
     rx_buf.reserve(4096);
 
+    int64_t last_emit_mono_ms = 0;
+
     while (g_gnss.alive.load()) {
         if (!g_gnss.running.load()) {
             if (fd >= 0) {
@@ -261,6 +266,7 @@ void gnss_worker_loop() {
                 session_id.clear();
                 rx_buf.clear();
             }
+            last_emit_mono_ms = 0;
             usleep(100000);
             continue;
         }
@@ -354,7 +360,17 @@ void gnss_worker_loop() {
             (void)hw_json_extract_int64(line.c_str(), "timestampMs", &ts_ms);
 
             if (g_gnss.running.load()) {
-                emit_location(lat, lon, alt, has_alt, spd, has_spd, brg, has_brg, acc, ts_ms);
+                timespec mts{};
+                clock_gettime(CLOCK_MONOTONIC, &mts);
+                const int64_t now_mono_ms = static_cast<int64_t>(mts.tv_sec) * 1000LL + mts.tv_nsec / 1000000LL;
+                const int min_interval = std::max(250, g_gnss.interval_ms.load());
+                if (last_emit_mono_ms == 0 || (now_mono_ms - last_emit_mono_ms) >= min_interval) {
+                    last_emit_mono_ms = now_mono_ms;
+                    emit_location(lat, lon, alt, has_alt, spd, has_spd, brg, has_brg, acc, ts_ms);
+                    if (g_gnss.recurrence.load() == 1 /* POSITION_RECURRENCE_SINGLE */) {
+                        g_gnss.running = false;
+                    }
+                }
             }
         }
     }
@@ -409,13 +425,19 @@ binder_status_t gnss_on_transact(AIBinder*, transaction_code_t code, const AParc
             return hal::aidl::write_ok(out);
         }
         case TX_SET_POSITION_MODE: {
-            int32_t size = 0;
-            if (AParcel_readInt32(in, &size) == STATUS_OK && size > 0) {
-                int32_t mode = 0, rec = 0, interval = 1000;
-                AParcel_readInt32(in, &mode);
-                AParcel_readInt32(in, &rec);
-                if (AParcel_readInt32(in, &interval) == STATUS_OK && interval >= 250) {
-                    g_gnss.interval_ms = interval;
+            int32_t non_null = 0;
+            if (AParcel_readInt32(in, &non_null) == STATUS_OK && non_null != 0) {
+                const int32_t start = AParcel_getDataPosition(in);
+                int32_t psize = 0;
+                if (AParcel_readInt32(in, &psize) == STATUS_OK && psize >= 16) {
+                    int32_t mode = 0, rec = 0, interval = 1000;
+                    if (AParcel_readInt32(in, &mode) == STATUS_OK &&
+                        AParcel_readInt32(in, &rec) == STATUS_OK &&
+                        AParcel_readInt32(in, &interval) == STATUS_OK) {
+                        g_gnss.recurrence = rec;
+                        g_gnss.interval_ms = std::max(250, interval);
+                    }
+                    AParcel_setDataPosition(in, start + psize);
                 }
             }
             return hal::aidl::write_ok(out);
@@ -438,7 +460,7 @@ binder_status_t gnss_on_transact(AIBinder*, transaction_code_t code, const AParc
         case TX_DELETE_AIDING_DATA:
             return hal::aidl::write_ok(out);
         default:
-            return hal::aidl::write_unsupported(out);
+            return STATUS_UNKNOWN_TRANSACTION;
     }
 }
 

@@ -27,14 +27,15 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 def resolve_assets_dir() -> Path:
     candidates = [
         Path(os.environ["OPENDROID_GUEST_ASSETS_DIR"]) if os.environ.get("OPENDROID_GUEST_ASSETS_DIR") else None,
+        Path.home() / "AndroidDev/builds/OpenDroid/engine/guest-hals/generated/guestAssets/guest",
+        ROOT_DIR / "engine/guest-hals/build/generated/guestAssets/guest",
         Path.home() / "AndroidDev/builds/OpenDroid/app/generated/guestAssets/guest",
         ROOT_DIR / "app/build/generated/guestAssets/guest",
-        ROOT_DIR / "app/src/main/assets/guest",
     ]
     for cand in candidates:
         if cand and (cand / "android.hardware.sensors-service.multihal").is_file():
             return cand
-    return ROOT_DIR / "app/build/generated/guestAssets/guest"
+    return ROOT_DIR / "engine/guest-hals/build/generated/guestAssets/guest"
 
 
 ASSETS_DIR = resolve_assets_dir()
@@ -185,24 +186,35 @@ def patch_vrom(input_vrom: Path, output_vrom: Path, include_su: bool) -> None:
         debugfs_inject(vendor_img, debugfs, vendor_ops)
         subprocess.run([e2fsck, "-fy", str(vendor_img)], capture_output=True)
 
-        # Recompute manifest.json sizes & SHA-256 digests cleanly
+        # Recompute manifest.json sizes & SHA-256 digests cleanly (OpenDroid schema + legacy fallback)
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        for key, img in (("system", system_img), ("vendor", vendor_img)):
+        sys_sha = sha256_file(system_img)
+        ven_sha = sha256_file(vendor_img)
+        if isinstance(manifest.get("sha256"), dict):
+            manifest["sha256"]["system.img"] = sys_sha
+            manifest["sha256"]["vendor.img"] = ven_sha
+        if "uncompressed_bytes" in manifest:
+            manifest["uncompressed_bytes"] = system_img.stat().st_size + vendor_img.stat().st_size
+        for key, img, digest in (("system", system_img, sys_sha), ("vendor", vendor_img, ven_sha)):
             if isinstance(manifest.get(key), dict):
                 manifest[key]["size"] = img.stat().st_size
-                manifest[key]["sha256"] = sha256_file(img)
-        if isinstance(manifest.get("images"), dict):
-            for key, img in (("system", system_img), ("vendor", vendor_img)):
-                if isinstance(manifest["images"].get(key), dict):
-                    manifest["images"][key]["size"] = img.stat().st_size
-                    manifest["images"][key]["sha256"] = sha256_file(img)
+                manifest[key]["sha256"] = digest
+            if isinstance(manifest.get("images"), dict) and isinstance(manifest["images"].get(key), dict):
+                manifest["images"][key]["size"] = img.stat().st_size
+                manifest["images"][key]["sha256"] = digest
         manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 
         output_vrom.parent.mkdir(parents=True, exist_ok=True)
-        with zipfile.ZipFile(output_vrom, "w", compression=zipfile.ZIP_STORED) as out_zf:
-            for item in sorted(work.rglob("*")):
-                if item.is_file():
-                    out_zf.write(item, item.relative_to(work).as_posix())
+        tmp_out = output_vrom.parent / f".{output_vrom.name}.{os.getpid()}.tmp"
+        try:
+            with zipfile.ZipFile(tmp_out, "w", compression=zipfile.ZIP_STORED) as out_zf:
+                for item in sorted(work.rglob("*")):
+                    if item.is_file():
+                        out_zf.write(item, item.relative_to(work).as_posix())
+            os.replace(tmp_out, output_vrom)
+        finally:
+            if tmp_out.exists():
+                tmp_out.unlink()
         print(f"Repacked patched .vrom -> {output_vrom} ({output_vrom.stat().st_size // (1024*1024)} MB)")
 
 

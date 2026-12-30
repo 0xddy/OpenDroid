@@ -23,15 +23,23 @@ dependencyResolutionManagement {
 rootProject.name = "OpenDroid"
 
 include(
+    // Application layer (Android UI shell + ViewModel + foreground service)
     ":app",
-    ":core:engine-api",
-    ":core:engine-wayondroid",
-    ":core:instance-manager",
+    // Engine layer (contracts, Wayondroid native adapter, zero-fingerprint guest HALs, runtime facade)
+    ":engine:api",
+    ":engine:wayondroid",
+    ":engine:guest-hals",
+    ":engine:runtime",
+    // Pure Kotlin/JVM domain layer
     ":core:image-manager",
     ":core:permission-manager",
+    ":core:instance-manager",
+    // Hardware bridge layer (JVM channel brokers + Android host drivers/server)
     ":bridge:location",
     ":bridge:sensors",
     ":bridge:camera",
     ":bridge:audio",
+    ":bridge:android",
+    // Standalone verification probe APK
     ":samples:probe",
 )

@@ -46,7 +46,7 @@ done
 WORK_BASE="${OPENDROID_GUEST_BUILD_DIR:-$HOME/AndroidDev/builds/OpenDroid/guest-build}"
 CAM_WORK="$WORK_BASE/aosp-camera"
 OUT_DIR="$WORK_BASE/out"
-ASSETS_DIR="${OPENDROID_GUEST_ASSETS_DIR:-$ROOT_DIR/app/build/generated/guestAssets/guest}"
+ASSETS_DIR="${OPENDROID_GUEST_ASSETS_DIR:-$ROOT_DIR/engine/guest-hals/build/generated/guestAssets/guest}"
 while [ $# -gt 0 ]; do
     case "$1" in
         --out-dir)
@@ -201,15 +201,29 @@ CAM_CXX=(
 if [ ! -f "$CAM_WORK/aarch64/api.a" ]; then
     (
         cd "$CAM_WORK"
-        n=0
+        pids=()
+        wait_batch() {
+            local rc=0
+            for pid in "${pids[@]}"; do
+                if ! wait "$pid"; then
+                    rc=1
+                fi
+            done
+            pids=()
+            return "$rc"
+        }
         while IFS= read -r f; do
             obj="aarch64/$(echo "${f#cpp/}" | tr / _).o"
             "${CAM_CXX[@]}" -w -c "$f" -o "$obj" &
-            n=$((n + 1))
-            if [ $((n % 8)) -eq 0 ]; then wait; fi
+            pids+=("$!")
+            if [ "${#pids[@]}" -ge 8 ]; then
+                wait_batch || exit 1
+            fi
         done < <(find cpp -name '*.cpp' | sort)
-        wait
-        "$BIN/llvm-ar" rcs aarch64/api.a aarch64/*.o
+        wait_batch || exit 1
+        rm -f aarch64/api.a.tmp
+        "$BIN/llvm-ar" rcs aarch64/api.a.tmp aarch64/*.o
+        mv -f aarch64/api.a.tmp aarch64/api.a
     )
 fi
 

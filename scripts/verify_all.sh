@@ -7,17 +7,20 @@ cd "$ROOT_DIR"
 echo "=== [1/5] Pre-build Wayondroid submodule verification ==="
 bash scripts/verify_submodule.sh
 
-echo "=== [2/5] Running all 10 module unit test suites ==="
+echo "=== [2/5] Running all 13 module unit test suites ==="
 ./gradlew \
-  :core:engine-api:test \
+  :engine:api:test \
+  :engine:wayondroid:testDebugUnitTest \
+  :engine:guest-hals:testDebugUnitTest \
+  :engine:runtime:testDebugUnitTest \
   :core:image-manager:test \
   :core:permission-manager:test \
   :core:instance-manager:test \
-  :core:engine-wayondroid:testDebugUnitTest \
   :bridge:location:test \
   :bridge:sensors:test \
   :bridge:camera:test \
   :bridge:audio:test \
+  :bridge:android:testDebugUnitTest \
   :app:testDebugUnitTest
 
 echo "=== [3/5] Building standalone OpenDroid & Probe debug APKs ==="

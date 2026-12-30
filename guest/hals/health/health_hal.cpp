@@ -128,18 +128,35 @@ void notify_callbacks(const BatteryData& snapshot) {
             }
         }
     }
+    std::vector<AIBinder*> dead_cbs;
     for (AIBinder* cb : cbs) {
         AParcel* in = nullptr;
         AParcel* out = nullptr;
         if (AIBinder_prepareTransaction(cb, &in) == STATUS_OK) {
             if (write_health_info_parcel(in, snapshot) == STATUS_OK) {
-                AIBinder_transact(cb, 1 /* healthInfoChanged */, &in, &out, FLAG_ONEWAY);
+                const binder_status_t tr = AIBinder_transact(cb, 1 /* healthInfoChanged */, &in, &out, FLAG_ONEWAY);
+                if (tr == STATUS_DEAD_OBJECT) {
+                    dead_cbs.push_back(cb);
+                }
             } else {
                 AParcel_delete(in);
             }
             if (out) AParcel_delete(out);
         }
         AIBinder_decStrong(cb);
+    }
+    if (!dead_cbs.empty()) {
+        std::lock_guard<std::mutex> lock(g_health.mu);
+        for (AIBinder* dead : dead_cbs) {
+            for (auto it = g_health.callbacks.begin(); it != g_health.callbacks.end();) {
+                if (*it == dead) {
+                    AIBinder_decStrong(*it);
+                    it = g_health.callbacks.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+        }
     }
 }
 
@@ -211,7 +228,12 @@ binder_status_t health_on_transact(AIBinder*, transaction_code_t code, const APa
                 BatteryData snap;
                 {
                     std::lock_guard<std::mutex> lock(g_health.mu);
-                    g_health.callbacks.push_back(cb);
+                    const bool exists = std::find(g_health.callbacks.begin(), g_health.callbacks.end(), cb) != g_health.callbacks.end();
+                    if (exists) {
+                        AIBinder_decStrong(cb);
+                    } else {
+                        g_health.callbacks.push_back(cb);
+                    }
                     snap = g_health.info;
                 }
                 std::thread([snap]() mutable {
@@ -286,7 +308,7 @@ binder_status_t health_on_transact(AIBinder*, transaction_code_t code, const APa
             return st == STATUS_OK ? write_health_info_parcel(out, snap) : st;
         }
         default:
-            return hal::aidl::write_unsupported(out);
+            return STATUS_UNKNOWN_TRANSACTION;
     }
 }
 

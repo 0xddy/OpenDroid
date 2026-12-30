@@ -1,0 +1,167 @@
+import java.io.File
+
+plugins {
+    alias(libs.plugins.android.library)
+    alias(libs.plugins.kotlin.android)
+}
+
+fun readWayondroidCommit(submoduleDir: File): String {
+    if (!submoduleDir.exists()) return "unknown"
+    return runCatching {
+        val proc = ProcessBuilder("git", "-C", submoduleDir.absolutePath, "rev-parse", "HEAD")
+            .redirectErrorStream(true)
+            .start()
+        val output = proc.inputStream.bufferedReader().readText().trim()
+        if (proc.waitFor() == 0 && output.matches(Regex("^[0-9a-f]{40}$"))) output else "unknown"
+    }.getOrDefault("unknown")
+}
+
+val wayondroidSubmoduleDir = rootProject.file("third_party/wayondroid")
+val wayondroidCommit = readWayondroidCommit(wayondroidSubmoduleDir)
+val wayondroidCommitShort = if (wayondroidCommit.length >= 7) wayondroidCommit.substring(0, 7) else wayondroidCommit
+
+val stagedWayondroidDir = layout.buildDirectory.dir("staged-wayondroid")
+val generatedJniLibsDir = layout.buildDirectory.dir("generated/wayondroidJniLibs")
+val tawcrootObjDir = layout.buildDirectory.dir("intermediates/wayondroid-tawcroot-obj")
+val targetAbis = listOf("arm64-v8a")
+
+val stageWayondroidSources = tasks.register<Sync>("stageWayondroidSources") {
+    description = "Copies selected Wayondroid sources from the locked submodule into build/ without modifying third_party/wayondroid."
+    from(wayondroidSubmoduleDir) {
+        include("app/src/main/cpp/**")
+        exclude("app/src/main/cpp/tests/**")
+        include("tawcroot/src/**")
+        include("tawcroot/include/**")
+        include("tawcroot/binderd/**")
+        include("rom/hwc/**")
+        include("deps/deps.list")
+    }
+    into(stagedWayondroidDir)
+    doFirst {
+        if (!File(wayondroidSubmoduleDir, "app/src/main/cpp/CMakeLists.txt").isFile) {
+            throw GradleException(
+                "Wayondroid submodule is missing at ${wayondroidSubmoduleDir.absolutePath}. " +
+                    "Run: git submodule update --init --recursive --checkout",
+            )
+        }
+    }
+}
+
+android {
+    namespace = "io.opendroid.engine.wayondroid"
+    compileSdk = 36
+    ndkVersion = "27.3.13750724"
+
+    defaultConfig {
+        minSdk = 29
+        consumerProguardFiles("consumer-rules.pro")
+
+        buildConfigField("String", "WAYONDROID_COMMIT", "\"$wayondroidCommit\"")
+        buildConfigField("String", "WAYONDROID_COMMIT_SHORT", "\"$wayondroidCommitShort\"")
+        buildConfigField("String", "ADAPTER_VERSION", "\"0.1.0-dev\"")
+
+        ndk {
+            abiFilters += targetAbis
+        }
+
+        externalNativeBuild {
+            cmake {
+                cppFlags += listOf("-std=c++17", "-Wall", "-Wextra", "-Wpedantic")
+                arguments += listOf(
+                    "-DANDROID_STL=c++_static",
+                    "-DANDROID_PLATFORM=android-29",
+                    "-DWAYONDROID_STAGED_DIR=${stagedWayondroidDir.get().asFile.absolutePath}",
+                )
+            }
+        }
+    }
+
+    sourceSets {
+        getByName("main") {
+            jniLibs.srcDir(generatedJniLibsDir)
+        }
+    }
+
+    buildFeatures {
+        buildConfig = true
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    kotlinOptions {
+        jvmTarget = "17"
+    }
+
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
+    }
+
+    testOptions {
+        unitTests {
+            isReturnDefaultValues = true
+        }
+    }
+}
+
+val ndkDirectoryProvider = androidComponents.sdkComponents.ndkDirectory
+
+val buildWayondroidTawcroot = tasks.register<Exec>("buildWayondroidTawcroot") {
+    description = "Cross-compiles libtawcroot.so and libbinderd.so from the staged Wayondroid copy."
+    dependsOn(stageWayondroidSources)
+    val scriptFile = rootProject.file("scripts/build_tawcroot.py")
+    inputs.file(scriptFile)
+    inputs.property("ndkVersion", android.ndkVersion)
+    inputs.property("targetAbis", targetAbis.joinToString(","))
+    inputs.property("wayondroidCommit", wayondroidCommit)
+    inputs.dir(stagedWayondroidDir.map { it.dir("tawcroot/src") })
+    inputs.dir(stagedWayondroidDir.map { it.dir("tawcroot/include") })
+    inputs.dir(stagedWayondroidDir.map { it.dir("tawcroot/binderd") })
+    outputs.dir(generatedJniLibsDir)
+
+    doFirst {
+        val ndkDir = ndkDirectoryProvider.get().asFile
+        commandLine(
+            listOf(
+                "python3",
+                scriptFile.absolutePath,
+                "--staged-dir",
+                stagedWayondroidDir.get().asFile.absolutePath,
+                "--ndk-dir",
+                ndkDir.absolutePath,
+                "--obj-dir",
+                tawcrootObjDir.get().asFile.absolutePath,
+                "--out-dir",
+                generatedJniLibsDir.get().asFile.absolutePath,
+                "--abis",
+            ) + targetAbis,
+        )
+    }
+}
+
+tasks.configureEach {
+    if (name.startsWith("configureCMake") || name.startsWith("buildCMake")) {
+        dependsOn(stageWayondroidSources)
+    }
+    if (name.startsWith("merge") && name.endsWith("JniLibFolders")) {
+        dependsOn(buildWayondroidTawcroot)
+    }
+}
+
+tasks.named("preBuild") {
+    dependsOn(stageWayondroidSources, buildWayondroidTawcroot)
+}
+
+dependencies {
+    api(project(":engine:api"))
+    implementation(libs.coroutines.core)
+    implementation(libs.coroutines.android)
+
+    testImplementation(libs.junit)
+    testImplementation(libs.coroutines.test)
+}

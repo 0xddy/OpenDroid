@@ -12,8 +12,6 @@ import io.opendroid.engine.api.StopReason
 import io.opendroid.permission.PermissionPolicyManager
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 
 interface HostMicrophoneSource {
     fun hasRecordAudioPermission(): Boolean
@@ -45,6 +43,8 @@ object NoOpHostMicrophoneSource : HostMicrophoneSource {
  * - Audio output uses Wayondroid's PulseAudio -> AAudio channel.
  * - Microphone input enforces host toggle + RECORD_AUDIO permission + real capture verification:
  *   explicitly surfaces DENIED, BUSY, or system-muted state instead of reporting silent fallback as success.
+ * - Immediately tears down active sessions and releases the recorder on reader error so dead sessions
+ *   cannot masquerade as live capture.
  */
 class AudioHardwareBroker(
     private val permissions: PermissionPolicyManager,
@@ -57,7 +57,7 @@ class AudioHardwareBroker(
         val sampleRateHz: Int,
     )
 
-    private val lock = Mutex()
+    private val stateLock = Any()
     private val sessions = ConcurrentHashMap<String, ActiveMicSession>()
     private val sessionSeq = AtomicLong(0L)
     private val acquisitionGen = AtomicLong(0L)
@@ -88,6 +88,12 @@ class AudioHardwareBroker(
     @Volatile
     private var statusMessage: String = "未开启"
 
+    @Volatile
+    var onSessionsRevoked: ((runId: String, sessionIds: Set<String>, reason: StopReason) -> Unit)? = null
+
+    fun hasActiveSession(sessionId: String): Boolean =
+        acceptingAudio && sessions.containsKey(sessionId)
+
     fun currentAudioInputSnapshot(): AudioInputSnapshot = AudioInputSnapshot(
         active = acceptingAudio && sessions.isNotEmpty(),
         sampleRateHz = negotiatedSampleRateHz,
@@ -109,30 +115,30 @@ class AudioHardwareBroker(
             return OpenResult.Rejected(EngineErrorCode.UNSUPPORTED, retryable = false, message = "通道不匹配")
         }
 
-        return lock.withLock {
+        return synchronized(stateLock) {
             if (permissions.isHardwarePausedForBackground(request.instanceId)) {
                 lastErrorCode = EngineErrorCode.REVOKED
                 statusMessage = "切回后台已释放麦克风，请返回前台手动恢复"
-                return@withLock OpenResult.Rejected(EngineErrorCode.REVOKED, retryable = true, message = statusMessage)
+                return@synchronized OpenResult.Rejected(EngineErrorCode.REVOKED, retryable = true, message = statusMessage)
             }
             if (!permissions.hardwareSharePolicy(request.instanceId).microphone) {
                 lastErrorCode = EngineErrorCode.DENIED
                 statusMessage = "宿主未开启麦克风共享"
-                return@withLock OpenResult.Rejected(EngineErrorCode.DENIED, retryable = false, message = statusMessage)
+                return@synchronized OpenResult.Rejected(EngineErrorCode.DENIED, retryable = false, message = statusMessage)
             }
             if (!micSource.hasRecordAudioPermission()) {
                 lastErrorCode = EngineErrorCode.DENIED
                 statusMessage = "宿主尚未授予录音权限（RECORD_AUDIO）"
-                return@withLock OpenResult.Rejected(EngineErrorCode.DENIED, retryable = false, message = statusMessage)
+                return@synchronized OpenResult.Rejected(EngineErrorCode.DENIED, retryable = false, message = statusMessage)
             }
             if (micSource.isMicrophoneMuted()) {
                 lastErrorCode = EngineErrorCode.DENIED
                 statusMessage = "宿主系统麦克风处于隐私静音状态，拒绝将静音标记为可用"
-                return@withLock OpenResult.Rejected(EngineErrorCode.DENIED, retryable = true, message = statusMessage)
+                return@synchronized OpenResult.Rejected(EngineErrorCode.DENIED, retryable = true, message = statusMessage)
             }
             val currentRun = activeRunId
             if (currentRun != null && currentRun != request.runId.value) {
-                return@withLock OpenResult.Rejected(EngineErrorCode.BUSY, retryable = true, message = "麦克风会话被其他运行占用")
+                return@synchronized OpenResult.Rejected(EngineErrorCode.BUSY, retryable = true, message = "麦克风会话被其他运行占用")
             }
 
             val requestedRate = request.requestedRateHz?.takeIf { it in ALLOWED_SAMPLE_RATES } ?: DEFAULT_SAMPLE_RATE_HZ
@@ -155,12 +161,15 @@ class AudioHardwareBroker(
                         }
                     },
                     onError = { code, msg ->
-                        lastErrorCode = code
-                        statusMessage = msg
+                        handleDriverError(gen, code, msg)
                     },
                 )
                 val actualRate = started.getOrElse { err ->
-                    acceptingAudio = false
+                    if (acquisitionGen.get() == gen) {
+                        acquisitionGen.incrementAndGet()
+                        acceptingAudio = false
+                        runCatching { micSource.stopCapture() }
+                    }
                     val msg = err.message ?: "无法打开真机麦克风（可能被其他应用占用）"
                     val code = if (msg.contains("busy", ignoreCase = true) || msg.contains("occupied", ignoreCase = true)) {
                         EngineErrorCode.BUSY
@@ -169,7 +178,13 @@ class AudioHardwareBroker(
                     }
                     lastErrorCode = code
                     statusMessage = msg
-                    return@withLock OpenResult.Rejected(code, retryable = true, message = msg)
+                    return@synchronized OpenResult.Rejected(code, retryable = true, message = msg)
+                }
+                // Guard against synchronous onError fired inside startCapture before returning success.
+                if (acquisitionGen.get() != gen || !acceptingAudio) {
+                    val code = lastErrorCode ?: EngineErrorCode.START_FAILED
+                    val msg = statusMessage
+                    return@synchronized OpenResult.Rejected(code, retryable = true, message = msg)
                 }
                 negotiatedSampleRateHz = actualRate
                 activeRunId = request.runId.value
@@ -191,20 +206,20 @@ class AudioHardwareBroker(
         }
     }
 
-    override suspend fun close(sessionId: String, reason: StopReason): CloseResult = lock.withLock {
-        val removed = sessions.remove(sessionId)
-            ?: return@withLock CloseResult(sessionId = sessionId, released = true, releaseDurationMs = 0L)
+    override suspend fun close(sessionId: String, reason: StopReason): CloseResult = synchronized(stateLock) {
+        sessions.remove(sessionId)
+            ?: return@synchronized CloseResult(sessionId = sessionId, released = true, releaseDurationMs = 0L)
         if (sessions.isNotEmpty()) {
-            return@withLock CloseResult(sessionId = sessionId, released = true, releaseDurationMs = 0L)
+            return@synchronized CloseResult(sessionId = sessionId, released = true, releaseDurationMs = 0L)
         }
         val elapsed = stopMicLocked(reason)
         CloseResult(sessionId = sessionId, released = true, releaseDurationMs = elapsed)
     }
 
     override suspend fun revokeAll(runId: String, reason: StopReason) {
-        lock.withLock {
+        synchronized(stateLock) {
             val hadMatching = sessions.values.any { it.runId == runId } || activeRunId == runId
-            if (!hadMatching) return@withLock
+            if (!hadMatching) return@synchronized
             sessions.entries.removeIf { it.value.runId == runId }
             if (sessions.isEmpty()) {
                 stopMicLocked(reason)
@@ -226,6 +241,27 @@ class AudioHardwareBroker(
             statusMessage = statusMessage,
         ),
     )
+
+    private fun handleDriverError(gen: Long, code: EngineErrorCode, msg: String) {
+        var affectedRunId: String? = null
+        var affectedSessions: Set<String> = emptySet()
+        synchronized(stateLock) {
+            if (acquisitionGen.get() != gen) return
+            acquisitionGen.incrementAndGet()
+            acceptingAudio = false
+            affectedRunId = activeRunId
+            affectedSessions = sessions.keys.toSet()
+            sessions.clear()
+            activeRunId = null
+            runCatching { micSource.stopCapture() }
+            lastErrorCode = code
+            statusMessage = msg
+        }
+        val runId = affectedRunId
+        if (runId != null && affectedSessions.isNotEmpty()) {
+            onSessionsRevoked?.invoke(runId, affectedSessions, StopReason.DISCONNECTED)
+        }
+    }
 
     private fun stopMicLocked(reason: StopReason): Long {
         val startNs = System.nanoTime()

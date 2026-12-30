@@ -1,0 +1,288 @@
+package io.opendroid.runtime
+
+import android.content.Context
+import android.os.Build
+import android.os.StatFs
+import android.system.Os
+import android.system.OsConstants
+import android.view.Surface
+import io.opendroid.bridge.android.AndroidBatterySource
+import io.opendroid.bridge.android.AndroidCamera2Source
+import io.opendroid.bridge.android.AndroidLocationSource
+import io.opendroid.bridge.android.AndroidMicrophoneSource
+import io.opendroid.bridge.android.AndroidMotionSensorSource
+import io.opendroid.bridge.android.AndroidVibratorSink
+import io.opendroid.bridge.android.CompositeHardwareBroker
+import io.opendroid.bridge.android.HardwareBridgeServer
+import io.opendroid.bridge.android.HostDeviceProfileReader
+import io.opendroid.bridge.location.NoOpLocationGuestSink
+import io.opendroid.engine.api.BatterySnapshot
+import io.opendroid.engine.api.ContainerEngine
+import io.opendroid.engine.api.DisplayStats
+import io.opendroid.engine.api.InstanceId
+import io.opendroid.engine.wayondroid.WayondroidDisplayBinding
+import io.opendroid.engine.wayondroid.WayondroidEngine
+import io.opendroid.engine.wayondroid.WayondroidHostProbe
+import io.opendroid.engine.wayondroid.WayondroidRuntimeConfig
+import io.opendroid.guest.GuestOverlayProvisioner
+import io.opendroid.guest.GuestPackageIdentityResolver
+import io.opendroid.image.DefaultImageManager
+import io.opendroid.image.HostImageEnvironment
+import io.opendroid.instance.DefaultInstanceController
+import io.opendroid.instance.DeviceEnvironmentProfile
+import io.opendroid.instance.InstanceController
+import io.opendroid.instance.ResolvedDeviceEnvironment
+import io.opendroid.instance.SanitizedDiagnosticHostInfo
+import io.opendroid.permission.PermissionPolicyManager
+import java.io.File
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
+
+/**
+ * Neutral display connector abstraction consumed by the UI layer so Compose screens
+ * never import engine-specific classes directly.
+ */
+interface DisplaySession {
+    fun open(bufferPath: String, refreshHz: Int): Boolean
+    fun attachSurface(surface: Surface)
+    fun detachSurface()
+    fun pollStats(): DisplayStats
+    fun close()
+}
+
+data class HostCompatibilityReport(
+    val deviceModel: String,
+    val androidRelease: String,
+    val androidBuild: String,
+    val apiLevel: Int,
+    val supportedAbis: List<String>,
+    val pageSizeBytes: Int,
+    val freeStorageBytes: Long,
+    val missingBinaries: List<String>,
+    val nativeLoaded: Boolean,
+    val hostProbeSummary: String,
+) {
+    val isCompatible: Boolean
+        get() = "arm64-v8a" in supportedAbis &&
+            pageSizeBytes == 4096 &&
+            missingBinaries.isEmpty() &&
+            nativeLoaded
+}
+
+data class RuntimeConfig(
+    val instancesDir: File,
+    val debugSocketPath: String?,
+    val appVersionName: String,
+    val appVersionCode: Int,
+)
+
+/**
+ * Single orchestration facade encapsulating the concrete container engine (`:engine:wayondroid`),
+ * zero-fingerprint guest HAL provisioner (`:engine:guest-hals`), Android host hardware drivers &
+ * loopback bridge (`:bridge:android`), and instance/permission managers.
+ *
+ * The `:app` module interacts exclusively with [OpenDroidRuntime] and pure domain interfaces so
+ * swapping or upgrading the underlying container engine requires zero changes in UI or ViewModel code.
+ */
+class OpenDroidRuntime(
+    context: Context,
+    private val config: RuntimeConfig,
+    val scope: CoroutineScope = CoroutineScope(Dispatchers.IO + SupervisorJob()),
+) {
+    private val appContext: Context = context.applicationContext
+    val instancesDir: File = config.instancesDir.apply { mkdirs() }
+    val permissions: PermissionPolicyManager = PermissionPolicyManager()
+
+    private val cameraSource = AndroidCamera2Source(appContext)
+    private val batterySource = AndroidBatterySource(appContext)
+    private val vibratorSink = AndroidVibratorSink(appContext)
+    private val hostProfileReader = HostDeviceProfileReader(appContext)
+    private val overlayProvisioner = GuestOverlayProvisioner(appContext.assets)
+
+    private val engine: ContainerEngine
+    private val hardwareBroker: CompositeHardwareBroker
+    private val hardwareBridgeServer: HardwareBridgeServer
+    private val rootAuthorizer: RootAuthorizationCoordinator
+
+    val controller: InstanceController
+    val pendingRootApproval: StateFlow<PendingRootApproval?>
+        get() = rootAuthorizer.pendingApproval
+
+    init {
+        engine = WayondroidEngine(
+            runtimeConfig = WayondroidRuntimeConfig(
+                instancesBaseDir = instancesDir.absolutePath,
+                nativeLibraryDir = appContext.applicationInfo.nativeLibraryDir,
+                debugSocketPath = config.debugSocketPath,
+            ),
+            scope = scope,
+            beforeStartOverlay = { id, instanceDir ->
+                val instProfile = controller.observe(id.value).value.environmentProfile
+                overlayProvisioner.apply(
+                    instanceDir = instanceDir,
+                    containerRootEnabled = permissions.isContainerRootEnabled(id),
+                    hostLenses = cameraSource.enumerateLenses(),
+                    hostSensors = hostProfileReader.enumerateHostSensors(),
+                    environment = hostProfileReader.resolveFor(instProfile),
+                )
+            },
+        )
+
+        hardwareBroker = CompositeHardwareBroker(
+            permissions = permissions,
+            locationSource = AndroidLocationSource(appContext),
+            // Native AIDL android.hardware.gnss.IGnss/default delivers non-mock hardware GPS fixes
+            // directly from HardwareBridgeServer; never inject a mock test-provider via shell.
+            locationGuestSink = NoOpLocationGuestSink,
+            sensorSource = AndroidMotionSensorSource(appContext),
+            cameraSource = cameraSource,
+            micSource = AndroidMicrophoneSource(appContext),
+            scope = scope,
+        )
+
+        controller = DefaultInstanceController(
+            engine = engine,
+            imageManager = DefaultImageManager(),
+            permissions = permissions,
+            hardwareBroker = hardwareBroker,
+            instancesRootDir = instancesDir,
+            hostEnvironmentProvider = ::currentHostImageEnvironment,
+            scope = scope,
+        )
+
+        rootAuthorizer = RootAuthorizationCoordinator(
+            controller = controller,
+            permissions = permissions,
+            identityResolver = GuestPackageIdentityResolver(appContext),
+            instancesDir = instancesDir,
+        )
+
+        hardwareBridgeServer = HardwareBridgeServer(
+            broker = hardwareBroker,
+            instancesDir = instancesDir,
+            scope = scope,
+            rootAuthorizer = { instId, runId, callerUid, cmd ->
+                rootAuthorizer.authorize(instId, runId, callerUid, cmd)
+            },
+            batteryProvider = { instId ->
+                val profile = controller.observe(instId).value.environmentProfile
+                if (profile.mirrorHostBattery) {
+                    batterySource.readLiveSnapshot()
+                } else {
+                    val lvl = profile.customBatteryLevel.coerceIn(1, 100)
+                    BatterySnapshot(
+                        acOnline = profile.customBatteryCharging,
+                        usbOnline = false,
+                        wirelessOnline = false,
+                        status = if (profile.customBatteryCharging) 2 else 3,
+                        health = 2,
+                        present = true,
+                        level = lvl,
+                        voltageMv = 3700 + lvl * 5,
+                        temperatureTenthsC = 305,
+                        chargeCounterUah = lvl * 48_000,
+                        currentNowUa = if (profile.customBatteryCharging) 1_200_000 else -220_000,
+                        technology = "Li-poly",
+                    )
+                }
+            },
+            vibratorHandler = { instId, action, durationMs, amplitude, effectId ->
+                val state = controller.observe(instId).value
+                if (state.isActive &&
+                    !permissions.isHardwarePausedForBackground(InstanceId(instId)) &&
+                    state.environmentProfile.mirrorHostVibrator
+                ) {
+                    vibratorSink.handleCommand(action, durationMs, amplitude, effectId)
+                }
+            },
+        )
+    }
+
+    fun start() {
+        scope.launch {
+            controller.loadExistingInstances()
+        }
+        scope.launch {
+            controller.observeAll().collect { list ->
+                val running = list.firstOrNull { it.isActive }
+                if (running != null) {
+                    val runId = running.activeRunId
+                    // Publish bridge descriptor only after bootCompleted so rootless/data is never created early.
+                    if (runId != null && running.bootCompleted) {
+                        hardwareBridgeServer.startForRun(running.instanceId, runId)
+                    }
+                } else {
+                    rootAuthorizer.cancelAllPending()
+                    hardwareBridgeServer.stop()
+                }
+            }
+        }
+    }
+
+    fun decideRootApproval(requestId: String, scope: io.opendroid.permission.RootGrantScope) {
+        rootAuthorizer.decide(requestId, scope)
+    }
+
+    fun captureHostEnvironment(): ResolvedDeviceEnvironment = hostProfileReader.captureHostEnvironment()
+
+    fun resolveEnvironment(profile: DeviceEnvironmentProfile): ResolvedDeviceEnvironment =
+        hostProfileReader.resolveFor(profile)
+
+    fun hostSensorCount(): Int = hostProfileReader.enumerateHostSensors().size
+
+    fun createDisplaySession(): DisplaySession {
+        val binding = WayondroidDisplayBinding()
+        return object : DisplaySession {
+            override fun open(bufferPath: String, refreshHz: Int): Boolean = binding.open(bufferPath, refreshHz)
+            override fun attachSurface(surface: Surface) = binding.attachSurface(surface)
+            override fun detachSurface() = binding.detachSurface()
+            override fun pollStats(): DisplayStats = binding.pollStats()
+            override fun close() = binding.close()
+        }
+    }
+
+    fun currentHostImageEnvironment(): HostImageEnvironment {
+        val pageSize = runCatching { Os.sysconf(OsConstants._SC_PAGESIZE).toInt() }.getOrDefault(4096)
+        val freeBytes = runCatching { StatFs(instancesDir.absolutePath).availableBytes }.getOrDefault(0L)
+        return HostImageEnvironment(
+            supportedAbis = Build.SUPPORTED_ABIS.toSet(),
+            pageSizeBytes = pageSize,
+            freeStorageBytes = freeBytes,
+        )
+    }
+
+    fun hostCompatibilityReport(): HostCompatibilityReport {
+        val env = currentHostImageEnvironment()
+        val missing = WayondroidHostProbe.verifyRequiredBinaries(appContext.applicationInfo.nativeLibraryDir)
+        return HostCompatibilityReport(
+            deviceModel = "${Build.MANUFACTURER} ${Build.MODEL}",
+            androidRelease = Build.VERSION.RELEASE,
+            androidBuild = Build.DISPLAY,
+            apiLevel = Build.VERSION.SDK_INT,
+            supportedAbis = Build.SUPPORTED_ABIS.toList(),
+            pageSizeBytes = env.pageSizeBytes,
+            freeStorageBytes = env.freeStorageBytes,
+            missingBinaries = missing,
+            nativeLoaded = WayondroidHostProbe.isNativeLoaded,
+            hostProbeSummary = WayondroidHostProbe.hostProbeText(),
+        )
+    }
+
+    fun hostDiagnosticInfo(): SanitizedDiagnosticHostInfo {
+        val report = hostCompatibilityReport()
+        return SanitizedDiagnosticHostInfo(
+            appVersion = config.appVersionName,
+            versionCode = config.appVersionCode,
+            deviceModel = report.deviceModel,
+            androidRelease = report.androidRelease,
+            androidBuild = report.androidBuild,
+            apiLevel = report.apiLevel,
+            pageSizeKb = report.pageSizeBytes / 1024,
+            supportedAbis = report.supportedAbis,
+            freeStorageMb = report.freeStorageBytes / (1024L * 1024L),
+        )
+    }
+}

@@ -261,6 +261,7 @@ sealed interface InstanceCommand {
         override val operationId: String,
         override val instanceId: String,
         val packageName: String,
+        val expectedRunId: String? = null,
     ) : InstanceCommand
 
     data class UpdateHardwareShares(
@@ -303,6 +304,7 @@ sealed interface InstanceCommand {
         val signatureSha256: String,
         val containerUid: Int,
         val scope: RootGrantScope,
+        val expectedRunId: String? = null,
     ) : InstanceCommand
 
     data class RevokeRootGrant(

@@ -12,6 +12,7 @@ import io.opendroid.permission.PermissionPolicyManager
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -21,7 +22,9 @@ class AudioHardwareBrokerTest {
         var permission = true
         var muted = false
         var failStart = false
+        val startCount = AtomicInteger(0)
         val stopCount = AtomicInteger(0)
+        var onErrorCb: ((EngineErrorCode, String) -> Unit)? = null
 
         override fun hasRecordAudioPermission(): Boolean = permission
         override fun isMicrophoneMuted(): Boolean = muted
@@ -30,6 +33,8 @@ class AudioHardwareBrokerTest {
             onSamplesRead: (frames: Int, peakAbs: Int) -> Unit,
             onError: (EngineErrorCode, String) -> Unit,
         ): Result<Int> {
+            startCount.incrementAndGet()
+            onErrorCb = onError
             if (failStart) return Result.failure(IllegalStateException("mic busy"))
             onSamplesRead(1024, 500)
             return Result.success(sampleRateHz)
@@ -67,5 +72,33 @@ class AudioHardwareBrokerTest {
         assertEquals("16000", granted.negotiatedParams["sampleRateHz"])
         broker.revokeAll(run1.value, StopReason.USER_DISABLED)
         assertEquals(1, mic.stopCount.get())
+    }
+
+    @Test
+    fun driverReadFailureTearsDownActiveSessionsSoSubsequentOpenRestartsRecorder() = runTest {
+        val perms = PermissionPolicyManager()
+        val mic = FakeMicSource()
+        val broker = AudioHardwareBroker(perms, mic)
+        val id = InstanceId("inst-audio-err")
+        val run1 = RunId("run-err")
+
+        perms.updateHardwareSharePolicy(id, HardwareSharePolicy(microphone = true))
+        val first = broker.open(OpenRequest(id, run1, BridgeChannel.AUDIO_INPUT)) as OpenResult.Granted
+        assertTrue(broker.currentAudioInputSnapshot().active)
+        assertEquals(1, mic.startCount.get())
+
+        // Inject driver read failure (P1-12) -> must tear down session immediately and stop recorder
+        mic.onErrorCb!!.invoke(EngineErrorCode.BUSY, "read failed -3")
+        assertFalse(broker.currentAudioInputSnapshot().active)
+        assertFalse(broker.hasActiveSession(first.sessionId))
+        assertEquals(0, broker.metricsSnapshot()[BridgeChannel.AUDIO_INPUT]?.activeSessions)
+        assertEquals(1, mic.stopCount.get())
+        assertEquals(EngineErrorCode.BUSY, broker.currentAudioInputSnapshot().lastErrorCode)
+
+        // Subsequent OPEN must restart the host recorder fresh instead of reusing a dead capture
+        val second = broker.open(OpenRequest(id, run1, BridgeChannel.AUDIO_INPUT))
+        assertTrue(second is OpenResult.Granted)
+        assertEquals(2, mic.startCount.get())
+        assertTrue(broker.currentAudioInputSnapshot().active)
     }
 }

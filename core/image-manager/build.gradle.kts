@@ -8,7 +8,7 @@ kotlin {
 }
 
 dependencies {
-    api(project(":core:engine-api"))
+    api(project(":engine:api"))
     implementation(libs.coroutines.core)
     implementation(libs.kotlinx.serialization.json)
     testImplementation(libs.junit)
