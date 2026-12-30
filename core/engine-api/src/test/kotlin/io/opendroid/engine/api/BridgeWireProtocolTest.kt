@@ -58,4 +58,30 @@ class BridgeWireProtocolTest {
         assertTrue(oversize is BridgeDecodeResult.Rejected)
         assertEquals(EngineErrorCode.UNSUPPORTED, (oversize as BridgeDecodeResult.Rejected).errorCode)
     }
+
+    @Test
+    fun roundTripsRootRequestAndDecisionScopedToRunId() {
+        val req = BridgeWireMessage(
+            version = BridgeWireProtocol.PROTOCOL_VERSION,
+            type = BridgeWireProtocol.TYPE_ROOT_REQUEST,
+            runId = "run-99",
+            params = mapOf("callerUid" to "10125", "cmd" to "id"),
+        )
+        val decodedReq = BridgeWireProtocol.decode(BridgeWireProtocol.encode(req), expectedRunId = "run-99")
+        assertTrue(decodedReq is BridgeDecodeResult.Valid)
+        assertEquals("10125", (decodedReq as BridgeDecodeResult.Valid).message.params["callerUid"])
+
+        val dec = BridgeWireMessage(
+            version = BridgeWireProtocol.PROTOCOL_VERSION,
+            type = BridgeWireProtocol.TYPE_ROOT_DECISION,
+            runId = "run-99",
+            ok = false,
+            errorCode = EngineErrorCode.DENIED,
+            message = "拒绝",
+        )
+        val decodedDec = BridgeWireProtocol.decode(BridgeWireProtocol.encode(dec), expectedRunId = "run-99")
+        assertTrue(decodedDec is BridgeDecodeResult.Valid)
+        assertEquals(false, (decodedDec as BridgeDecodeResult.Valid).message.ok)
+        assertEquals(EngineErrorCode.DENIED, decodedDec.message.errorCode)
+    }
 }

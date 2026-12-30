@@ -11,7 +11,10 @@ import io.opendroid.app.hardware.AndroidLocationSource
 import io.opendroid.app.hardware.AndroidMicrophoneSource
 import io.opendroid.app.hardware.AndroidMotionSensorSource
 import io.opendroid.app.hardware.GuestLocationShellInjector
+import io.opendroid.app.hardware.GuestOverlayProvisioner
+import io.opendroid.app.hardware.GuestPackageIdentityResolver
 import io.opendroid.app.hardware.HardwareBridgeServer
+import io.opendroid.app.hardware.RootAuthorizationCoordinator
 import io.opendroid.app.service.OpenDroidContainerService
 import io.opendroid.engine.api.BridgeChannel
 import io.opendroid.engine.api.ContainerEngine
@@ -78,6 +81,8 @@ class OpenDroidApplication : Application() {
         private set
     lateinit var hardwareBridgeServer: HardwareBridgeServer
         private set
+    lateinit var rootAuthorizer: RootAuthorizationCoordinator
+        private set
     lateinit var controller: InstanceController
         private set
 
@@ -90,6 +95,10 @@ class OpenDroidApplication : Application() {
         apksDir = (getExternalFilesDir("apks") ?: File(filesDir, "apks")).apply { mkdirs() }
 
         val debugSocket = if (BuildConfig.DEBUG) File(filesDir, "opendroid-rootless.sock").absolutePath else null
+        permissions = PermissionPolicyManager()
+        val cameraSource = AndroidCamera2Source(this)
+        val overlayProvisioner = GuestOverlayProvisioner(assets)
+
         // Dependency assembly point: concrete engine created here and passed as ContainerEngine.
         engine = WayondroidEngine(
             runtimeConfig = WayondroidRuntimeConfig(
@@ -98,24 +107,24 @@ class OpenDroidApplication : Application() {
                 debugSocketPath = debugSocket,
             ),
             scope = appScope,
+            beforeStartOverlay = { id, instanceDir ->
+                overlayProvisioner.apply(
+                    instanceDir = instanceDir,
+                    containerRootEnabled = permissions.isContainerRootEnabled(id),
+                    hostLenses = cameraSource.enumerateLenses(),
+                )
+            },
         )
 
-        permissions = PermissionPolicyManager()
         hardwareBroker = CompositeHardwareBroker(
             permissions = permissions,
             locationSource = AndroidLocationSource(this),
             locationGuestSink = GuestLocationShellInjector { engine },
             sensorSource = AndroidMotionSensorSource(this),
-            cameraSource = AndroidCamera2Source(this),
+            cameraSource = cameraSource,
             micSource = AndroidMicrophoneSource(this),
             scope = appScope,
         )
-        hardwareBridgeServer = HardwareBridgeServer(
-            broker = hardwareBroker,
-            instancesDir = instancesDir,
-            scope = appScope,
-        )
-
         controller = DefaultInstanceController(
             engine = engine,
             imageManager = DefaultImageManager(),
@@ -124,6 +133,20 @@ class OpenDroidApplication : Application() {
             instancesRootDir = instancesDir,
             hostEnvironmentProvider = ::currentHostImageEnvironment,
             scope = appScope,
+        )
+        rootAuthorizer = RootAuthorizationCoordinator(
+            controller = controller,
+            permissions = permissions,
+            identityResolver = GuestPackageIdentityResolver(this),
+            instancesDir = instancesDir,
+        )
+        hardwareBridgeServer = HardwareBridgeServer(
+            broker = hardwareBroker,
+            instancesDir = instancesDir,
+            scope = appScope,
+            rootAuthorizer = { instId, runId, callerUid, cmd ->
+                rootAuthorizer.authorize(instId, runId, callerUid, cmd)
+            },
         )
 
         appScope.launch {
@@ -167,6 +190,7 @@ class OpenDroidApplication : Application() {
                         lastSubtitle = subtitle
                     }
                 } else {
+                    rootAuthorizer.cancelAllPending()
                     hardwareBridgeServer.stop()
                     if (serviceActive) {
                         OpenDroidContainerService.stop(this@OpenDroidApplication)

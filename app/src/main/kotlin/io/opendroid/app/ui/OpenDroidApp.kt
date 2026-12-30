@@ -83,6 +83,7 @@ import io.opendroid.instance.BootStage
 import io.opendroid.instance.InstanceState
 import io.opendroid.instance.InstanceStatus
 import io.opendroid.permission.HardwareSharePolicy
+import io.opendroid.permission.RootGrantScope
 import java.util.Locale
 import kotlinx.coroutines.delay
 
@@ -109,6 +110,8 @@ fun OpenDroidRoot(
             currentScreen = Screen.Display(initialDisplayInstanceId)
         }
     }
+
+    val pendingRoot by vm.pendingRootApproval.collectAsStateWithLifecycle()
 
     MaterialTheme {
         when (val screen = currentScreen) {
@@ -139,6 +142,59 @@ fun OpenDroidRoot(
             is Screen.About -> AboutScreen(
                 vm = vm,
                 onBack = { currentScreen = Screen.Home },
+            )
+        }
+
+        pendingRoot?.let { req ->
+            AlertDialog(
+                onDismissRequest = { vm.decideRootApproval(req.requestId, RootGrantScope.DENIED) },
+                title = { Text("容器内 Root 授权请求") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            "容器内应用正在请求执行提权命令，请确认是否授权：",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        Text("应用包名：${req.packageName}", style = MaterialTheme.typography.bodySmall)
+                        Text("容器 UID：${req.containerUid}", style = MaterialTheme.typography.bodySmall)
+                        Text(
+                            "签名摘要：${req.signatureSha256.take(16)}…",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = FontFamily.Monospace,
+                        )
+                        Text(
+                            "请求命令：${req.commandPreview}",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = FontFamily.Monospace,
+                        )
+                        Text(
+                            "说明：授权仅对当前容器运行生效，绝不会影响宿主设备，也不能绕过真机硬件共享开关；容器重启或升级后将自动失效。",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                },
+                confirmButton = {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedButton(
+                            onClick = { vm.decideRootApproval(req.requestId, RootGrantScope.ONCE) },
+                        ) {
+                            Text("允许一次")
+                        }
+                        Button(
+                            onClick = { vm.decideRootApproval(req.requestId, RootGrantScope.THIS_RUN) },
+                        ) {
+                            Text("本次运行允许")
+                        }
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = { vm.decideRootApproval(req.requestId, RootGrantScope.DENIED) },
+                    ) {
+                        Text("拒绝")
+                    }
+                },
             )
         }
     }
@@ -692,7 +748,7 @@ private fun InstanceDetailScreen(
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("容器内 Root 授权（R04）", style = MaterialTheme.typography.titleMedium)
                     Text(
-                        "默认关闭；开启后须重启容器方生效，且仅限本次运行有效（停机或升级后自动失效）。容器内 Root 无法绕过宿主真机硬件开关。注：当前已启用策略与按运行授权管控，容器内 su 守护桥将在后续迭代接入。",
+                        "默认关闭；开启后须重启容器方生效，且仅限本次运行有效（停机或升级后自动失效）。容器内应用调用 su 时将在宿主弹窗确认（拒绝 / 允许一次 / 本次运行允许），且绝不能绕过宿主真机硬件开关。",
                         style = MaterialTheme.typography.bodySmall,
                     )
                     Row(

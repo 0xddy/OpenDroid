@@ -32,6 +32,7 @@ import android.os.Handler
 import android.os.HandlerThread
 import androidx.core.content.ContextCompat
 import io.opendroid.bridge.audio.HostMicrophoneSource
+import io.opendroid.bridge.camera.CameraPreviewBuffer
 import io.opendroid.bridge.camera.HostCameraSource
 import io.opendroid.bridge.location.HostLocationSource
 import io.opendroid.bridge.sensors.HostMotionSensorSource
@@ -239,6 +240,7 @@ class AndroidCamera2Source(private val context: Context) : HostCameraSource {
     private val lock = Any()
     private val frameSeq = AtomicLong(0L)
     private val pendingCapture = AtomicReference<CompletableDeferred<ByteArray>?>(null)
+    private val latestPreview = AtomicReference<CameraPreviewBuffer?>(null)
 
     private var handlerThread: HandlerThread? = null
     private var handler: Handler? = null
@@ -375,8 +377,23 @@ class AndroidCamera2Source(private val context: Context) : HostCameraSource {
             try {
                 val seq = frameSeq.incrementAndGet()
                 val byteCount = image.planes.sumOf { it.buffer.remaining() }
+                val nv21 = runCatching { yuv420ToNv21(image) }.getOrNull()
+                if (nv21 != null) {
+                    latestPreview.set(
+                        CameraPreviewBuffer(
+                            width = image.width,
+                            height = image.height,
+                            crFirst = true,
+                            nv21Bytes = nv21,
+                            sequence = seq,
+                        ),
+                    )
+                }
                 pendingCapture.getAndSet(null)?.let { captureDeferred ->
-                    runCatching { yuv420ToJpeg(image) }
+                    runCatching {
+                        val raw = nv21 ?: yuv420ToNv21(image)
+                        nv21ToJpeg(raw, image.width, image.height)
+                    }
                         .onSuccess { captureDeferred.complete(it) }
                         .onFailure { captureDeferred.completeExceptionally(it) }
                 }
@@ -449,6 +466,8 @@ class AndroidCamera2Source(private val context: Context) : HostCameraSource {
         Result.success(lens)
     }
 
+    override fun latestPreviewBuffer(): CameraPreviewBuffer? = latestPreview.get()
+
     override suspend fun capturePhoto(): Result<ByteArray> {
         val deferred = CompletableDeferred<ByteArray>()
         pendingCapture.getAndSet(deferred)?.cancel()
@@ -462,6 +481,7 @@ class AndroidCamera2Source(private val context: Context) : HostCameraSource {
     override suspend fun closeLens(timeoutMs: Long): Result<Long> = withContext(Dispatchers.IO) {
         val startNs = System.nanoTime()
         pendingCapture.getAndSet(null)?.cancel()
+        latestPreview.set(null)
 
         val dev: CameraDevice?
         val sess: CameraCaptureSession?
@@ -501,7 +521,7 @@ class AndroidCamera2Source(private val context: Context) : HostCameraSource {
         }
     }
 
-    private fun yuv420ToJpeg(image: Image): ByteArray {
+    private fun yuv420ToNv21(image: Image): ByteArray {
         val w = image.width
         val h = image.height
         val nv21 = ByteArray(w * h * 3 / 2)
@@ -529,6 +549,10 @@ class AndroidCamera2Source(private val context: Context) : HostCameraSource {
                 nv21[dst++] = uBuf.get(idx)
             }
         }
+        return nv21
+    }
+
+    private fun nv21ToJpeg(nv21: ByteArray, w: Int, h: Int): ByteArray {
         val out = ByteArrayOutputStream()
         YuvImage(nv21, ImageFormat.NV21, w, h, null).compressToJpeg(Rect(0, 0, w, h), 85, out)
         return out.toByteArray()

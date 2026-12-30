@@ -129,6 +129,7 @@ object WayondroidHostProbe {
     fun verifyRequiredBinaries(nativeLibraryDir: String): List<String> {
         val required = listOf(
             "libvine_runtime.so",
+            "libopendroid_rootfs.so",
             "libvine_helper.so",
             "libtawcroot.so",
             "libbinderd.so",
@@ -145,6 +146,7 @@ object WayondroidHostProbe {
 class WayondroidEngine(
     private val runtimeConfig: WayondroidRuntimeConfig,
     private val scope: CoroutineScope = CoroutineScope(Dispatchers.IO + SupervisorJob()),
+    private val beforeStartOverlay: (suspend (InstanceId, File) -> Unit)? = null,
 ) : ContainerEngine {
 
     private data class ActiveRun(
@@ -226,6 +228,30 @@ class WayondroidEngine(
                     message = "正在解包根文件系统并准备容器运行环境…",
                 ),
             )
+
+            // Pre-extract system.img/vendor.img (no-op if rootfs.stamp already matches) so
+            // OpenDroid can stage R04 su & R06/R07 AIDL HAL overlays before init launches.
+            val instanceDir = File(cfg.instanceDirPath)
+            val extractRes = withContext(Dispatchers.IO) { WayondroidRootfsPrep.ensureExtracted(instanceDir) }
+            if (extractRes.isFailure) {
+                activeRuns.remove(id.value)
+                val err = extractRes.exceptionOrNull()?.message ?: "预解包根文件系统失败"
+                emitEvent(
+                    EngineEvent(
+                        instanceId = id,
+                        runId = runId,
+                        stage = EngineStage.FAILED,
+                        message = err,
+                        errorCode = EngineErrorCode.START_FAILED,
+                    ),
+                )
+                throw IllegalStateException(err)
+            }
+            if (beforeStartOverlay != null) {
+                withContext(Dispatchers.IO) {
+                    beforeStartOverlay.invoke(id, instanceDir)
+                }
+            }
 
             val graphicsArg = when (cfg.renderer) {
                 RendererMode.SOFTWARE -> "cpu"

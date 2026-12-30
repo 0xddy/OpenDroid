@@ -4,6 +4,8 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
+val generatedGuestAssetsDir = layout.buildDirectory.dir("generated/guestAssets")
+
 android {
     namespace = "io.opendroid.app"
     compileSdk = 36
@@ -34,6 +36,12 @@ android {
         }
     }
 
+    sourceSets {
+        getByName("main") {
+            assets.srcDir(generatedGuestAssetsDir)
+        }
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -58,6 +66,41 @@ android {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
     }
+
+    testOptions {
+        unitTests {
+            isReturnDefaultValues = true
+        }
+    }
+}
+
+val buildGuestHals = tasks.register<Exec>("buildGuestHals") {
+    description = "Compiles ARM64 guest binaries (opendroid-su, opendroid-sensors, opendroid-camera) into generated assets."
+    val scriptFile = rootProject.file("scripts/build_guest_hals.sh")
+    inputs.file(scriptFile)
+    inputs.dir(rootProject.file("guest"))
+    outputs.dir(generatedGuestAssetsDir)
+
+    doFirst {
+        val outGuestDir = generatedGuestAssetsDir.get().dir("guest").asFile
+        outGuestDir.mkdirs()
+        commandLine(
+            "bash",
+            scriptFile.absolutePath,
+            "--out-dir",
+            outGuestDir.absolutePath,
+        )
+    }
+}
+
+tasks.configureEach {
+    if (name.startsWith("merge") && name.endsWith("Assets")) {
+        dependsOn(buildGuestHals)
+    }
+}
+
+tasks.named("preBuild") {
+    dependsOn(buildGuestHals)
 }
 
 dependencies {
@@ -89,4 +132,5 @@ dependencies {
     debugImplementation(libs.compose.ui.tooling)
 
     testImplementation(libs.junit)
+    testImplementation(libs.coroutines.test)
 }

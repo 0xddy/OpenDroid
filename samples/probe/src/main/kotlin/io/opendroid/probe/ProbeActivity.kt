@@ -4,11 +4,17 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.pm.PackageManager
+import android.graphics.ImageFormat
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.hardware.camera2.CameraCaptureSession
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
+import android.hardware.camera2.params.OutputConfiguration
+import android.hardware.camera2.params.SessionConfiguration
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
@@ -16,9 +22,12 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.AudioTrack
+import android.media.ImageReader
 import android.media.MediaRecorder
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.HandlerThread
 import android.os.Looper
 import android.widget.Button
 import android.widget.LinearLayout
@@ -31,15 +40,22 @@ import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.net.Socket
 import java.util.Locale
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executor
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.sqrt
 import org.json.JSONObject
 
 /**
- * Shared native/guest probe APK verifying R03 persistence and R05–R08 hardware channels.
+ * Shared native/guest probe APK verifying R03 persistence, R04 container su, and R05–R08 hardware channels
+ * via standard Android framework APIs (LocationManager, SensorManager, Camera2, AudioRecord).
  */
 class ProbeActivity : Activity() {
     private lateinit var infoView: TextView
+    private lateinit var rootView: TextView
     private lateinit var locationView: TextView
     private lateinit var sensorView: TextView
     private lateinit var cameraView: TextView
@@ -69,18 +85,25 @@ class ProbeActivity : Activity() {
         fun refreshRecord() {
             val saved = if (recordFile.isFile) recordFile.readText() else "(暂无持久化记录)"
             infoView.text = buildString {
-                appendLine("OpenDroid Probe (R03 + R05–R08 验收探针)")
+                appendLine("OpenDroid Probe (R03–R08 全链路验收探针)")
                 appendLine("Android: ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) · ABI: ${Build.SUPPORTED_ABIS.joinToString()}")
                 appendLine("UID: ${android.os.Process.myUid()}")
                 appendLine("持久化记录: $saved")
             }
         }
         val writeButton = Button(this).apply {
-            text = "写入测试记录"
+            text = "R03 写入测试记录"
             setOnClickListener {
                 recordFile.writeText("saved_at=${System.currentTimeMillis()} uid=${android.os.Process.myUid()}")
                 refreshRecord()
             }
+        }
+
+        // R04 Container Root (su)
+        rootView = TextView(this).apply { text = "\n[R04 容器 Root] 未测试" }
+        val testRootButton = Button(this).apply {
+            text = "R04 申请容器内 Root（su -c id）"
+            setOnClickListener { probeContainerRoot() }
         }
 
         // R05 Location
@@ -97,7 +120,7 @@ class ProbeActivity : Activity() {
         // R06 Sensors
         sensorView = TextView(this).apply { text = "\n[R06 运动传感器] 未检测" }
         val startSensorButton = Button(this).apply {
-            text = "R06 开始传感器采样（标准 + 硬件桥）"
+            text = "R06 开始传感器采样（标准 SensorManager）"
             setOnClickListener { startSensorProbe() }
         }
         val stopSensorButton = Button(this).apply {
@@ -108,7 +131,7 @@ class ProbeActivity : Activity() {
         // R07 Camera
         cameraView = TextView(this).apply { text = "\n[R07 相机] 未枚举" }
         val checkCamButton = Button(this).apply {
-            text = "R07 枚举相机并测试拍照（Camera2 / 硬件桥）"
+            text = "R07 标准 Camera2 预览 + 拍照测试"
             setOnClickListener { probeCamera() }
         }
 
@@ -127,6 +150,8 @@ class ProbeActivity : Activity() {
         listOf(
             infoView,
             writeButton,
+            rootView,
+            testRootButton,
             locationView,
             startLocButton,
             stopLocButton,
@@ -150,6 +175,34 @@ class ProbeActivity : Activity() {
         super.onDestroy()
     }
 
+    private fun probeContainerRoot() {
+        rootView.text = "\n[R04 容器 Root] 正在执行 su -c id（如已开启 Root 开关，请在宿主确认弹窗）…"
+        Thread {
+            val suPath = listOf("/system/xbin/su", "/system/bin/su").firstOrNull { File(it).exists() }
+            if (suPath == null) {
+                runOnUiThread {
+                    rootView.text = "\n[R04 容器 Root] 未检测到 su（宿主容器 Root 开关关闭，默认隔离）"
+                }
+                return@Thread
+            }
+            try {
+                val proc = ProcessBuilder(suPath, "-c", "id")
+                    .redirectErrorStream(true)
+                    .start()
+                val out = proc.inputStream.bufferedReader().readText().trim()
+                val code = proc.waitFor()
+                runOnUiThread {
+                    val status = if (code == 0 && out.contains("uid=0")) "已提权（仅容器内）" else "被拒绝（普通功能不受影响）"
+                    rootView.text = "\n[R04 容器 Root] $status · exit=$code · $out"
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    rootView.text = "\n[R04 容器 Root] 执行失败：${e.message}"
+                }
+            }
+        }.start()
+    }
+
     @SuppressLint("MissingPermission")
     private fun startLocationProbe() {
         if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED &&
@@ -171,7 +224,6 @@ class ProbeActivity : Activity() {
         locationSubscribeMs = System.currentTimeMillis()
         locationCount = 0
         val listener = LocationListener { loc: Location ->
-            // PRD §3: only accept samples newer than subscription timestamp
             if (loc.time > 0L && loc.time < locationSubscribeMs - 1000L) return@LocationListener
             locationCount++
             val text = String.format(
@@ -239,7 +291,7 @@ class ProbeActivity : Activity() {
             gyro?.let { sm.registerListener(l, it, 20_000) }
             accel?.let { sm.registerListener(l, it, 20_000) }
             sensorListener = l
-            sensorView.text = "\n[R06 运动传感器] 标准 SensorManager 已订阅…"
+            sensorView.text = "\n[R06 运动传感器] 标准 SensorManager 已订阅（${accel?.name ?: "-"} / ${gyro?.name ?: "-"}）…"
             return
         }
 
@@ -327,44 +379,137 @@ class ProbeActivity : Activity() {
         bridgeSocket = null
     }
 
+    @SuppressLint("MissingPermission")
     private fun probeCamera() {
-        val cm = getSystemService(CameraManager::class.java)
-        val stdIds = runCatching { cm?.cameraIdList.orEmpty().toList() }.getOrDefault(emptyList())
-        val descFile = File("/data/local/tmp/opendroid-hw-bridge.json")
-        if (!descFile.isFile) {
-            cameraView.text = "\n[R07 相机] 标准 Camera2 数量=${stdIds.size}（$stdIds）；未发现硬件桥"
+        if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.CAMERA), REQ_CAMERA)
+            cameraView.text = "\n[R07 相机] 正在请求容器内相机权限…"
             return
         }
-        cameraView.text = "\n[R07 相机] 标准 Camera2 数量=${stdIds.size}，正在查询宿主相机桥能力…"
+        val cm = getSystemService(CameraManager::class.java)
+        val stdIds = runCatching { cm?.cameraIdList.orEmpty().toList() }.getOrDefault(emptyList())
+        if (cm == null || stdIds.isEmpty()) {
+            cameraView.text = "\n[R07 相机] 标准 Camera2 数量=0（等待 opendroid-camera HAL 注册）"
+            return
+        }
+
+        cameraView.text = "\n[R07 标准 Camera2] 枚举到 ${stdIds.size} 个摄像头（$stdIds），正在测试预览 + JPEG 拍照…"
         Thread {
+            val report = StringBuilder("\n[R07 标准 Camera2] 镜头数=${stdIds.size} ($stdIds)")
+            val ht = HandlerThread("probe-camera2").apply { start() }
+            val handler = Handler(ht.looper)
             try {
-                val desc = JSONObject(descFile.readText())
-                Socket(desc.getString("host"), desc.getInt("port")).use { sock ->
-                    sock.soTimeout = 5000
-                    val writer = BufferedWriter(OutputStreamWriter(sock.getOutputStream(), Charsets.UTF_8))
-                    val reader = BufferedReader(InputStreamReader(sock.getInputStream(), Charsets.UTF_8))
-                    val runId = desc.getString("runId")
-                    writer.write(
-                        JSONObject().put("version", 1).put("type", "CAMERA_CAPS").put("runId", runId).toString(),
-                    )
-                    writer.newLine()
-                    writer.flush()
-                    val capsMsg = JSONObject(reader.readLine() ?: "{}")
-                    val caps = capsMsg.optJSONArray("cameraCaps")
-                    val summary = buildString {
-                        append("\n[R07 相机] 标准 Camera2=${stdIds.size}；宿主桥枚举镜头=${caps?.length() ?: 0}")
-                        if (caps != null) {
-                            for (i in 0 until caps.length()) {
-                                val c = caps.getJSONObject(i)
-                                append("\n  - id=${c.optString("cameraId")} ${c.optString("facing")} ${c.optInt("previewWidth")}x${c.optInt("previewHeight")}")
-                            }
-                        }
+                for (camId in stdIds.take(2)) {
+                    val chars = cm.getCameraCharacteristics(camId)
+                    val facing = when (chars.get(CameraCharacteristics.LENS_FACING)) {
+                        CameraCharacteristics.LENS_FACING_BACK -> "BACK"
+                        CameraCharacteristics.LENS_FACING_FRONT -> "FRONT"
+                        else -> "OTHER"
                     }
-                    runOnUiThread { cameraView.text = summary }
+                    val devRef = AtomicReference<CameraDevice?>(null)
+                    val openLatch = CountDownLatch(1)
+                    val openErr = AtomicReference<String?>(null)
+                    cm.openCamera(
+                        camId,
+                        object : CameraDevice.StateCallback() {
+                            override fun onOpened(camera: CameraDevice) {
+                                devRef.set(camera)
+                                openLatch.countDown()
+                            }
+
+                            override fun onDisconnected(camera: CameraDevice) {
+                                camera.close()
+                                openErr.set("disconnected")
+                                openLatch.countDown()
+                            }
+
+                            override fun onError(camera: CameraDevice, error: Int) {
+                                camera.close()
+                                openErr.set("error=$error")
+                                openLatch.countDown()
+                            }
+                        },
+                        handler,
+                    )
+                    if (!openLatch.await(4, TimeUnit.SECONDS) || devRef.get() == null) {
+                        report.append("\n  - cam$camId($facing): 打开失败 ${openErr.get() ?: "timeout"}")
+                        continue
+                    }
+                    val dev = devRef.get()!!
+                    val yuvReader = ImageReader.newInstance(640, 480, ImageFormat.YUV_420_888, 3)
+                    val jpegReader = ImageReader.newInstance(640, 480, ImageFormat.JPEG, 2)
+                    val previewFrames = AtomicInteger(0)
+                    val previewLatch = CountDownLatch(2)
+                    val jpegBytes = AtomicInteger(0)
+                    val jpegLatch = CountDownLatch(1)
+
+                    yuvReader.setOnImageAvailableListener({ r ->
+                        val img = r.acquireLatestImage() ?: return@setOnImageAvailableListener
+                        try {
+                            previewFrames.incrementAndGet()
+                            previewLatch.countDown()
+                        } finally {
+                            img.close()
+                        }
+                    }, handler)
+                    jpegReader.setOnImageAvailableListener({ r ->
+                        val img = r.acquireLatestImage() ?: return@setOnImageAvailableListener
+                        try {
+                            jpegBytes.set(img.planes[0].buffer.remaining())
+                            jpegLatch.countDown()
+                        } finally {
+                            img.close()
+                        }
+                    }, handler)
+
+                    val sessRef = AtomicReference<CameraCaptureSession?>(null)
+                    val sessLatch = CountDownLatch(1)
+                    val exec = Executor { handler.post(it) }
+                    dev.createCaptureSession(
+                        SessionConfiguration(
+                            SessionConfiguration.SESSION_REGULAR,
+                            listOf(OutputConfiguration(yuvReader.surface), OutputConfiguration(jpegReader.surface)),
+                            exec,
+                            object : CameraCaptureSession.StateCallback() {
+                                override fun onConfigured(session: CameraCaptureSession) {
+                                    sessRef.set(session)
+                                    sessLatch.countDown()
+                                }
+
+                                override fun onConfigureFailed(session: CameraCaptureSession) {
+                                    sessLatch.countDown()
+                                }
+                            },
+                        ),
+                    )
+                    if (sessLatch.await(4, TimeUnit.SECONDS) && sessRef.get() != null) {
+                        val sess = sessRef.get()!!
+                        val prevReq = dev.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
+                            addTarget(yuvReader.surface)
+                        }.build()
+                        sess.setRepeatingRequest(prevReq, null, handler)
+                        previewLatch.await(3, TimeUnit.SECONDS)
+
+                        val stillReq = dev.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
+                            addTarget(jpegReader.surface)
+                        }.build()
+                        sess.capture(stillReq, null, handler)
+                        jpegLatch.await(3, TimeUnit.SECONDS)
+
+                        runCatching { sess.stopRepeating() }
+                        runCatching { sess.close() }
+                    }
+                    runCatching { dev.close() }
+                    runCatching { yuvReader.close() }
+                    runCatching { jpegReader.close() }
+                    report.append("\n  - cam$camId($facing): previewFrames=${previewFrames.get()} jpeg=${jpegBytes.get()}B")
                 }
             } catch (e: Exception) {
-                runOnUiThread { cameraView.text = "\n[R07 相机] 标准 Camera2=${stdIds.size}；桥查询失败：${e.message}" }
+                report.append("\n  - 异常：${e.message}")
+            } finally {
+                ht.quitSafely()
             }
+            runOnUiThread { cameraView.text = report.toString() }
         }.start()
     }
 
@@ -484,5 +629,6 @@ class ProbeActivity : Activity() {
     companion object {
         private const val REQ_LOC = 101
         private const val REQ_AUDIO = 102
+        private const val REQ_CAMERA = 103
     }
 }

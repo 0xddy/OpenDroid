@@ -1,0 +1,11 @@
+# Activate OpenDroid software camera-capable gralloc (adds YCbCr_420_888 + BLOB/JPEG + lock_ycbcr
+# for software rendering while preserving GPU delegation when ro.vendor.vine.gpu=1).
+on early-init
+    copy /vendor/lib64/hw/gralloc.opendroid.so /vendor/lib64/hw/gralloc.default.so
+
+# Placed in /system/bin so Android 13/14+ linker namespaces allow libcamera_metadata.so + libbinder_ndk.so.
+service opendroid-camera /system/bin/opendroid-camera
+    class main
+    user root
+    group root inet
+    onrestart restart opendroid-camera

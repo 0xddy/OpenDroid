@@ -60,6 +60,8 @@ object BridgeWireProtocol {
     const val TYPE_AUDIO_STATUS = "AUDIO_STATUS"
     const val TYPE_CLOSE = "CLOSE"
     const val TYPE_CLOSE_ACK = "CLOSE_ACK"
+    const val TYPE_ROOT_REQUEST = "ROOT_REQUEST"
+    const val TYPE_ROOT_DECISION = "ROOT_DECISION"
 
     private val json = Json {
         ignoreUnknownKeys = true

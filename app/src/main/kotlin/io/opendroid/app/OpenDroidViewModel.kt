@@ -12,6 +12,7 @@ import android.view.WindowManager
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import io.opendroid.app.hardware.PendingRootApproval
 import io.opendroid.engine.api.BridgeChannel
 import io.opendroid.engine.api.EngineCapabilities
 import io.opendroid.engine.api.HardwareChannelMetrics
@@ -23,6 +24,7 @@ import io.opendroid.instance.InstanceCommand
 import io.opendroid.instance.InstanceState
 import io.opendroid.permission.HardwareSharePolicy
 import io.opendroid.permission.RootGrantRecord
+import io.opendroid.permission.RootGrantScope
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
@@ -56,6 +58,7 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
 
     val instances: StateFlow<List<InstanceState>> = controller.observeAll()
     val capabilities: EngineCapabilities = controller.engineCapabilities()
+    val pendingRootApproval: StateFlow<PendingRootApproval?> = app.rootAuthorizer.pendingApproval
 
     private val _compatibility = MutableStateFlow(app.hostCompatibilityReport())
     val compatibility: StateFlow<HostCompatibilityReport> = _compatibility.asStateFlow()
@@ -592,6 +595,10 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
             )
             _bannerMessage.value = receipt.message
         }
+    }
+
+    fun decideRootApproval(requestId: String, scope: RootGrantScope) {
+        app.rootAuthorizer.decide(requestId, scope)
     }
 
     // --- Input (non-blocking direct dispatch) ---

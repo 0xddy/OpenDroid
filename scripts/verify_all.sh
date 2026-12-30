@@ -7,7 +7,7 @@ cd "$ROOT_DIR"
 echo "=== [1/5] Pre-build Wayondroid submodule verification ==="
 bash scripts/verify_submodule.sh
 
-echo "=== [2/5] Running all 9 module unit test suites ==="
+echo "=== [2/5] Running all 10 module unit test suites ==="
 ./gradlew \
   :core:engine-api:test \
   :core:image-manager:test \
@@ -17,7 +17,8 @@ echo "=== [2/5] Running all 9 module unit test suites ==="
   :bridge:location:test \
   :bridge:sensors:test \
   :bridge:camera:test \
-  :bridge:audio:test
+  :bridge:audio:test \
+  :app:testDebugUnitTest
 
 echo "=== [3/5] Building standalone OpenDroid & Probe debug APKs ==="
 ./gradlew :app:assembleDebug :samples:probe:assembleDebug
@@ -40,6 +41,7 @@ fi
 
 REQUIRED_LIBS=(
   "lib/arm64-v8a/libvine_runtime.so"
+  "lib/arm64-v8a/libopendroid_rootfs.so"
   "lib/arm64-v8a/libvine_helper.so"
   "lib/arm64-v8a/libtawcroot.so"
   "lib/arm64-v8a/libbinderd.so"
@@ -50,6 +52,17 @@ REQUIRED_LIBS=(
   "lib/arm64-v8a/libvine_vold_shim.so"
 )
 
+REQUIRED_GUEST_ASSETS=(
+  "assets/guest/opendroid-su"
+  "assets/guest/opendroid-sensors"
+  "assets/guest/opendroid-camera"
+  "assets/guest/opendroid-gralloc-sw.so"
+  "assets/guest/android.hardware.sensors@1.0-service.waydroid.rc"
+  "assets/guest/opendroid-sensors.xml"
+  "assets/guest/opendroid-camera.rc"
+  "assets/guest/opendroid-camera.xml"
+)
+
 APK_LISTING="$(unzip -l "$APP_APK")"
 for lib in "${REQUIRED_LIBS[@]}"; do
   if ! printf '%s\n' "$APK_LISTING" | grep -q "$lib"; then
@@ -57,7 +70,13 @@ for lib in "${REQUIRED_LIBS[@]}"; do
     exit 1
   fi
 done
-echo "OK: All ${#REQUIRED_LIBS[@]} required ARM64 native binaries are packaged in $(basename "$APP_APK")."
+for asset in "${REQUIRED_GUEST_ASSETS[@]}"; do
+  if ! printf '%s\n' "$APK_LISTING" | grep -q "$asset"; then
+    echo "ERROR: Required guest overlay asset missing from APK: $asset" >&2
+    exit 1
+  fi
+done
+echo "OK: All ${#REQUIRED_LIBS[@]} ARM64 native binaries and ${#REQUIRED_GUEST_ASSETS[@]} guest overlay assets are packaged in $(basename "$APP_APK")."
 
 AAPT2="${ANDROID_HOME:-}/build-tools/36.0.0/aapt2"
 if [ -x "$AAPT2" ]; then

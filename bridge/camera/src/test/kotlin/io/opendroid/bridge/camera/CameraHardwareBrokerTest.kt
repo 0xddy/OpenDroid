@@ -15,6 +15,8 @@ import io.opendroid.permission.PermissionPolicyManager
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -29,9 +31,11 @@ class CameraHardwareBrokerTest {
             CameraLensInfo("1", CameraLensFacing.FRONT, 640, 480, 270),
         )
         var onFrameCb: ((CameraFrameSummary) -> Unit)? = null
+        var previewBuf: CameraPreviewBuffer? = null
 
         override fun hasCameraPermission(): Boolean = permission
         override fun enumerateLenses(): List<CameraLensInfo> = lenses
+        override fun latestPreviewBuffer(): CameraPreviewBuffer? = previewBuf
 
         override suspend fun openLens(
             cameraId: String,
@@ -102,5 +106,28 @@ class CameraHardwareBrokerTest {
         broker.revokeAll(run1.value, StopReason.BACKGROUNDED)
         val pausedOpen = broker.open(OpenRequest(id, run1, BridgeChannel.CAMERA))
         assertEquals(EngineErrorCode.REVOKED, (pausedOpen as OpenResult.Rejected).errorCode)
+    }
+
+    @Test
+    fun opensExplicitCameraIdAndClearsLatestPreviewBufferOnRevoke() = runTest {
+        val perms = PermissionPolicyManager()
+        val source = FakeCameraSource()
+        val broker = CameraHardwareBroker(perms, source)
+        val id = InstanceId("inst-cam-id")
+        val run1 = RunId("run-2")
+
+        perms.updateHardwareSharePolicy(id, HardwareSharePolicy(camera = true))
+        val granted = broker.open(
+            OpenRequest(id, run1, BridgeChannel.CAMERA, parameters = mapOf("cameraId" to "1")),
+        ) as OpenResult.Granted
+        assertEquals("1", granted.negotiatedParams["cameraId"])
+        assertEquals("FRONT", granted.negotiatedParams["facing"])
+
+        source.previewBuf = CameraPreviewBuffer(640, 480, true, ByteArray(16), 1L)
+        assertNotNull(broker.latestPreviewBuffer(granted.sessionId))
+        assertNull(broker.latestPreviewBuffer("other-session"))
+
+        broker.revokeAll(run1.value, StopReason.USER_DISABLED)
+        assertNull(broker.latestPreviewBuffer(granted.sessionId))
     }
 }

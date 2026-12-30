@@ -13,23 +13,30 @@ import io.opendroid.engine.api.OpenResult
 import io.opendroid.engine.api.RunId
 import io.opendroid.engine.api.StopReason
 import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
 import java.io.BufferedWriter
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
+import java.io.OutputStream
 import java.io.OutputStreamWriter
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.concurrent.CopyOnWriteArraySet
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * Per-run IPv4 loopback hardware bridge server implementing BridgeWireProtocol v1 (docs/OpenDroid-DEV.md §5–§6).
+ * Per-run IPv4 loopback hardware & root bridge server implementing BridgeWireProtocol v1
+ * (docs/OpenDroid-DEV.md §4–§6) plus the binary camera frame channel consumed by guest
+ * `opendroid-camera` (AIDL ICameraProvider/internal/0).
  *
  * - Only publishes its descriptor after rootless/data exists (post-provisioning), never creating guest data dirs early.
  * - Tracks and closes all accepted client sockets on stop() so blocked reads and forwarding collectors never leak.
@@ -39,11 +46,14 @@ class HardwareBridgeServer(
     private val broker: CompositeHardwareBroker,
     private val instancesDir: File,
     private val scope: CoroutineScope,
+    private val rootAuthorizer: (suspend (instanceId: String, runId: String, callerUid: Int, commandPreview: String) -> RootAuthorizationDecision)? = null,
 ) {
     private val lock = Any()
     private val activeClients = CopyOnWriteArraySet<Socket>()
     private var serverSocket: ServerSocket? = null
+    private var cameraServerSocket: ServerSocket? = null
     private var acceptJob: Job? = null
+    private var cameraAcceptJob: Job? = null
     private var descriptorFile: File? = null
     private var activeInstanceId: String? = null
     private var activeRunId: String? = null
@@ -58,8 +68,15 @@ class HardwareBridgeServer(
 
             val ipv4Loopback = InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))
             val socket = runCatching { ServerSocket(0, 16, ipv4Loopback) }.getOrNull() ?: return
+            val camSocket = runCatching { ServerSocket(0, 8, ipv4Loopback) }.getOrNull()
+            if (camSocket == null) {
+                runCatching { socket.close() }
+                return
+            }
             val port = socket.localPort
+            val camPort = camSocket.localPort
             serverSocket = socket
+            cameraServerSocket = camSocket
             activeInstanceId = instanceId
             activeRunId = runId
 
@@ -67,7 +84,7 @@ class HardwareBridgeServer(
             val desc = File(tmpDir, DESCRIPTOR_FILENAME)
             runCatching {
                 desc.writeText(
-                    """{"version":${BridgeWireProtocol.PROTOCOL_VERSION},"host":"127.0.0.1","port":$port,"instanceId":"$instanceId","runId":"$runId"}""",
+                    """{"version":${BridgeWireProtocol.PROTOCOL_VERSION},"host":"127.0.0.1","port":$port,"cameraPort":$camPort,"instanceId":"$instanceId","runId":"$runId"}""",
                 )
                 desc.setReadable(true, false)
             }
@@ -78,6 +95,13 @@ class HardwareBridgeServer(
                     val client = runCatching { socket.accept() }.getOrNull() ?: break
                     activeClients.add(client)
                     launch(Dispatchers.IO) { handleClient(client, instanceId, runId) }
+                }
+            }
+            cameraAcceptJob = scope.launch(Dispatchers.IO) {
+                while (!camSocket.isClosed) {
+                    val client = runCatching { camSocket.accept() }.getOrNull() ?: break
+                    activeClients.add(client)
+                    launch(Dispatchers.IO) { handleCameraStreamClient(client, instanceId, runId) }
                 }
             }
         }
@@ -94,8 +118,12 @@ class HardwareBridgeServer(
         activeRunId = null
         acceptJob?.cancel()
         acceptJob = null
+        cameraAcceptJob?.cancel()
+        cameraAcceptJob = null
         runCatching { serverSocket?.close() }
         serverSocket = null
+        runCatching { cameraServerSocket?.close() }
+        cameraServerSocket = null
         for (client in activeClients) {
             runCatching { client.close() }
         }
@@ -211,6 +239,26 @@ class HardwareBridgeServer(
                             is BridgeDecodeResult.Valid -> {
                                 val msg = decoded.message
                                 when (msg.type) {
+                                    BridgeWireProtocol.TYPE_ROOT_REQUEST -> {
+                                        val callerUid = msg.params["callerUid"]?.toIntOrNull() ?: -1
+                                        val cmdPreview = msg.params["cmd"].orEmpty()
+                                        val decision = if (rootAuthorizer != null && callerUid > 0) {
+                                            rootAuthorizer.invoke(instanceId, runId, callerUid, cmdPreview)
+                                        } else {
+                                            RootAuthorizationDecision(false, "容器内 Root 授权服务未就绪")
+                                        }
+                                        sendMessage(
+                                            BridgeWireMessage(
+                                                version = BridgeWireProtocol.PROTOCOL_VERSION,
+                                                type = BridgeWireProtocol.TYPE_ROOT_DECISION,
+                                                runId = runId,
+                                                ok = decision.allowed,
+                                                errorCode = if (decision.allowed) null else EngineErrorCode.DENIED,
+                                                message = decision.reason,
+                                            ),
+                                        )
+                                    }
+
                                     BridgeWireProtocol.TYPE_OPEN -> {
                                         val ch = msg.channel
                                         if (ch == null) {
@@ -406,6 +454,134 @@ class HardwareBridgeServer(
             }
             runCatching { socket.close() }
         }
+    }
+
+    /**
+     * Binary frame stream handler for guest AIDL `opendroid-camera` (R07).
+     * Every open/frame/still strictly passes through [CameraHardwareBroker] so host toggle,
+     * runtime permission, and background revocation are enforced uniformly.
+     */
+    private suspend fun handleCameraStreamClient(socket: Socket, instanceId: String, runId: String) {
+        var sessionId: String? = null
+        try {
+            val input = BufferedInputStream(socket.getInputStream())
+            val output = BufferedOutputStream(socket.getOutputStream())
+            val openLine = readBoundedLine(input, 1024)?.getOrNull()?.trim() ?: return
+            val parts = openLine.split(' ')
+            if (parts.size < 3 || parts[0] != "OPEN" || parts[1] != runId) {
+                writeAsciiLine(output, "ERR STALE_SESSION invalid_open")
+                return
+            }
+            val cameraId = parts[2]
+            val req = OpenRequest(
+                instanceId = InstanceId(instanceId),
+                runId = RunId(runId),
+                channel = BridgeChannel.CAMERA,
+                parameters = mapOf("cameraId" to cameraId),
+            )
+            var result = broker.open(req)
+            // Handle brief async close-before-reopen overlap when Camera2 switches BACK <-> FRONT.
+            if (result is OpenResult.Rejected && result.errorCode == EngineErrorCode.BUSY) {
+                delay(120L)
+                result = broker.open(req)
+            }
+            when (result) {
+                is OpenResult.Rejected -> {
+                    writeAsciiLine(output, "ERR ${result.errorCode.name} ${result.message.replace('\n', ' ')}")
+                    return
+                }
+                is OpenResult.Granted -> {
+                    sessionId = result.sessionId
+                    writeAsciiLine(output, "OK ${result.sessionId}")
+                }
+            }
+
+            val sid = sessionId
+            while (!socket.isClosed) {
+                val cmdLine = readBoundedLine(input, 512)?.getOrNull()?.trim() ?: break
+                if (cmdLine == "CLOSE") break
+                if (!broker.camera.hasActiveSession(sid)) {
+                    writeCameraFrameHeader(output, kind = 0, w = 0, h = 0, crFirst = 0, bytes = 0)
+                    output.flush()
+                    break
+                }
+                when {
+                    cmdLine == "FRAME" -> {
+                        var buf = broker.camera.latestPreviewBuffer(sid)
+                        if (buf == null) {
+                            // Brief warmup wait on first preview frame after Camera2 open.
+                            repeat(15) {
+                                if (buf != null || !broker.camera.hasActiveSession(sid)) return@repeat
+                                delay(15L)
+                                buf = broker.camera.latestPreviewBuffer(sid)
+                            }
+                        }
+                        val frame = buf
+                        if (frame != null && broker.camera.hasActiveSession(sid)) {
+                            writeCameraFrameHeader(
+                                output,
+                                kind = 1,
+                                w = frame.width,
+                                h = frame.height,
+                                crFirst = if (frame.crFirst) 1 else 0,
+                                bytes = frame.nv21Bytes.size,
+                            )
+                            output.write(frame.nv21Bytes)
+                        } else {
+                            writeCameraFrameHeader(output, kind = 0, w = 0, h = 0, crFirst = 0, bytes = 0)
+                        }
+                        output.flush()
+                    }
+
+                    cmdLine.startsWith("STILL") -> {
+                        val photo = broker.camera.capturePhoto(sid).getOrNull()
+                        if (photo != null && photo.isNotEmpty() && broker.camera.hasActiveSession(sid)) {
+                            writeCameraFrameHeader(output, kind = 2, w = 0, h = 0, crFirst = 0, bytes = photo.size)
+                            output.write(photo)
+                        } else {
+                            writeCameraFrameHeader(output, kind = 0, w = 0, h = 0, crFirst = 0, bytes = 0)
+                        }
+                        output.flush()
+                    }
+
+                    else -> {
+                        writeCameraFrameHeader(output, kind = 0, w = 0, h = 0, crFirst = 0, bytes = 0)
+                        output.flush()
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            // Client closed or server stopped
+        } finally {
+            activeClients.remove(socket)
+            sessionId?.let { sid ->
+                runCatching { broker.close(sid, StopReason.DISCONNECTED) }
+            }
+            runCatching { socket.close() }
+        }
+    }
+
+    private fun writeAsciiLine(output: OutputStream, line: String) {
+        output.write((line + "\n").toByteArray(Charsets.UTF_8))
+        output.flush()
+    }
+
+    private fun writeCameraFrameHeader(
+        output: OutputStream,
+        kind: Int,
+        w: Int,
+        h: Int,
+        crFirst: Int,
+        bytes: Int,
+    ) {
+        val hdr = ByteBuffer.allocate(20).order(ByteOrder.LITTLE_ENDIAN)
+            .putInt(kind)
+            .putInt(w)
+            .putInt(h)
+            .putInt(crFirst)
+            .putInt(bytes)
+            .array()
+        output.write(hdr)
     }
 
     private fun readBoundedLine(input: InputStream, maxBytes: Int): Result<String>? {

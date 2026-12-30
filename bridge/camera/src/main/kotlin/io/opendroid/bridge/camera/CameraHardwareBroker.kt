@@ -19,6 +19,14 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
+data class CameraPreviewBuffer(
+    val width: Int,
+    val height: Int,
+    val crFirst: Boolean,
+    val nv21Bytes: ByteArray,
+    val sequence: Long,
+)
+
 interface HostCameraSource {
     fun hasCameraPermission(): Boolean
     fun enumerateLenses(): List<CameraLensInfo>
@@ -27,6 +35,8 @@ interface HostCameraSource {
         onFrame: (CameraFrameSummary) -> Unit,
         onError: (EngineErrorCode, String) -> Unit,
     ): Result<CameraLensInfo>
+
+    fun latestPreviewBuffer(): CameraPreviewBuffer? = null
 
     suspend fun capturePhoto(): Result<ByteArray>
 
@@ -108,6 +118,12 @@ class CameraHardwareBroker(
 
     fun hasActiveSession(sessionId: String): Boolean = activeSession?.sessionId == sessionId
 
+    fun latestPreviewBuffer(sessionId: String): CameraPreviewBuffer? {
+        val current = activeSession ?: return null
+        if (!acceptingFrames || current.sessionId != sessionId) return null
+        return source.latestPreviewBuffer()
+    }
+
     fun availableLenses(): List<CameraLensInfo> =
         if (source.hasCameraPermission()) source.enumerateLenses() else emptyList()
 
@@ -154,9 +170,11 @@ class CameraHardwareBroker(
                 return@withLock OpenResult.Rejected(EngineErrorCode.UNSUPPORTED, retryable = false, message = statusMessage)
             }
 
+            val requestedCameraId = request.parameters["cameraId"]?.trim()?.takeIf { it.isNotEmpty() }
             val requestedFacing = request.parameters["facing"]
                 ?.let { runCatching { CameraLensFacing.valueOf(it.uppercase()) }.getOrNull() }
-            val chosen = requestedFacing?.let { f -> lenses.firstOrNull { it.facing == f } }
+            val chosen = requestedCameraId?.let { id -> lenses.firstOrNull { it.cameraId == id } }
+                ?: requestedFacing?.let { f -> lenses.firstOrNull { it.facing == f } }
                 ?: lenses.firstOrNull { it.facing == CameraLensFacing.BACK }
                 ?: lenses.first()
 

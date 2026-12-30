@@ -12,3 +12,9 @@ add_subdirectory(
     "${WAYONDROID_STAGED_DIR}/app/src/main/cpp"
     "${CMAKE_CURRENT_BINARY_DIR}/wayondroid-cpp"
 )
+
+# OpenDroid adapter-only JNI helper for pre-boot rootfs extraction so guest HAL/su
+# overlays can be staged cleanly on the very first boot without modifying third_party/wayondroid.
+add_library(opendroid_rootfs SHARED opendroid_rootfs_jni.cpp)
+target_link_libraries(opendroid_rootfs PRIVATE vine_core)
+target_link_options(opendroid_rootfs PRIVATE -Wl,-z,max-page-size=16384)
