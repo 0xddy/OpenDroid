@@ -36,44 +36,80 @@ internal class WayondroidHelperClient(
     private val scope: CoroutineScope,
     private val spawn: () -> Process,
 ) {
+    /**
+     * Per-connection isolated state so an exiting reader/writer from a stale process
+     * can never cancel or wipe pending requests of a newly established connection.
+     */
+    private class ConnectionSession(val process: Process) {
+        val pending = ConcurrentHashMap<String, CompletableDeferred<HelperReply>>()
+        val writeQueue = Channel<String>(Channel.UNLIMITED)
+        val backlog = AtomicInteger(0)
+        val stderrTail = ArrayDeque<String>()
+        var jobs: List<Job> = emptyList()
+
+        fun enqueue(line: String) {
+            backlog.incrementAndGet()
+            if (writeQueue.trySend(line).isFailure) {
+                backlog.decrementAndGet()
+            }
+        }
+
+        fun failAllPending(reason: String) {
+            val keys = pending.keys.toList()
+            for (key in keys) {
+                pending.remove(key)?.complete(HelperReply(false, reason))
+            }
+        }
+
+        fun close(reason: String) {
+            runCatching { process.destroy() }
+            jobs.forEach { it.cancel() }
+            jobs = emptyList()
+            writeQueue.close()
+            backlog.set(0)
+            failAllPending(reason)
+        }
+    }
+
     private val connectLock = Mutex()
     private val nextId = AtomicLong(1L)
-    private val pending = ConcurrentHashMap<String, CompletableDeferred<HelperReply>>()
-    private val writeQueue = Channel<String>(Channel.UNLIMITED)
-    private val backlog = AtomicInteger(0)
-    private val stderrTail = ArrayDeque<String>()
     private val eventFlow = MutableSharedFlow<HelperEvent>(extraBufferCapacity = 256)
     private val stateFlow = MutableStateFlow<HelperConnectionState>(HelperConnectionState.Idle)
 
     @Volatile
-    private var process: Process? = null
-    private var jobs: List<Job> = emptyList()
+    private var activeSession: ConnectionSession? = null
 
     val events: SharedFlow<HelperEvent> = eventFlow.asSharedFlow()
     val state: StateFlow<HelperConnectionState> = stateFlow.asStateFlow()
-    val isReady: Boolean get() = stateFlow.value is HelperConnectionState.Ready && process?.isAlive == true
+    val isReady: Boolean
+        get() {
+            val session = activeSession ?: return false
+            return stateFlow.value is HelperConnectionState.Ready && session.process.isAlive
+        }
 
     suspend fun connect(timeoutMs: Long = 30_000L): HelperConnectionState = connectLock.withLock {
-        if (stateFlow.value is HelperConnectionState.Ready && process?.isAlive == true) {
+        val existing = activeSession
+        if (existing != null && stateFlow.value is HelperConnectionState.Ready && existing.process.isAlive) {
             return@withLock stateFlow.value
         }
-        teardown()
+        teardownActiveLocked("重新建立连接")
         stateFlow.value = HelperConnectionState.Starting
 
         val proc = try {
             spawn()
         } catch (e: IOException) {
-            return@withLock fail("无法启动 Wayondroid 免 Root 进程：${e.message}")
+            return@withLock failLocked("无法启动 Wayondroid 免 Root 进程：${e.message}")
         } catch (e: SecurityException) {
-            return@withLock fail("系统拒绝启动 Wayondroid 免 Root 进程：${e.message}")
+            return@withLock failLocked("系统拒绝启动 Wayondroid 免 Root 进程：${e.message}")
         }
 
-        process = proc
+        val session = ConnectionSession(proc)
+        activeSession = session
         val readyGate = CompletableDeferred<Unit>()
-        jobs = listOf(
-            scope.launch(Dispatchers.IO) { readLoop(proc, readyGate) },
-            scope.launch(Dispatchers.IO) { drainErrors(proc) },
-            scope.launch(Dispatchers.IO) { writeLoop(proc) },
+        session.jobs = listOf(
+            scope.launch(Dispatchers.IO) { readLoop(session, readyGate) },
+            scope.launch(Dispatchers.IO) { drainErrors(session) },
+            scope.launch(Dispatchers.IO) { writeLoop(session) },
         )
 
         val ready = withTimeoutOrNull(timeoutMs) {
@@ -86,68 +122,74 @@ internal class WayondroidHelperClient(
         } ?: false
 
         if (!ready) {
-            val reason = if (!proc.isAlive) failureText(proc) else "等待免 Root 引擎就绪超时"
-            proc.destroy()
-            return@withLock fail(reason)
+            val reason = if (!proc.isAlive) failureText(session) else "等待免 Root 引擎就绪超时"
+            teardownActiveLocked(reason)
+            return@withLock failLocked(reason)
         }
 
-        val hello = rawRequest("hello", emptyList(), 10_000L)
+        val hello = rawRequest(session, "hello", emptyList(), 10_000L)
         val uid = WayondroidHelperProtocol.parseKeyValues(hello.payload)["uid"]?.toIntOrNull()
         if (!hello.ok || uid == null) {
-            proc.destroy()
-            return@withLock fail("免 Root 引擎握手失败：${hello.payload}")
+            val reason = "免 Root 引擎握手失败：${hello.payload}"
+            teardownActiveLocked(reason)
+            return@withLock failLocked(reason)
         }
         stateFlow.value = HelperConnectionState.Ready(uid)
         stateFlow.value
     }
 
     suspend fun request(command: String, vararg args: String, timeoutMs: Long = 20_000L): HelperReply {
-        if (!isReady) return HelperReply(false, "Wayondroid 免 Root 引擎尚未就绪")
-        return rawRequest(command, args.toList(), timeoutMs)
+        val session = activeSession
+        if (session == null || stateFlow.value !is HelperConnectionState.Ready || !session.process.isAlive) {
+            return HelperReply(false, "Wayondroid 免 Root 引擎尚未就绪")
+        }
+        return rawRequest(session, command, args.toList(), timeoutMs)
     }
 
     fun send(command: String, vararg args: String, droppable: Boolean = false) {
-        if (!isReady) return
-        if (droppable && backlog.get() > MAX_BACKLOG) return
-        enqueue(WayondroidHelperProtocol.encodeRequest("-", command, args.toList()))
+        val session = activeSession ?: return
+        if (stateFlow.value !is HelperConnectionState.Ready || !session.process.isAlive) return
+        if (droppable && session.backlog.get() > MAX_BACKLOG) return
+        session.enqueue(WayondroidHelperProtocol.encodeRequest("-", command, args.toList()))
     }
 
     suspend fun shutdown() {
-        if (isReady) {
-            rawRequest("quit", emptyList(), 8_000L)
+        val session = activeSession
+        if (session != null && stateFlow.value is HelperConnectionState.Ready && session.process.isAlive) {
+            rawRequest(session, "quit", emptyList(), 8_000L)
         }
         delay(100L)
-        connectLock.withLock { teardown() }
-        stateFlow.value = HelperConnectionState.Idle
+        connectLock.withLock {
+            teardownActiveLocked("免 Root 引擎已关闭")
+            stateFlow.value = HelperConnectionState.Idle
+        }
     }
 
-    private suspend fun rawRequest(command: String, args: List<String>, timeoutMs: Long): HelperReply {
+    private suspend fun rawRequest(
+        session: ConnectionSession,
+        command: String,
+        args: List<String>,
+        timeoutMs: Long,
+    ): HelperReply {
         val id = nextId.getAndIncrement().toString()
         val deferred = CompletableDeferred<HelperReply>()
-        pending[id] = deferred
-        enqueue(WayondroidHelperProtocol.encodeRequest(id, command, args))
+        session.pending[id] = deferred
+        session.enqueue(WayondroidHelperProtocol.encodeRequest(id, command, args))
         val reply = withTimeoutOrNull(timeoutMs) { deferred.await() }
-        pending.remove(id)
+        session.pending.remove(id)
         return reply ?: HelperReply(false, "免 Root 引擎命令超时（$command）")
     }
 
-    private fun enqueue(line: String) {
-        backlog.incrementAndGet()
-        if (writeQueue.trySend(line).isFailure) {
-            backlog.decrementAndGet()
-        }
-    }
-
-    private fun readLoop(proc: Process, readyGate: CompletableDeferred<Unit>) {
+    private fun readLoop(session: ConnectionSession, readyGate: CompletableDeferred<Unit>) {
         try {
-            proc.inputStream.bufferedReader().useLines { lines ->
+            session.process.inputStream.bufferedReader().useLines { lines ->
                 for (line in lines) {
                     when (val msg = WayondroidHelperProtocol.parseLine(line)) {
-                        is HelperMessage.Reply -> pending.remove(msg.id)?.complete(msg.reply)
+                        is HelperMessage.Reply -> session.pending.remove(msg.id)?.complete(msg.reply)
                         is HelperMessage.Event -> {
                             if (msg.event.name == "ready") {
                                 readyGate.complete(Unit)
-                            } else {
+                            } else if (activeSession === session) {
                                 eventFlow.tryEmit(msg.event)
                             }
                         }
@@ -159,25 +201,22 @@ internal class WayondroidHelperClient(
             // Handled as process exit below
         }
 
-        val reason = failureText(proc)
+        val reason = failureText(session)
         readyGate.completeExceptionally(IOException(reason))
-        for ((_, deferred) in pending) {
-            deferred.complete(HelperReply(false, reason))
-        }
-        pending.clear()
-        if (process === proc && stateFlow.value is HelperConnectionState.Ready) {
+        session.failAllPending(reason)
+        if (activeSession === session && stateFlow.value is HelperConnectionState.Ready) {
             eventFlow.tryEmit(HelperEvent("helper_exit", listOf(reason)))
             stateFlow.value = HelperConnectionState.Failed(reason)
         }
     }
 
-    private fun drainErrors(proc: Process) {
+    private fun drainErrors(session: ConnectionSession) {
         try {
-            proc.errorStream.bufferedReader().useLines { lines ->
+            session.process.errorStream.bufferedReader().useLines { lines ->
                 for (line in lines) {
-                    synchronized(stderrTail) {
-                        stderrTail.addLast(line)
-                        while (stderrTail.size > 16) stderrTail.removeFirst()
+                    synchronized(session.stderrTail) {
+                        session.stderrTail.addLast(line)
+                        while (session.stderrTail.size > 16) session.stderrTail.removeFirst()
                     }
                 }
             }
@@ -186,11 +225,11 @@ internal class WayondroidHelperClient(
         }
     }
 
-    private suspend fun writeLoop(proc: Process) {
-        val out = proc.outputStream
+    private suspend fun writeLoop(session: ConnectionSession) {
+        val out = session.process.outputStream
         try {
-            for (line in writeQueue) {
-                backlog.decrementAndGet()
+            for (line in session.writeQueue) {
+                session.backlog.decrementAndGet()
                 out.write((line + "\n").toByteArray(Charsets.UTF_8))
                 out.flush()
             }
@@ -199,12 +238,13 @@ internal class WayondroidHelperClient(
         }
     }
 
-    private fun failureText(proc: Process): String {
+    private fun failureText(session: ConnectionSession): String {
+        val proc = session.process
         val exitCode = runCatching {
             proc.waitFor(1, TimeUnit.SECONDS)
             if (proc.isAlive) null else proc.exitValue()
         }.getOrNull()
-        val tail = synchronized(stderrTail) { stderrTail.takeLast(4).joinToString(" ").trim() }
+        val tail = synchronized(session.stderrTail) { session.stderrTail.takeLast(4).joinToString(" ").trim() }
         return when {
             tail.isNotEmpty() -> "免 Root 引擎退出：$tail"
             exitCode != null -> "免 Root 引擎异常退出（exit=$exitCode）"
@@ -212,26 +252,16 @@ internal class WayondroidHelperClient(
         }
     }
 
-    private fun fail(reason: String): HelperConnectionState {
-        process = null
+    private fun failLocked(reason: String): HelperConnectionState {
         val failed = HelperConnectionState.Failed(reason)
         stateFlow.value = failed
         return failed
     }
 
-    private fun teardown() {
-        process?.let { runCatching { it.destroy() } }
-        process = null
-        jobs.forEach { it.cancel() }
-        jobs = emptyList()
-        for ((_, deferred) in pending) {
-            deferred.complete(HelperReply(false, "免 Root 引擎已关闭"))
-        }
-        pending.clear()
-        while (writeQueue.tryReceive().isSuccess) {
-            backlog.set(0)
-        }
-        synchronized(stderrTail) { stderrTail.clear() }
+    private fun teardownActiveLocked(reason: String) {
+        val session = activeSession
+        activeSession = null
+        session?.close(reason)
     }
 
     companion object {

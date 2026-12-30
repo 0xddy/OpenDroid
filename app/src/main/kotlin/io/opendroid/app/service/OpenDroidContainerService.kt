@@ -24,20 +24,20 @@ class OpenDroidContainerService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
+        if (intent == null || intent.action == ACTION_STOP) {
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             return START_NOT_STICKY
         }
-        val title = intent?.getStringExtra(EXTRA_TITLE) ?: "OpenDroid 容器正在运行"
-        val subtitle = intent?.getStringExtra(EXTRA_SUBTITLE) ?: "点击返回容器画面，停止容器后将保留全部数据"
+        val title = intent.getStringExtra(EXTRA_TITLE) ?: "OpenDroid 容器正在运行"
+        val subtitle = intent.getStringExtra(EXTRA_SUBTITLE) ?: "点击返回容器画面，停止容器后将保留全部数据"
         val notification = buildNotification(title, subtitle)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         } else {
             startForeground(NOTIFICATION_ID, notification)
         }
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     private fun ensureChannel() {

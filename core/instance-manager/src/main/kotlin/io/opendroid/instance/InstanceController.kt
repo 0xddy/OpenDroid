@@ -4,6 +4,8 @@ import io.opendroid.engine.api.EngineCapabilities
 import io.opendroid.engine.api.EngineExecResult
 import io.opendroid.engine.api.TouchAction
 import io.opendroid.engine.api.TouchContact
+import io.opendroid.image.ImageCheckResult
+import java.io.File
 import kotlinx.coroutines.flow.StateFlow
 
 /**
@@ -18,9 +20,11 @@ interface InstanceController {
 
     suspend fun loadExistingInstances()
 
+    suspend fun inspectImage(vromFile: File): ImageCheckResult
+
     suspend fun submit(command: InstanceCommand): OperationReceipt
 
-    suspend fun sendTouch(
+    fun sendTouch(
         instanceId: String,
         action: TouchAction,
         actionIndex: Int,
@@ -29,9 +33,9 @@ interface InstanceController {
 
     suspend fun pressKey(instanceId: String, keyCode: Int)
 
-    suspend fun sendKey(instanceId: String, keyCode: Int, down: Boolean)
+    fun sendKey(instanceId: String, keyCode: Int, down: Boolean)
 
-    suspend fun sendText(instanceId: String, text: String)
+    fun sendText(instanceId: String, text: String)
 
     suspend fun execInGuest(
         instanceId: String,
@@ -39,7 +43,14 @@ interface InstanceController {
         timeoutMs: Long = 10_000L,
     ): EngineExecResult
 
-    suspend fun diagnostics(instanceId: String): String
+    suspend fun estimateInstanceSizeBytes(instanceId: String): Long
+
+    fun buildSanitizedReport(
+        hostInfo: SanitizedDiagnosticHostInfo,
+        instanceId: String? = null,
+    ): SanitizedDiagnosticReport
+
+    suspend fun rawDebugDiagnostics(instanceId: String): String
 
     fun displayBufferPath(instanceId: String): String?
 }

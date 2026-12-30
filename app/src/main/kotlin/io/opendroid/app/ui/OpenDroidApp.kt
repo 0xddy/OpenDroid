@@ -27,6 +27,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Info
@@ -72,12 +73,14 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.opendroid.app.BuildConfig
 import io.opendroid.app.HostCompatibilityReport
 import io.opendroid.app.OpenDroidViewModel
+import io.opendroid.app.VromPreviewState
 import io.opendroid.engine.api.TouchAction
 import io.opendroid.engine.api.TouchContact
 import io.opendroid.instance.BootStage
 import io.opendroid.instance.InstanceState
 import io.opendroid.instance.InstanceStatus
 import io.opendroid.permission.HardwareSharePolicy
+import java.util.Locale
 import kotlinx.coroutines.delay
 
 sealed interface Screen {
@@ -111,7 +114,7 @@ fun OpenDroidRoot(
                 onOpenDetail = { currentScreen = Screen.Detail(it) },
                 onOpenDisplay = { currentScreen = Screen.Display(it) },
                 onOpenAbout = {
-                    vm.loadDiagnostics(null)
+                    vm.loadSanitizedReport(null)
                     currentScreen = Screen.About
                 },
             )
@@ -127,6 +130,7 @@ fun OpenDroidRoot(
                 vm = vm,
                 instanceId = screen.instanceId,
                 onBack = { currentScreen = Screen.Home },
+                onOpenDetail = { currentScreen = Screen.Detail(screen.instanceId) },
             )
 
             is Screen.About -> AboutScreen(
@@ -148,11 +152,12 @@ private fun HomeScreen(
     val compat by vm.compatibility.collectAsStateWithLifecycle()
     val instances by vm.instances.collectAsStateWithLifecycle()
     val localVroms by vm.localVroms.collectAsStateWithLifecycle()
+    val vromPreview by vm.vromPreview.collectAsStateWithLifecycle()
     val banner by vm.bannerMessage.collectAsStateWithLifecycle()
 
     val pickVrom = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
-            vm.importFromDocumentUri(uri)
+            vm.inspectDocumentUri(uri)
         }
     }
 
@@ -196,11 +201,28 @@ private fun HomeScreen(
 
             CompatibilityCard(compat = compat, engineCommitShort = vm.capabilities.engineCommitShort)
 
+            // R01: Image inspection preview card shown before creating an instance
+            vromPreview?.let { preview ->
+                VromPreviewCard(
+                    preview = preview,
+                    onConfirmCreate = { autoStart ->
+                        vm.confirmPendingVromImport(autoStart = autoStart) { newId ->
+                            if (autoStart) onOpenDisplay(newId) else onOpenDetail(newId)
+                        }
+                    },
+                    onReselect = {
+                        vm.cancelVromPreview()
+                        pickVrom.launch(arrayOf("*/*"))
+                    },
+                    onDismiss = { vm.cancelVromPreview() },
+                )
+            }
+
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("导入 Android 13 镜像（.vrom）", style = MaterialTheme.typography.titleMedium)
                     Text(
-                        "支持离线导入 64 位 Waydroid LineageOS 20（VANILLA）镜像。停机后将保留全部应用与数据。",
+                        "支持离线导入 64 位 Waydroid LineageOS 20（VANILLA）镜像。导入前会校验版本、架构与空间需求；停机后将保留全部应用与数据。",
                         style = MaterialTheme.typography.bodySmall,
                     )
                     Button(
@@ -208,11 +230,11 @@ private fun HomeScreen(
                         enabled = compat.isCompatible,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text("从文件选择器导入 .vrom 镜像")
+                        Text("从文件选择器选择 .vrom 镜像")
                     }
                     if (localVroms.isNotEmpty()) {
                         Spacer(Modifier.height(4.dp))
-                        Text("已发现本地镜像（一键创建并启动）：", style = MaterialTheme.typography.labelLarge)
+                        Text("已发现本地镜像：", style = MaterialTheme.typography.labelLarge)
                         for (file in localVroms) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -222,19 +244,15 @@ private fun HomeScreen(
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(file.name, fontWeight = FontWeight.Medium)
                                     Text(
-                                        "${file.length() / (1024 * 1024)} MB · ${file.parentFile?.name.orEmpty()}",
+                                        "${formatBytes(file.length())} · ${file.parentFile?.name.orEmpty()}",
                                         style = MaterialTheme.typography.bodySmall,
                                     )
                                 }
                                 OutlinedButton(
-                                    onClick = {
-                                        vm.importLocalVrom(file, autoStart = true) { newId ->
-                                            onOpenDisplay(newId)
-                                        }
-                                    },
+                                    onClick = { vm.inspectLocalVrom(file) },
                                     enabled = compat.isCompatible,
                                 ) {
-                                    Text("导入并启动")
+                                    Text("校验预览")
                                 }
                             }
                         }
@@ -246,7 +264,7 @@ private fun HomeScreen(
             if (instances.isEmpty()) {
                 Card(modifier = Modifier.fillMaxWidth()) {
                     Text(
-                        "暂无实例。请先导入本地 .vrom 镜像以创建首个 Android 13 容器。",
+                        "暂无实例。请先选择本地 .vrom 镜像并确认校验信息以创建 Android 13 容器。",
                         modifier = Modifier.padding(16.dp),
                         style = MaterialTheme.typography.bodyMedium,
                     )
@@ -263,6 +281,76 @@ private fun HomeScreen(
                         onStop = { vm.stopInstance(inst.instanceId) },
                         onDetail = { onOpenDetail(inst.instanceId) },
                     )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun VromPreviewCard(
+    preview: VromPreviewState,
+    onConfirmCreate: (autoStart: Boolean) -> Unit,
+    onReselect: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    when (preview) {
+        is VromPreviewState.Inspecting -> {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("正在校验镜像并计算 SHA-256…", fontWeight = FontWeight.Bold)
+                        Text(preview.displayLabel, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+        }
+
+        is VromPreviewState.Valid -> {
+            val ins = preview.inspection
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("镜像校验通过（R01 预览）", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text("镜像名称：${ins.manifest.displayName}")
+                    Text("容器系统：Android ${ins.manifest.androidVersion} (API ${ins.manifest.apiLevel}) · 类型：${ins.manifest.kind}")
+                    Text("支持架构：${ins.manifest.supportedAbis.joinToString()}")
+                    Text("来源：${preview.sourceLabel}")
+                    Text("镜像体积：${formatBytes(ins.fileSizeBytes)} · 预计展开：${formatBytes(ins.estimatedUnpackBytes)}")
+                    Text("所需可用空间：至少 ${formatBytes(ins.requiredFreeBytes)}")
+                    Text("镜像 SHA-256：${ins.archiveSha256.take(24)}…", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = { onConfirmCreate(true) }) { Text("创建并启动") }
+                        OutlinedButton(onClick = { onConfirmCreate(false) }) { Text("仅创建实例") }
+                        TextButton(onClick = onDismiss) { Text("取消") }
+                    }
+                }
+            }
+        }
+
+        is VromPreviewState.Invalid -> {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("镜像校验未通过（原始文件已保留）", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text("文件：${preview.displayLabel}", style = MaterialTheme.typography.bodySmall)
+                    Text(preview.reason, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = onReselect) { Text("重新选择镜像") }
+                        TextButton(onClick = onDismiss) { Text("关闭") }
+                    }
                 }
             }
         }
@@ -288,7 +376,7 @@ private fun CompatibilityCard(compat: HostCompatibilityReport, engineCommitShort
             )
             Text("机型：${compat.deviceModel} · Android ${compat.androidRelease} (API ${compat.apiLevel})")
             Text("架构：${compat.supportedAbis.joinToString()} · 内存页：${compat.pageSizeBytes / 1024} KB")
-            Text("可用存储：${compat.freeStorageBytes / (1024 * 1024)} MB · 引擎：Wayondroid ($engineCommitShort)")
+            Text("可用存储：${formatBytes(compat.freeStorageBytes)} · 引擎：Wayondroid ($engineCommitShort)")
             if (compat.pageSizeBytes != 4096) {
                 Text("当前镜像仅支持 4 KB 内存页，请更换兼容镜像。", color = MaterialTheme.colorScheme.error)
             }
@@ -321,7 +409,7 @@ private fun InstanceSummaryCard(
                 Text(statusLabel(state.status), fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
             }
             Text(
-                "渲染方式：软件渲染 · 硬件共享：${shareSummary(state.hardwareShares)}",
+                "渲染方式：软件渲染 · 硬件共享：${shareSummary(state.hardwareShares)} · Root：${if (state.containerRootEnabled) "开" else "关"}",
                 style = MaterialTheme.typography.bodySmall,
             )
             if (state.stageMessage.isNotBlank()) {
@@ -341,6 +429,8 @@ private fun InstanceSummaryCard(
                         Text("进入画面")
                     }
                     OutlinedButton(onClick = onStop) { Text("停止") }
+                } else if (state.status == InstanceStatus.STOPPING) {
+                    OutlinedButton(onClick = onStop) { Text("重试停止") }
                 } else {
                     Button(
                         onClick = onStart,
@@ -366,21 +456,46 @@ private fun InstanceDetailScreen(
     onOpenDisplay: () -> Unit,
 ) {
     val state by vm.controller.observe(instanceId).collectAsStateWithLifecycle()
-    val diagnostics by vm.diagnosticsText.collectAsStateWithLifecycle()
-    var showDeleteConfirm by remember { mutableStateOf(false) }
+    val sanitizedReport by vm.sanitizedReportText.collectAsStateWithLifecycle()
+    val rawDebugLog by vm.rawDebugLogText.collectAsStateWithLifecycle()
+    val localApks by vm.localApks.collectAsStateWithLifecycle()
+    val isInstallingApk by vm.isInstallingApk.collectAsStateWithLifecycle()
+    val deleteEstimateBytes by vm.deleteEstimateBytes.collectAsStateWithLifecycle()
+    val banner by vm.bannerMessage.collectAsStateWithLifecycle()
 
-    LaunchedEffect(instanceId) {
-        vm.loadDiagnostics(instanceId)
+    var showDeleteConfirm by remember { mutableStateOf(false) }
+    var showRawDebug by remember { mutableStateOf(false) }
+
+    val pickApk = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            vm.installApkFromUri(instanceId, uri)
+        }
+    }
+
+    val exportReport = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+        if (uri != null) {
+            vm.exportSanitizedReport(uri)
+        }
+    }
+
+    LaunchedEffect(instanceId, state.status, state.bootCompleted) {
+        vm.loadSanitizedReport(instanceId)
+        if (state.isActive && state.bootCompleted) {
+            vm.refreshInstalledApps(instanceId)
+        }
     }
 
     if (showDeleteConfirm) {
+        val estimateLabel = deleteEstimateBytes?.let(::formatBytes) ?: "正在计算…"
         AlertDialog(
             onDismissRequest = { showDeleteConfirm = false },
             title = { Text("确认删除实例？") },
             text = {
                 Text(
-                    "即将永久清除实例「${state.metadata?.name ?: instanceId}」的私有数据（不可恢复）。" +
-                        "外部原始 .vrom 镜像文件将被保留，不受影响。",
+                    "实例名称：${state.metadata?.name ?: instanceId}\n" +
+                        "预计释放空间：$estimateLabel\n\n" +
+                        "此操作将永久清除容器私有目录与全部应用数据（不可恢复）。\n" +
+                        "外部原始 .vrom 镜像文件将被完整保留，不受影响。",
                 )
             },
             confirmButton = {
@@ -390,7 +505,7 @@ private fun InstanceDetailScreen(
                         vm.deleteInstance(instanceId) { onBack() }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-                ) { Text("确认删除") }
+                ) { Text("确认永久删除") }
             },
             dismissButton = {
                 TextButton(onClick = { showDeleteConfirm = false }) { Text("取消") }
@@ -418,6 +533,21 @@ private fun InstanceDetailScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            if (!banner.isNullOrBlank()) {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(banner.orEmpty(), modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                        TextButton(onClick = { vm.clearBanner() }) { Text("知道了") }
+                    }
+                }
+            }
+
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(state.metadata?.name ?: instanceId, style = MaterialTheme.typography.titleMedium)
@@ -426,22 +556,144 @@ private fun InstanceDetailScreen(
                     Text("镜像摘要：${state.metadata?.imageSha256?.take(16) ?: "-"}")
                     Text("数据格式版本：v${state.metadata?.instanceFormatVersion ?: 1}")
                     Text("引擎基线：Wayondroid (${vm.capabilities.engineCommitShort})")
+                    if (!state.errorMessage.isNullOrBlank()) {
+                        Text(
+                            "错误说明：${state.errorMessage}",
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
                 }
             }
 
+            // R03: APK Import, Install & Installed Guest Apps
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("容器内 Root 授权（R04）", style = MaterialTheme.typography.titleMedium)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text("允许容器内按应用申请 Root（默认关闭）", modifier = Modifier.weight(1f))
+                        Text("容器测试应用（R03）", style = MaterialTheme.typography.titleMedium)
+                        if (state.isActive && state.bootCompleted) {
+                            TextButton(onClick = { vm.refreshInstalledApps(instanceId) }) { Text("刷新") }
+                        }
+                    }
+                    if (!state.isActive || !state.bootCompleted) {
+                        Text(
+                            "请先启动容器并等待系统服务就绪后，再导入安装 APK 或查看已安装应用。",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    } else {
+                        Button(
+                            onClick = { pickApk.launch(arrayOf("application/vnd.android.package-archive", "*/*")) },
+                            enabled = !isInstallingApk,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(if (isInstallingApk) "正在安装 APK…" else "从文件选择器导入并安装 APK")
+                        }
+                        if (localApks.isNotEmpty()) {
+                            Text("本地目录 APK：", style = MaterialTheme.typography.labelLarge)
+                            for (apk in localApks) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(apk.name, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                                    OutlinedButton(
+                                        onClick = {
+                                            vm.installLocalApk(instanceId, apk, launchAfterInstall = true) {
+                                                onOpenDisplay()
+                                            }
+                                        },
+                                        enabled = !isInstallingApk,
+                                    ) { Text("安装并打开") }
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Text("已安装的第三方应用（${state.installedApps.size}）：", style = MaterialTheme.typography.labelLarge)
+                        if (state.installedApps.isEmpty()) {
+                            Text("暂未发现第三方应用，请导入测试 APK。", style = MaterialTheme.typography.bodySmall)
+                        } else {
+                            for (appInfo in state.installedApps) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(appInfo.label, fontWeight = FontWeight.Medium)
+                                        Text(appInfo.packageName, style = MaterialTheme.typography.bodySmall)
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            vm.launchGuestApp(instanceId, appInfo.packageName) {
+                                                onOpenDisplay()
+                                            }
+                                        },
+                                    ) { Text("启动") }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // R04: Container Root Policy & Grants
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("容器内 Root 授权（R04）", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "默认关闭；开启后须重启容器方生效，且仅限本次运行有效（停机或升级后自动失效）。容器内 Root 无法绕过宿主真机硬件开关。注：当前已启用策略与按运行授权管控，容器内 su 守护桥将在后续迭代接入。",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("允许容器内按应用申请 Root", modifier = Modifier.weight(1f))
                         Switch(
                             checked = state.containerRootEnabled,
                             onCheckedChange = { vm.setContainerRoot(instanceId, it) },
                         )
+                    }
+                    if (state.containerRootPendingRestart) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "配置已变更，需重启实例后生效",
+                                color = MaterialTheme.colorScheme.error,
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.weight(1f),
+                            )
+                            OutlinedButton(onClick = { vm.restartInstance(instanceId) { onOpenDisplay() } }) {
+                                Text("立即重启")
+                            }
+                        }
+                    }
+                    if (state.activeRootGrants.isNotEmpty()) {
+                        Text("本次运行已授权应用：", style = MaterialTheme.typography.labelLarge)
+                        for (grant in state.activeRootGrants) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(grant.packageName, fontWeight = FontWeight.Medium)
+                                    Text("UID ${grant.containerUid} · ${grant.scope}", style = MaterialTheme.typography.bodySmall)
+                                }
+                                TextButton(onClick = { vm.revokeRootGrant(instanceId, grant) }) {
+                                    Text("撤销", color = MaterialTheme.colorScheme.error)
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -475,13 +727,18 @@ private fun InstanceDetailScreen(
                 if (state.isActive) {
                     Button(onClick = onOpenDisplay) { Text("进入运行界面") }
                     OutlinedButton(onClick = { vm.stopInstance(instanceId) }) { Text("停止容器") }
+                } else if (state.status == InstanceStatus.STOPPING) {
+                    OutlinedButton(onClick = { vm.stopInstance(instanceId) }) { Text("重试停止") }
                 } else {
                     Button(onClick = {
                         vm.startInstance(instanceId)
                         onOpenDisplay()
                     }) { Text("启动容器") }
                     OutlinedButton(
-                        onClick = { showDeleteConfirm = true },
+                        onClick = {
+                            vm.loadDeleteEstimate(instanceId)
+                            showDeleteConfirm = true
+                        },
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
                     ) {
                         Icon(Icons.Filled.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -491,21 +748,45 @@ private fun InstanceDetailScreen(
                 }
             }
 
+            // R10: Strictly Allowlisted Sanitized Report Preview + User-Confirmed Export
             Card(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text("实例诊断日志", style = MaterialTheme.typography.titleSmall)
-                        TextButton(onClick = { vm.loadDiagnostics(instanceId) }) { Text("刷新") }
+                        Text("脱敏诊断报告预览（R10）", style = MaterialTheme.typography.titleSmall)
+                        Row {
+                            TextButton(onClick = { vm.loadSanitizedReport(instanceId) }) { Text("刷新") }
+                            TextButton(
+                                onClick = {
+                                    vm.loadSanitizedReport(instanceId)
+                                    exportReport.launch("opendroid-diagnostic-${vm.capabilities.engineCommitShort}.txt")
+                                },
+                            ) { Text("确认导出") }
+                        }
                     }
                     Text(
-                        diagnostics.ifBlank { "正在加载诊断信息…" },
+                        sanitizedReport.ifBlank { "正在生成脱敏报告…" },
                         fontFamily = FontFamily.Monospace,
                         style = MaterialTheme.typography.bodySmall,
                     )
+                    TextButton(
+                        onClick = {
+                            showRawDebug = !showRawDebug
+                            if (showRawDebug) vm.loadRawDebugLog(instanceId)
+                        },
+                    ) {
+                        Text(if (showRawDebug) "隐藏本地调试日志" else "查看本地原始调试日志（仅限本机，不随报告导出）")
+                    }
+                    if (showRawDebug) {
+                        Text(
+                            rawDebugLog.ifBlank { "暂无引擎调试输出" },
+                            fontFamily = FontFamily.Monospace,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
                 }
             }
         }
@@ -529,6 +810,7 @@ private fun ContainerDisplayScreen(
     vm: OpenDroidViewModel,
     instanceId: String,
     onBack: () -> Unit,
+    onOpenDetail: () -> Unit,
 ) {
     val state by vm.controller.observe(instanceId).collectAsStateWithLifecycle()
     val displaySession = remember(instanceId) { vm.createDisplaySession() }
@@ -536,7 +818,7 @@ private fun ContainerDisplayScreen(
     var guestHeight by remember { mutableIntStateOf(0) }
     var guestFrames by remember { mutableLongStateOf(0L) }
     var showOverlayDiag by remember { mutableStateOf(false) }
-    val diagnostics by vm.diagnosticsText.collectAsStateWithLifecycle()
+    val rawDebugLog by vm.rawDebugLogText.collectAsStateWithLifecycle()
 
     DisposableEffect(instanceId) {
         onDispose { displaySession.close() }
@@ -545,32 +827,36 @@ private fun ContainerDisplayScreen(
     LaunchedEffect(instanceId, state.isActive, state.activeRunId) {
         var opened = false
         var firstFrameMarked = false
-        while (true) {
-            if (state.isActive) {
-                val fbPath = vm.controller.displayBufferPath(instanceId)
-                if (!opened && !fbPath.isNullOrBlank()) {
-                    opened = displaySession.open(fbPath, state.metadata?.refreshHz ?: 60)
-                }
-                if (opened) {
-                    val stats = displaySession.pollStats()
-                    if (stats.width > 0 && stats.height > 0) {
-                        guestWidth = stats.width
-                        guestHeight = stats.height
+        try {
+            while (true) {
+                if (state.isActive) {
+                    val fbPath = vm.controller.displayBufferPath(instanceId)
+                    if (!opened && !fbPath.isNullOrBlank()) {
+                        opened = displaySession.open(fbPath, state.metadata?.refreshHz ?: 60)
                     }
-                    guestFrames = stats.guestFrames
-                    if (stats.guestFrames > 0L && !firstFrameMarked) {
-                        firstFrameMarked = true
-                        state.activeRunId?.let { runId ->
-                            vm.markFirstFrame(instanceId, runId)
+                    if (opened) {
+                        val stats = displaySession.pollStats()
+                        if (stats.width > 0 && stats.height > 0) {
+                            guestWidth = stats.width
+                            guestHeight = stats.height
+                        }
+                        guestFrames = stats.guestFrames
+                        if (stats.guestFrames > 0L && !firstFrameMarked) {
+                            firstFrameMarked = true
+                            state.activeRunId?.let { runId ->
+                                vm.markFirstFrame(instanceId, runId)
+                            }
                         }
                     }
+                } else if (opened) {
+                    displaySession.close()
+                    opened = false
+                    guestFrames = 0L
                 }
-            } else if (opened) {
-                displaySession.close()
-                opened = false
-                guestFrames = 0L
+                delay(if (opened) 400L else 500L)
             }
-            delay(if (opened) 400L else 500L)
+        } finally {
+            displaySession.close()
         }
     }
 
@@ -632,16 +918,16 @@ private fun ContainerDisplayScreen(
                         OutlinedButton(
                             onClick = {
                                 showOverlayDiag = !showOverlayDiag
-                                if (showOverlayDiag) vm.loadDiagnostics(instanceId)
+                                if (showOverlayDiag) vm.loadRawDebugLog(instanceId)
                             },
-                        ) { Text(if (showOverlayDiag) "隐藏诊断" else "查看实时诊断") }
+                        ) { Text(if (showOverlayDiag) "隐藏调试" else "查看实时调试") }
                         if (!state.isActive) {
                             Button(onClick = { vm.startInstance(instanceId) }) { Text("重新启动") }
                         }
                     }
                     if (showOverlayDiag) {
                         Text(
-                            text = diagnostics.takeLast(1600),
+                            text = rawDebugLog.takeLast(1600).ifBlank { "正在读取引擎调试输出…" },
                             color = Color(0xFFB9F6CA),
                             fontFamily = FontFamily.Monospace,
                             style = MaterialTheme.typography.bodySmall,
@@ -662,7 +948,7 @@ private fun ContainerDisplayScreen(
                 .fillMaxWidth()
                 .height(64.dp)
                 .background(Color(0xEE181818))
-                .padding(horizontal = 8.dp),
+                .padding(horizontal = 4.dp),
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -672,11 +958,14 @@ private fun ContainerDisplayScreen(
             IconButton(onClick = { vm.pressKey(instanceId, KeyEvent.KEYCODE_HOME) }) {
                 Icon(Icons.Filled.Home, contentDescription = "容器主页", tint = Color.White)
             }
+            IconButton(onClick = onOpenDetail) {
+                Icon(Icons.Filled.Apps, contentDescription = "应用与详情", tint = Color.White)
+            }
             TextButton(onClick = { vm.revokeAllHardwareShares(instanceId) }) {
                 Icon(Icons.Filled.Security, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(4.dp))
                 Text(
-                    if (state.hardwareShares.activeChannels().isEmpty()) "无共享" else "停止共享",
+                    if (state.hardwareShares.activeChannels().isEmpty()) "无共享" else "停共享",
                     color = Color.White,
                 )
             }
@@ -748,7 +1037,15 @@ private fun AboutScreen(
     vm: OpenDroidViewModel,
     onBack: () -> Unit,
 ) {
-    val diagnostics by vm.diagnosticsText.collectAsStateWithLifecycle()
+    val sanitizedReport by vm.sanitizedReportText.collectAsStateWithLifecycle()
+    val banner by vm.bannerMessage.collectAsStateWithLifecycle()
+
+    val exportReport = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+        if (uri != null) {
+            vm.exportSanitizedReport(uri)
+        }
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
@@ -769,6 +1066,21 @@ private fun AboutScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            if (!banner.isNullOrBlank()) {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(banner.orEmpty(), modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                        TextButton(onClick = { vm.clearBanner() }) { Text("知道了") }
+                    }
+                }
+            }
+
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text("OpenDroid ${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})", style = MaterialTheme.typography.titleMedium)
@@ -783,9 +1095,25 @@ private fun AboutScreen(
                 shape = RoundedCornerShape(12.dp),
             ) {
                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("脱敏诊断报告预览（仅本地展示，不自动上传）", style = MaterialTheme.typography.titleSmall)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("脱敏诊断报告预览", style = MaterialTheme.typography.titleSmall)
+                        Button(
+                            onClick = {
+                                vm.loadSanitizedReport(null)
+                                exportReport.launch("opendroid-report-${vm.capabilities.engineCommitShort}.txt")
+                            },
+                        ) { Text("确认并导出") }
+                    }
                     Text(
-                        diagnostics.ifBlank { "暂无诊断内容" },
+                        "仅导出白名单字段，用户确认保存位置后才写入本地文件，绝不自动上传。",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Text(
+                        sanitizedReport.ifBlank { "暂无诊断内容" },
                         fontFamily = FontFamily.Monospace,
                         style = MaterialTheme.typography.bodySmall,
                     )
@@ -793,6 +1121,15 @@ private fun AboutScreen(
             }
         }
     }
+}
+
+private fun formatBytes(bytes: Long): String {
+    if (bytes < 1024L) return "$bytes B"
+    val kb = bytes / 1024.0
+    if (kb < 1024.0) return String.format(Locale.ROOT, "%.1f KB", kb)
+    val mb = kb / 1024.0
+    if (mb < 1024.0) return String.format(Locale.ROOT, "%.1f MB", mb)
+    return String.format(Locale.ROOT, "%.2f GB", mb / 1024.0)
 }
 
 private fun statusLabel(status: InstanceStatus): String = when (status) {
@@ -814,7 +1151,7 @@ private fun stageTitle(status: InstanceStatus, stage: BootStage): String = when 
     stage == BootStage.VALIDATING -> "1/4 · 校验镜像"
     stage == BootStage.UNPACKING -> "2/4 · 解包根文件系统"
     stage == BootStage.STARTING -> "3/4 · 启动 Android 13 系统服务"
-    stage == BootStage.DESKTOP_READY -> "4/4 · 桌面已就绪（等待画面帧）"
+    stage == BootStage.DESKTOP_READY -> "4/4 · 桌面已就绪"
     else -> statusLabel(status)
 }
 

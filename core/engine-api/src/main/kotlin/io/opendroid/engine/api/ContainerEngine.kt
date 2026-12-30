@@ -34,6 +34,8 @@ enum class EngineErrorCode {
     BOOT_TIMEOUT,
     ENGINE_UNAVAILABLE,
     START_FAILED,
+    STOP_FAILED,
+    INSTALL_FAILED,
     PROCESS_EXITED,
     DENIED,
     REVOKED,
@@ -50,6 +52,7 @@ enum class EngineStage {
     IDLE,
     PREPARING,
     BOOTING,
+    BOOT_COMPLETED,
     READY,
     PAUSED,
     STOPPING,
@@ -122,6 +125,17 @@ data class EngineExecResult(
     val error: String = "",
 )
 
+data class GuestAppInfo(
+    val packageName: String,
+    val label: String,
+)
+
+data class ApkInstallResult(
+    val success: Boolean,
+    val packageName: String? = null,
+    val message: String = "",
+)
+
 /**
  * Neutral container engine contract defined in docs/OpenDroid-DEV.md §7.
  * Upper layers depend exclusively on this interface and never reference engine internals.
@@ -141,7 +155,7 @@ interface ContainerEngine {
 
     suspend fun destroy(id: InstanceId)
 
-    suspend fun sendTouch(
+    fun sendTouch(
         id: InstanceId,
         action: TouchAction,
         actionIndex: Int,
@@ -150,14 +164,21 @@ interface ContainerEngine {
 
     suspend fun pressKey(id: InstanceId, keyCode: Int) {}
 
-    suspend fun sendKey(id: InstanceId, keyCode: Int, down: Boolean) {}
+    fun sendKey(id: InstanceId, keyCode: Int, down: Boolean) {}
 
-    suspend fun sendText(id: InstanceId, text: String) {}
+    fun sendText(id: InstanceId, text: String) {}
 
     suspend fun exec(id: InstanceId, argv: List<String>, timeoutMs: Long = 10_000L): EngineExecResult =
         EngineExecResult(exitCode = -1, output = "", error = "exec not supported")
 
-    suspend fun diagnostics(id: InstanceId): String = ""
+    suspend fun installApk(id: InstanceId, apkPath: String, expectedPackageName: String? = null): ApkInstallResult =
+        ApkInstallResult(success = false, message = "APK installation not supported by this engine")
+
+    suspend fun listApps(id: InstanceId): List<GuestAppInfo> = emptyList()
+
+    suspend fun launchApp(id: InstanceId, packageName: String): Boolean = false
+
+    suspend fun rawDebugDiagnostics(id: InstanceId): String = ""
 
     fun displayBufferPath(id: InstanceId): String? = null
 }

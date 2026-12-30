@@ -3,6 +3,7 @@ package io.opendroid.engine.wayondroid
 import android.os.Build
 import android.view.Surface
 import com.hexadecinull.vineos.native.VineRuntime
+import io.opendroid.engine.api.ApkInstallResult
 import io.opendroid.engine.api.BridgeChannel
 import io.opendroid.engine.api.ContainerEngine
 import io.opendroid.engine.api.DisplayStats
@@ -11,6 +12,7 @@ import io.opendroid.engine.api.EngineErrorCode
 import io.opendroid.engine.api.EngineEvent
 import io.opendroid.engine.api.EngineExecResult
 import io.opendroid.engine.api.EngineStage
+import io.opendroid.engine.api.GuestAppInfo
 import io.opendroid.engine.api.InstanceConfig
 import io.opendroid.engine.api.InstanceId
 import io.opendroid.engine.api.RendererMode
@@ -26,6 +28,9 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 data class WayondroidRuntimeConfig(
     val instancesBaseDir: String,
@@ -142,8 +147,14 @@ class WayondroidEngine(
     private val scope: CoroutineScope = CoroutineScope(Dispatchers.IO + SupervisorJob()),
 ) : ContainerEngine {
 
+    private data class ActiveRun(
+        val runId: RunId,
+        var nativeSawStart: Boolean = false,
+    )
+
     private val configs = ConcurrentHashMap<String, InstanceConfig>()
-    private val activeRuns = ConcurrentHashMap<String, RunId>()
+    private val activeRuns = ConcurrentHashMap<String, ActiveRun>()
+    private val instanceLocks = ConcurrentHashMap<String, Mutex>()
     private val eventFlows = ConcurrentHashMap<String, MutableSharedFlow<EngineEvent>>()
 
     private val helperClient = WayondroidHelperClient(scope) {
@@ -195,91 +206,119 @@ class WayondroidEngine(
     }
 
     override suspend fun start(id: InstanceId, runId: RunId) {
-        val cfg = configs[id.value] ?: throw IllegalStateException("未注册实例配置：${id.value}")
-        if (Build.SUPPORTED_ABIS.none { it == "arm64-v8a" || it == "x86_64" }) {
-            throw IllegalStateException("Wayondroid 免 Root 引擎需要 64 位设备（arm64-v8a）")
-        }
+        lockFor(id.value).withLock {
+            val cfg = configs[id.value] ?: throw IllegalStateException("未注册实例配置：${id.value}")
+            if (Build.SUPPORTED_ABIS.none { it == "arm64-v8a" || it == "x86_64" }) {
+                throw IllegalStateException("Wayondroid 免 Root 引擎需要 64 位设备（arm64-v8a）")
+            }
 
-        val state = helperClient.connect()
-        if (state is HelperConnectionState.Failed) {
-            throw IllegalStateException(state.reason)
-        }
+            val state = helperClient.connect()
+            if (state is HelperConnectionState.Failed) {
+                throw IllegalStateException(state.reason)
+            }
 
-        activeRuns[id.value] = runId
-        emitEvent(
-            EngineEvent(
-                instanceId = id,
-                runId = runId,
-                stage = EngineStage.PREPARING,
-                message = "正在解包根文件系统并准备容器运行环境…",
-            ),
-        )
-
-        val graphicsArg = when (cfg.renderer) {
-            RendererMode.SOFTWARE -> "cpu"
-            RendererMode.GFXSTREAM -> "gfxstream"
-        }
-        val reply = helperClient.request(
-            "start",
-            id.value,
-            cfg.instanceDirPath,
-            "width=${cfg.displayWidth}",
-            "height=${cfg.displayHeight}",
-            "dpi=${cfg.dpi}",
-            "refresh=${cfg.refreshHz}",
-            "ram_mb=${cfg.ramMb}",
-            "boot_timeout=${cfg.bootTimeoutSec}",
-            "graphics=$graphicsArg",
-            timeoutMs = 120_000L,
-        )
-        if (!reply.ok) {
-            activeRuns.remove(id.value)
-            val err = reply.payload.ifBlank { "Wayondroid 拒绝启动实例" }
+            activeRuns[id.value] = ActiveRun(runId = runId, nativeSawStart = false)
             emitEvent(
                 EngineEvent(
                     instanceId = id,
                     runId = runId,
-                    stage = EngineStage.FAILED,
-                    message = err,
-                    errorCode = EngineErrorCode.START_FAILED,
+                    stage = EngineStage.PREPARING,
+                    message = "正在解包根文件系统并准备容器运行环境…",
                 ),
             )
-            throw IllegalStateException(err)
+
+            val graphicsArg = when (cfg.renderer) {
+                RendererMode.SOFTWARE -> "cpu"
+                RendererMode.GFXSTREAM -> "gfxstream"
+            }
+            val reply = helperClient.request(
+                "start",
+                id.value,
+                cfg.instanceDirPath,
+                "width=${cfg.displayWidth}",
+                "height=${cfg.displayHeight}",
+                "dpi=${cfg.dpi}",
+                "refresh=${cfg.refreshHz}",
+                "ram_mb=${cfg.ramMb}",
+                "boot_timeout=${cfg.bootTimeoutSec}",
+                "graphics=$graphicsArg",
+                timeoutMs = 120_000L,
+            )
+            if (!reply.ok) {
+                activeRuns.remove(id.value)
+                val err = reply.payload.ifBlank { "Wayondroid 拒绝启动实例" }
+                emitEvent(
+                    EngineEvent(
+                        instanceId = id,
+                        runId = runId,
+                        stage = EngineStage.FAILED,
+                        message = err,
+                        errorCode = EngineErrorCode.START_FAILED,
+                    ),
+                )
+                throw IllegalStateException(err)
+            }
         }
     }
 
     override fun observe(id: InstanceId): Flow<EngineEvent> = eventFlowFor(id).asSharedFlow()
 
     override suspend fun stop(id: InstanceId, runId: RunId) {
-        if (helperClient.isReady) {
-            helperClient.request("stop", id.value, timeoutMs = 30_000L)
+        lockFor(id.value).withLock {
+            val tracked = activeRuns[id.value]
+            if (!helperClient.isReady) {
+                if (tracked == null) {
+                    return@withLock
+                }
+                val reconnected = helperClient.connect(timeoutMs = 5_000L)
+                if (reconnected !is HelperConnectionState.Ready) {
+                    throw IllegalStateException("Wayondroid 后台引擎未连接，无法确认容器已停止，请重试")
+                }
+            }
+
+            var stopReply = helperClient.request("stop", id.value, timeoutMs = 30_000L)
+            if (!stopReply.ok) {
+                val killReply = helperClient.request("kill", id.value, timeoutMs = 15_000L)
+                if (killReply.ok) {
+                    stopReply = killReply
+                }
+            }
+
+            val statusReply = helperClient.request("status", id.value, timeoutMs = 5_000L)
+            val confirmedStopped = if (statusReply.ok) {
+                val status = WayondroidHelperProtocol.parseStatus(statusReply.payload)
+                status.state == "stopped" || status.state == "idle" || status.state == "none"
+            } else {
+                // Helper only rejects status with unknown/not found if instance isn't registered;
+                // accept only if stop/kill itself succeeded.
+                stopReply.ok
+            }
+
+            if (!confirmedStopped) {
+                val detail = stopReply.payload.ifBlank { statusReply.payload }.ifBlank { "未知状态" }
+                throw IllegalStateException("未能确认容器已完全停止：$detail")
+            }
+
+            val finishedRun = activeRuns.remove(id.value)?.runId ?: runId
+            emitEvent(
+                EngineEvent(
+                    instanceId = id,
+                    runId = finishedRun,
+                    stage = EngineStage.STOPPED,
+                    message = "容器已停止",
+                ),
+            )
         }
-        val trackedRun = activeRuns.remove(id.value) ?: runId
-        emitEvent(
-            EngineEvent(
-                instanceId = id,
-                runId = trackedRun,
-                stage = EngineStage.STOPPED,
-                message = "容器已停止",
-            ),
-        )
     }
 
     override suspend fun destroy(id: InstanceId) {
-        val cfg = configs.remove(id.value)
-        activeRuns.remove(id.value)
-        if (cfg != null) {
-            val dir = File(cfg.instanceDirPath)
-            if (dir.exists()) {
-                dir.deleteRecursively()
-            }
-            if (dir.exists() && helperClient.isReady) {
-                helperClient.request("rmtree", dir.absolutePath, timeoutMs = 120_000L)
-            }
+        lockFor(id.value).withLock {
+            configs.remove(id.value)
+            activeRuns.remove(id.value)
         }
     }
 
-    override suspend fun sendTouch(
+    override fun sendTouch(
         id: InstanceId,
         action: TouchAction,
         actionIndex: Int,
@@ -304,11 +343,11 @@ class WayondroidEngine(
         }
     }
 
-    override suspend fun sendKey(id: InstanceId, keyCode: Int, down: Boolean) {
+    override fun sendKey(id: InstanceId, keyCode: Int, down: Boolean) {
         helperClient.send("agent_send", id.value, WayondroidHelperProtocol.keyLine(keyCode, down))
     }
 
-    override suspend fun sendText(id: InstanceId, text: String) {
+    override fun sendText(id: InstanceId, text: String) {
         helperClient.send("agent_send", id.value, WayondroidHelperProtocol.textLine(text))
     }
 
@@ -328,7 +367,121 @@ class WayondroidEngine(
         return EngineExecResult(exitCode = exitCode, output = body)
     }
 
-    override suspend fun diagnostics(id: InstanceId): String {
+    override suspend fun installApk(
+        id: InstanceId,
+        apkPath: String,
+        expectedPackageName: String?,
+    ): ApkInstallResult = withContext(Dispatchers.IO) {
+        val cfg = configs[id.value]
+            ?: return@withContext ApkInstallResult(success = false, message = "未找到实例配置")
+        if (!helperClient.isReady) {
+            return@withContext ApkInstallResult(success = false, message = "容器引擎未运行")
+        }
+        val sourceApk = File(apkPath)
+        if (!sourceApk.isFile || !sourceApk.canRead()) {
+            return@withContext ApkInstallResult(success = false, message = "APK 文件不存在或无法读取")
+        }
+
+        val guestTmpDir = File(cfg.instanceDirPath, "rootless/data/local/tmp").apply { mkdirs() }
+        val tmpName = "opendroid-install-${System.nanoTime()}.apk"
+        val stagedApk = File(guestTmpDir, tmpName)
+        try {
+            sourceApk.inputStream().buffered(256 * 1024).use { input ->
+                stagedApk.outputStream().buffered(256 * 1024).use { output ->
+                    input.copyTo(output, bufferSize = 256 * 1024)
+                }
+            }
+            stagedApk.setReadable(true, false)
+
+            val guestPath = "/data/local/tmp/$tmpName"
+            val apkSizeBytes = stagedApk.length()
+            // Stream APK via stdin (-S <size>) so guest system_server does not reject host app_data_file SELinux label.
+            val installRes = exec(
+                id,
+                listOf("/system/bin/sh", "-c", "pm install -r -t -S $apkSizeBytes < '$guestPath'"),
+                timeoutMs = 120_000L,
+            )
+            val cleanedLines = (installRes.output + "\n" + installRes.error)
+                .lineSequence()
+                .map { it.trim() }
+                .filter { it.isNotEmpty() && !it.startsWith("WARNING: linker:") }
+                .toList()
+            val ok = installRes.exitCode == 0 && cleanedLines.any { it.contains("Success", ignoreCase = true) }
+            if (!ok) {
+                val summary = cleanedLines.take(3).joinToString(" | ")
+                    .ifBlank { "容器 pm install 失败（exit=${installRes.exitCode}）" }
+                return@withContext ApkInstallResult(
+                    success = false,
+                    packageName = expectedPackageName,
+                    message = summary,
+                )
+            }
+
+            if (!expectedPackageName.isNullOrBlank()) {
+                val verify = exec(id, listOf("pm", "path", expectedPackageName), timeoutMs = 15_000L)
+                if (verify.exitCode != 0 || !verify.output.contains("package:")) {
+                    return@withContext ApkInstallResult(
+                        success = false,
+                        packageName = expectedPackageName,
+                        message = "安装后校验未找到包 $expectedPackageName",
+                    )
+                }
+            }
+            ApkInstallResult(
+                success = true,
+                packageName = expectedPackageName,
+                message = "Success",
+            )
+        } catch (e: Exception) {
+            ApkInstallResult(success = false, packageName = expectedPackageName, message = "安装失败：${e.message}")
+        } finally {
+            stagedApk.delete()
+        }
+    }
+
+    override suspend fun listApps(id: InstanceId): List<GuestAppInfo> {
+        if (!helperClient.isReady) return emptyList()
+        val res = exec(id, listOf("pm", "list", "packages", "-3"), timeoutMs = 15_000L)
+        if (res.exitCode != 0) return emptyList()
+        return res.output.lineSequence()
+            .map { it.trim() }
+            .filter { it.startsWith("package:") }
+            .map { it.removePrefix("package:").trim() }
+            .filter { PACKAGE_NAME_REGEX.matches(it) }
+            .sorted()
+            .map { pkg ->
+                GuestAppInfo(
+                    packageName = pkg,
+                    label = pkg.substringAfterLast('.').replaceFirstChar { it.uppercase() },
+                )
+            }
+            .toList()
+    }
+
+    override suspend fun launchApp(id: InstanceId, packageName: String): Boolean {
+        if (!helperClient.isReady || !PACKAGE_NAME_REGEX.matches(packageName)) return false
+        val monkey = exec(
+            id,
+            listOf("monkey", "-p", packageName, "-c", "android.intent.category.LAUNCHER", "1"),
+            timeoutMs = 15_000L,
+        )
+        if (monkey.exitCode == 0 && !monkey.output.contains("No activities found", ignoreCase = true)) {
+            return true
+        }
+        val resolved = exec(
+            id,
+            listOf("cmd", "package", "resolve-activity", "--brief", packageName),
+            timeoutMs = 10_000L,
+        )
+        val component = resolved.output.lineSequence()
+            .map { it.trim() }
+            .lastOrNull { it.contains('/') && !it.startsWith("priority=") }
+            ?: return false
+        val started = exec(id, listOf("am", "start", "-n", component), timeoutMs = 15_000L)
+        return started.exitCode == 0
+    }
+
+    override suspend fun rawDebugDiagnostics(id: InstanceId): String {
         val sb = StringBuilder()
         sb.append("Engine: Wayondroid (").append(BuildConfig.WAYONDROID_COMMIT_SHORT).append(")\n")
         sb.append("Adapter: ").append(BuildConfig.ADAPTER_VERSION).append('\n')
@@ -352,94 +505,125 @@ class WayondroidEngine(
         return File(cfg.instanceDirPath, "shared/vinefb").absolutePath
     }
 
-    private fun handleHelperEvent(event: HelperEvent) {
+    private suspend fun handleHelperEvent(event: HelperEvent) {
         when (event.name) {
             "state" -> {
                 val instanceIdStr = event.fields.getOrNull(0) ?: return
                 val stateName = event.fields.getOrNull(1).orEmpty()
                 val errDetail = event.fields.getOrNull(2).orEmpty()
-                val runId = activeRuns[instanceIdStr] ?: return
-                val id = InstanceId(instanceIdStr)
-                when (stateName) {
-                    "booting" -> emitEvent(
-                        EngineEvent(
-                            instanceId = id,
-                            runId = runId,
-                            stage = EngineStage.BOOTING,
-                            message = "正在启动 Android 13 容器（首次启动需要解包和编译系统应用）…",
-                        ),
-                    )
-                    "running" -> emitEvent(
-                        EngineEvent(
-                            instanceId = id,
-                            runId = runId,
-                            stage = EngineStage.READY,
-                            bootCompleted = true,
-                            message = "Android 13 桌面已就绪",
-                        ),
-                    )
-                    "paused" -> emitEvent(
-                        EngineEvent(
-                            instanceId = id,
-                            runId = runId,
-                            stage = EngineStage.PAUSED,
-                            message = "容器已暂停",
-                        ),
-                    )
-                    "stopped" -> {
-                        activeRuns.remove(instanceIdStr)
-                        emitEvent(
-                            EngineEvent(
-                                instanceId = id,
-                                runId = runId,
-                                stage = EngineStage.STOPPED,
-                                message = "容器已停止",
-                            ),
-                        )
-                    }
-                    "error" -> {
-                        activeRuns.remove(instanceIdStr)
-                        val errorCode = if (errDetail.contains("did not finish booting", ignoreCase = true)) {
-                            EngineErrorCode.BOOT_TIMEOUT
-                        } else {
-                            EngineErrorCode.PROCESS_EXITED
+                lockFor(instanceIdStr).withLock {
+                    val active = activeRuns[instanceIdStr] ?: return@withLock
+                    val id = InstanceId(instanceIdStr)
+                    when (stateName) {
+                        "booting" -> {
+                            active.nativeSawStart = true
+                            emitEvent(
+                                EngineEvent(
+                                    instanceId = id,
+                                    runId = active.runId,
+                                    stage = EngineStage.BOOTING,
+                                    message = "正在启动 Android 13 容器（首次启动需要解包和编译系统应用）…",
+                                ),
+                            )
                         }
-                        emitEvent(
+
+                        "running" -> {
+                            active.nativeSawStart = true
+                            emitEvent(
+                                EngineEvent(
+                                    instanceId = id,
+                                    runId = active.runId,
+                                    stage = EngineStage.BOOT_COMPLETED,
+                                    bootCompleted = true,
+                                    message = "Android 13 系统服务已就绪，等待桌面首帧渲染…",
+                                ),
+                            )
+                        }
+
+                        "paused" -> emitEvent(
                             EngineEvent(
                                 instanceId = id,
-                                runId = runId,
-                                stage = EngineStage.FAILED,
-                                message = errDetail.ifBlank { "容器运行异常终止" },
-                                errorCode = errorCode,
+                                runId = active.runId,
+                                stage = EngineStage.PAUSED,
+                                message = "容器已暂停",
                             ),
                         )
+
+                        "stopped" -> {
+                            // Guard against delayed stopped event from a previous run arriving after a new run started.
+                            if (!active.nativeSawStart && helperClient.isReady) {
+                                val statusReply = helperClient.request("status", instanceIdStr, timeoutMs = 3_000L)
+                                if (statusReply.ok) {
+                                    val live = WayondroidHelperProtocol.parseStatus(statusReply.payload).state
+                                    if (live == "booting" || live == "running" || live == "paused") {
+                                        return@withLock
+                                    }
+                                }
+                            }
+                            activeRuns.remove(instanceIdStr)
+                            emitEvent(
+                                EngineEvent(
+                                    instanceId = id,
+                                    runId = active.runId,
+                                    stage = EngineStage.STOPPED,
+                                    message = "容器已停止",
+                                ),
+                            )
+                        }
+
+                        "error" -> {
+                            activeRuns.remove(instanceIdStr)
+                            val errorCode = if (errDetail.contains("did not finish booting", ignoreCase = true)) {
+                                EngineErrorCode.BOOT_TIMEOUT
+                            } else {
+                                EngineErrorCode.PROCESS_EXITED
+                            }
+                            emitEvent(
+                                EngineEvent(
+                                    instanceId = id,
+                                    runId = active.runId,
+                                    stage = EngineStage.FAILED,
+                                    message = errDetail.ifBlank { "容器运行异常终止" },
+                                    errorCode = errorCode,
+                                ),
+                            )
+                        }
                     }
                 }
             }
 
             "helper_exit" -> {
                 val reason = event.fields.getOrNull(0).orEmpty().ifBlank { "Wayondroid 后台引擎意外退出" }
-                val snapshot = activeRuns.entries.toList()
-                activeRuns.clear()
-                for ((instanceIdStr, runId) in snapshot) {
-                    emitEvent(
-                        EngineEvent(
-                            instanceId = InstanceId(instanceIdStr),
-                            runId = runId,
-                            stage = EngineStage.FAILED,
-                            message = reason,
-                            errorCode = EngineErrorCode.PROCESS_EXITED,
-                        ),
-                    )
+                val snapshot = activeRuns.keys.toList()
+                for (instanceIdStr in snapshot) {
+                    lockFor(instanceIdStr).withLock {
+                        val active = activeRuns.remove(instanceIdStr) ?: return@withLock
+                        emitEvent(
+                            EngineEvent(
+                                instanceId = InstanceId(instanceIdStr),
+                                runId = active.runId,
+                                stage = EngineStage.FAILED,
+                                message = reason,
+                                errorCode = EngineErrorCode.PROCESS_EXITED,
+                            ),
+                        )
+                    }
                 }
             }
         }
     }
+
+    private fun lockFor(instanceId: String): Mutex =
+        instanceLocks.computeIfAbsent(instanceId) { Mutex() }
 
     private fun eventFlowFor(id: InstanceId): MutableSharedFlow<EngineEvent> =
         eventFlows.computeIfAbsent(id.value) { MutableSharedFlow(extraBufferCapacity = 64) }
 
     private fun emitEvent(event: EngineEvent) {
         eventFlowFor(event.instanceId).tryEmit(event)
+    }
+
+    companion object {
+        private val PACKAGE_NAME_REGEX = Regex("^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+$")
     }
 }

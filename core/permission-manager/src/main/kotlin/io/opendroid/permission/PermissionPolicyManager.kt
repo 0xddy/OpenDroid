@@ -3,6 +3,7 @@ package io.opendroid.permission
 import io.opendroid.engine.api.BridgeChannel
 import io.opendroid.engine.api.InstanceId
 import io.opendroid.engine.api.RunId
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.serialization.Serializable
 
@@ -49,7 +50,7 @@ data class HardwareSharePolicy(
 
 /**
  * Enforces OpenDroid's permission model (docs/OpenDroid-DEV.md §4):
- * - Container Root is disabled by default and scoped to (instanceId, runId, package, signature, uid).
+ * - Container Root is disabled by default and scoped to (instanceId, runId, package, normalized signature, uid).
  * - Host hardware sharing is controlled explicitly by host toggles; container Root never bypasses it.
  * - Restart or upgrade invalidates all prior run grants.
  */
@@ -81,15 +82,33 @@ class PermissionPolicyManager {
 
     fun grantRoot(record: RootGrantRecord) {
         if (!isContainerRootEnabled(InstanceId(record.instanceId))) return
-        val list = grants.computeIfAbsent(record.instanceId) { mutableListOf() }
+        val normalized = record.copy(signatureSha256 = normalizeDigest(record.signatureSha256))
+        val list = grants.computeIfAbsent(normalized.instanceId) { mutableListOf() }
         synchronized(list) {
             list.removeAll {
-                it.packageName == record.packageName &&
-                    it.signatureSha256 == record.signatureSha256 &&
-                    it.containerUid == record.containerUid
+                it.packageName == normalized.packageName &&
+                    it.signatureSha256 == normalized.signatureSha256 &&
+                    it.containerUid == normalized.containerUid
             }
-            if (record.scope != RootGrantScope.DENIED) {
-                list.add(record)
+            if (normalized.scope != RootGrantScope.DENIED) {
+                list.add(normalized)
+            }
+        }
+    }
+
+    fun revokeRootGrant(
+        instanceId: InstanceId,
+        packageName: String,
+        signatureSha256: String,
+        containerUid: Int,
+    ) {
+        val norm = normalizeDigest(signatureSha256)
+        val list = grants[instanceId.value] ?: return
+        synchronized(list) {
+            list.removeAll {
+                it.packageName == packageName &&
+                    it.signatureSha256 == norm &&
+                    it.containerUid == containerUid
             }
         }
     }
@@ -110,12 +129,13 @@ class PermissionPolicyManager {
         containerUid: Int,
     ): Boolean {
         if (!isContainerRootEnabled(instanceId)) return false
+        val norm = normalizeDigest(signatureSha256)
         val list = grants[instanceId.value] ?: return false
         synchronized(list) {
             val match = list.firstOrNull {
                 it.runId == activeRunId.value &&
                     it.packageName == packageName &&
-                    it.signatureSha256.equals(signatureSha256, ignoreCase = true) &&
+                    it.signatureSha256 == norm &&
                     it.containerUid == containerUid
             } ?: return false
             if (match.scope == RootGrantScope.ONCE) {
@@ -128,4 +148,7 @@ class PermissionPolicyManager {
     fun invalidateRunGrants(instanceId: InstanceId) {
         grants.remove(instanceId.value)
     }
+
+    private fun normalizeDigest(digest: String): String =
+        digest.trim().lowercase(Locale.ROOT)
 }

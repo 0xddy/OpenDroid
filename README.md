@@ -27,9 +27,11 @@ git submodule sync --recursive
 git submodule update --init --recursive --checkout
 bash scripts/verify_submodule.sh
 
-./gradlew :core:instance-manager:test :core:engine-wayondroid:testDebugUnitTest
-./gradlew :app:assembleDebug
+./gradlew :core:image-manager:test :core:permission-manager:test :core:instance-manager:test :core:engine-wayondroid:testDebugUnitTest
+./gradlew :app:assembleDebug :samples:probe:assembleDebug
 ```
+
+> **Android 12–16 测试提示**：容器运行会派生超过 32 个子进程，若在部分设备或模拟器上遇到 `exit=137`（Phantom Process Killer），请在宿主开发者选项中开启「停用子进程限制」（或通过 `adb shell settings put global settings_enable_monitor_phantom_procs false`）。
 
 ## 许可证
 

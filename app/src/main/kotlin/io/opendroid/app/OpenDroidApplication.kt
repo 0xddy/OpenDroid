@@ -6,6 +6,7 @@ import android.os.StatFs
 import android.system.Os
 import android.system.OsConstants
 import android.view.Surface
+import io.opendroid.app.service.OpenDroidContainerService
 import io.opendroid.engine.api.ContainerEngine
 import io.opendroid.engine.api.DisplayStats
 import io.opendroid.engine.wayondroid.WayondroidDisplayBinding
@@ -16,6 +17,7 @@ import io.opendroid.image.DefaultImageManager
 import io.opendroid.image.HostImageEnvironment
 import io.opendroid.instance.DefaultInstanceController
 import io.opendroid.instance.InstanceController
+import io.opendroid.instance.SanitizedDiagnosticHostInfo
 import io.opendroid.permission.PermissionPolicyManager
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
@@ -38,6 +40,7 @@ interface DisplaySession {
 data class HostCompatibilityReport(
     val deviceModel: String,
     val androidRelease: String,
+    val androidBuild: String,
     val apiLevel: Int,
     val supportedAbis: List<String>,
     val pageSizeBytes: Int,
@@ -60,6 +63,8 @@ class OpenDroidApplication : Application() {
         private set
     lateinit var vromsDir: File
         private set
+    lateinit var apksDir: File
+        private set
     lateinit var permissions: PermissionPolicyManager
         private set
     lateinit var hardwareBroker: CompositeHardwareBroker
@@ -73,6 +78,7 @@ class OpenDroidApplication : Application() {
         super.onCreate()
         instancesDir = File(filesDir, "instances").apply { mkdirs() }
         vromsDir = (getExternalFilesDir("vroms") ?: File(filesDir, "vroms")).apply { mkdirs() }
+        apksDir = (getExternalFilesDir("apks") ?: File(filesDir, "apks")).apply { mkdirs() }
 
         permissions = PermissionPolicyManager()
         hardwareBroker = CompositeHardwareBroker(permissions)
@@ -100,6 +106,32 @@ class OpenDroidApplication : Application() {
 
         appScope.launch {
             controller.loadExistingInstances()
+        }
+
+        // Own foreground-service lifecycle at Application scope so Activity/ViewModel recreation never desyncs it.
+        appScope.launch {
+            var serviceActive = false
+            var lastTitle = ""
+            var lastSubtitle = ""
+            controller.observeAll().collect { list ->
+                val running = list.firstOrNull { it.isActive }
+                if (running != null) {
+                    val name = running.metadata?.name ?: running.instanceId
+                    val title = "OpenDroid：$name 正在运行"
+                    val subtitle = running.stageMessage.ifBlank { "容器运行中（软件渲染）" }
+                    if (!serviceActive || title != lastTitle || subtitle != lastSubtitle) {
+                        OpenDroidContainerService.start(this@OpenDroidApplication, title, subtitle)
+                        serviceActive = true
+                        lastTitle = title
+                        lastSubtitle = subtitle
+                    }
+                } else if (serviceActive) {
+                    OpenDroidContainerService.stop(this@OpenDroidApplication)
+                    serviceActive = false
+                    lastTitle = ""
+                    lastSubtitle = ""
+                }
+            }
         }
     }
 
@@ -130,6 +162,7 @@ class OpenDroidApplication : Application() {
         return HostCompatibilityReport(
             deviceModel = "${Build.MANUFACTURER} ${Build.MODEL}",
             androidRelease = Build.VERSION.RELEASE,
+            androidBuild = Build.DISPLAY,
             apiLevel = Build.VERSION.SDK_INT,
             supportedAbis = Build.SUPPORTED_ABIS.toList(),
             pageSizeBytes = env.pageSizeBytes,
@@ -137,6 +170,21 @@ class OpenDroidApplication : Application() {
             missingBinaries = missing,
             nativeLoaded = WayondroidHostProbe.isNativeLoaded,
             hostProbeSummary = WayondroidHostProbe.hostProbeText(),
+        )
+    }
+
+    fun hostDiagnosticInfo(): SanitizedDiagnosticHostInfo {
+        val report = hostCompatibilityReport()
+        return SanitizedDiagnosticHostInfo(
+            appVersion = BuildConfig.VERSION_NAME,
+            versionCode = BuildConfig.VERSION_CODE,
+            deviceModel = report.deviceModel,
+            androidRelease = report.androidRelease,
+            androidBuild = report.androidBuild,
+            apiLevel = report.apiLevel,
+            pageSizeKb = report.pageSizeBytes / 1024,
+            supportedAbis = report.supportedAbis,
+            freeStorageMb = report.freeStorageBytes / (1024L * 1024L),
         )
     }
 }

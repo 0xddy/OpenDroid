@@ -58,6 +58,10 @@ class WayondroidHelperProtocolTest {
         assertEquals("Wayondroid", caps.engineName)
         assertTrue("arm64-v8a" in caps.supportedAbis)
         assertTrue(1 in caps.supportedInstanceFormats)
-        assertTrue(caps.engineCommitShort.isNotBlank())
+        assertTrue(
+            "Expected locked 40-char hex submodule commit, got: ${caps.engineCommit}",
+            caps.engineCommit.matches(Regex("^[0-9a-f]{40}$")),
+        )
+        assertEquals(caps.engineCommit.substring(0, 7), caps.engineCommitShort)
     }
 }

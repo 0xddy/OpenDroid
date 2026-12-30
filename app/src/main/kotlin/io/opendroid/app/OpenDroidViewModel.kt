@@ -1,19 +1,24 @@
 package io.opendroid.app
 
 import android.app.Application
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Environment
+import android.provider.OpenableColumns
 import android.util.DisplayMetrics
 import android.view.WindowManager
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import io.opendroid.app.service.OpenDroidContainerService
 import io.opendroid.engine.api.EngineCapabilities
 import io.opendroid.engine.api.TouchAction
 import io.opendroid.engine.api.TouchContact
+import io.opendroid.image.ImageCheckResult
+import io.opendroid.image.VromInspection
 import io.opendroid.instance.InstanceCommand
 import io.opendroid.instance.InstanceState
 import io.opendroid.permission.HardwareSharePolicy
+import io.opendroid.permission.RootGrantRecord
 import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
@@ -22,6 +27,22 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+sealed interface VromPreviewState {
+    data class Inspecting(val displayLabel: String) : VromPreviewState
+
+    data class Valid(
+        val inspection: VromInspection,
+        val sourceLabel: String,
+        val stagedFile: File,
+        val deleteStagedAfterUse: Boolean,
+    ) : VromPreviewState
+
+    data class Invalid(
+        val displayLabel: String,
+        val reason: String,
+    ) : VromPreviewState
+}
 
 class OpenDroidViewModel(application: Application) : AndroidViewModel(application) {
     private val app: OpenDroidApplication = application as OpenDroidApplication
@@ -36,51 +57,62 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
     private val _localVroms = MutableStateFlow<List<File>>(emptyList())
     val localVroms: StateFlow<List<File>> = _localVroms.asStateFlow()
 
+    private val _localApks = MutableStateFlow<List<File>>(emptyList())
+    val localApks: StateFlow<List<File>> = _localApks.asStateFlow()
+
+    private val _vromPreview = MutableStateFlow<VromPreviewState?>(null)
+    val vromPreview: StateFlow<VromPreviewState?> = _vromPreview.asStateFlow()
+
     private val _bannerMessage = MutableStateFlow<String?>(null)
     val bannerMessage: StateFlow<String?> = _bannerMessage.asStateFlow()
 
-    private val _diagnosticsText = MutableStateFlow("")
-    val diagnosticsText: StateFlow<String> = _diagnosticsText.asStateFlow()
+    private val _sanitizedReportText = MutableStateFlow("")
+    val sanitizedReportText: StateFlow<String> = _sanitizedReportText.asStateFlow()
+
+    private val _rawDebugLogText = MutableStateFlow("")
+    val rawDebugLogText: StateFlow<String> = _rawDebugLogText.asStateFlow()
+
+    private val _isInstallingApk = MutableStateFlow(false)
+    val isInstallingApk: StateFlow<Boolean> = _isInstallingApk.asStateFlow()
+
+    private val _deleteEstimateBytes = MutableStateFlow<Long?>(null)
+    val deleteEstimateBytes: StateFlow<Long?> = _deleteEstimateBytes.asStateFlow()
 
     init {
-        refreshLocalVroms()
-        viewModelScope.launch {
-            instances.collect { list ->
-                val running = list.firstOrNull { it.isActive }
-                if (running != null) {
-                    val name = running.metadata?.name ?: running.instanceId
-                    OpenDroidContainerService.start(
-                        app,
-                        title = "OpenDroid：$name 正在运行",
-                        subtitle = running.stageMessage.ifBlank { "容器运行中（软件渲染）" },
-                    )
-                } else {
-                    OpenDroidContainerService.stop(app)
-                }
-            }
-        }
+        refreshLocalFiles()
     }
 
     fun createDisplaySession(): DisplaySession = app.createDisplaySession()
 
     fun refreshEnvironment() {
         _compatibility.value = app.hostCompatibilityReport()
-        refreshLocalVroms()
+        refreshLocalFiles()
     }
 
-    fun refreshLocalVroms() {
+    fun refreshLocalFiles() {
         viewModelScope.launch(Dispatchers.IO) {
-            val found = linkedSetOf<File>()
-            val dirs = listOfNotNull(
+            val foundVroms = linkedSetOf<File>()
+            val foundApks = linkedSetOf<File>()
+            val vromDirs = listOfNotNull(
                 app.vromsDir,
                 Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
             )
-            for (dir in dirs) {
+            for (dir in vromDirs) {
                 dir.listFiles { f -> f.isFile && f.name.endsWith(".vrom", ignoreCase = true) }
                     .orEmpty()
-                    .forEach { found.add(it) }
+                    .forEach { foundVroms.add(it) }
             }
-            _localVroms.value = found.sortedBy { it.name }
+            val apkDirs = listOfNotNull(
+                app.apksDir,
+                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+            )
+            for (dir in apkDirs) {
+                dir.listFiles { f -> f.isFile && f.name.endsWith(".apk", ignoreCase = true) }
+                    .orEmpty()
+                    .forEach { foundApks.add(it) }
+            }
+            _localVroms.value = foundVroms.sortedBy { it.name }
+            _localApks.value = foundApks.sortedBy { it.name }
         }
     }
 
@@ -88,8 +120,118 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
         _bannerMessage.value = null
     }
 
-    fun importLocalVrom(vromFile: File, autoStart: Boolean = false, onCreated: (String) -> Unit = {}) {
+    // --- R01: Preview & Import .vrom ---
+
+    fun inspectLocalVrom(vromFile: File) {
+        cleanupCurrentPreviewTemp()
+        _vromPreview.value = VromPreviewState.Inspecting(vromFile.name)
         viewModelScope.launch(Dispatchers.IO) {
+            when (val result = controller.inspectImage(vromFile)) {
+                is ImageCheckResult.Valid -> {
+                    _vromPreview.value = VromPreviewState.Valid(
+                        inspection = result.inspection,
+                        sourceLabel = "本地目录：${vromFile.parentFile?.name.orEmpty()}/${vromFile.name}",
+                        stagedFile = vromFile,
+                        deleteStagedAfterUse = false,
+                    )
+                }
+
+                is ImageCheckResult.Invalid -> {
+                    _vromPreview.value = VromPreviewState.Invalid(
+                        displayLabel = vromFile.name,
+                        reason = result.reason,
+                    )
+                }
+            }
+        }
+    }
+
+    fun inspectDocumentUri(uri: Uri) {
+        cleanupCurrentPreviewTemp()
+        val displayName = queryDisplayName(uri) ?: "已选镜像.vrom"
+        _vromPreview.value = VromPreviewState.Inspecting(displayName)
+        app.appScope.launch(Dispatchers.IO) {
+            val stagedFile = File(app.cacheDir, "preview-${System.currentTimeMillis()}.vrom")
+            try {
+                app.contentResolver.openInputStream(uri)?.use { input ->
+                    stagedFile.outputStream().buffered(256 * 1024).use { output ->
+                        input.copyTo(output, bufferSize = 256 * 1024)
+                    }
+                } ?: throw IllegalStateException("无法打开所选镜像文件")
+
+                when (val result = controller.inspectImage(stagedFile)) {
+                    is ImageCheckResult.Valid -> {
+                        _vromPreview.value = VromPreviewState.Valid(
+                            inspection = result.inspection,
+                            sourceLabel = "文件选择器：$displayName（原始文件不受影响）",
+                            stagedFile = stagedFile,
+                            deleteStagedAfterUse = true,
+                        )
+                    }
+
+                    is ImageCheckResult.Invalid -> {
+                        stagedFile.delete()
+                        _vromPreview.value = VromPreviewState.Invalid(
+                            displayLabel = displayName,
+                            reason = result.reason,
+                        )
+                    }
+                }
+            } catch (e: Exception) {
+                stagedFile.delete()
+                _vromPreview.value = VromPreviewState.Invalid(
+                    displayLabel = displayName,
+                    reason = "读取或校验镜像失败：${e.message}",
+                )
+            }
+        }
+    }
+
+    fun cancelVromPreview() {
+        cleanupCurrentPreviewTemp()
+        _vromPreview.value = null
+    }
+
+    fun confirmPendingVromImport(autoStart: Boolean, onCreated: (String) -> Unit = {}) {
+        val preview = _vromPreview.value as? VromPreviewState.Valid ?: return
+        _vromPreview.value = null
+        app.appScope.launch(Dispatchers.IO) {
+            try {
+                val instanceId = "od-" + UUID.randomUUID().toString().take(8)
+                val (w, h, dpi) = recommendedGuestDisplay()
+                val receipt = controller.submit(
+                    InstanceCommand.ImportAndCreate(
+                        operationId = "import-${System.nanoTime()}",
+                        instanceId = instanceId,
+                        name = preview.inspection.manifest.displayName.ifBlank { "OpenDroid Android 13" },
+                        vromPath = preview.stagedFile.absolutePath,
+                        displayWidth = w,
+                        displayHeight = h,
+                        dpi = dpi,
+                        refreshHz = 60,
+                        ramMb = 2048,
+                    ),
+                )
+                _bannerMessage.value = receipt.message
+                if (receipt.accepted) {
+                    if (autoStart) {
+                        startInstance(instanceId)
+                    }
+                    withContext(Dispatchers.Main) {
+                        onCreated(instanceId)
+                    }
+                }
+            } finally {
+                if (preview.deleteStagedAfterUse) {
+                    preview.stagedFile.delete()
+                }
+                refreshEnvironment()
+            }
+        }
+    }
+
+    fun importLocalVrom(vromFile: File, autoStart: Boolean = false, onCreated: (String) -> Unit = {}) {
+        app.appScope.launch(Dispatchers.IO) {
             val instanceId = "od-" + UUID.randomUUID().toString().take(8)
             val (w, h, dpi) = recommendedGuestDisplay()
             val receipt = controller.submit(
@@ -118,49 +260,10 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun importFromDocumentUri(uri: Uri, onCreated: (String) -> Unit = {}) {
-        viewModelScope.launch(Dispatchers.IO) {
-            _bannerMessage.value = "正在从文件选择器读取本地镜像…"
-            val stagedFile = File(app.cacheDir, "picked-${System.currentTimeMillis()}.vrom")
-            try {
-                app.contentResolver.openInputStream(uri)?.use { input ->
-                    stagedFile.outputStream().buffered(256 * 1024).use { output ->
-                        input.copyTo(output, bufferSize = 256 * 1024)
-                    }
-                } ?: throw IllegalStateException("无法打开所选镜像文件")
-
-                val instanceId = "od-" + UUID.randomUUID().toString().take(8)
-                val (w, h, dpi) = recommendedGuestDisplay()
-                val receipt = controller.submit(
-                    InstanceCommand.ImportAndCreate(
-                        operationId = "import-uri-${System.nanoTime()}",
-                        instanceId = instanceId,
-                        name = "OpenDroid Android 13",
-                        vromPath = stagedFile.absolutePath,
-                        displayWidth = w,
-                        displayHeight = h,
-                        dpi = dpi,
-                        refreshHz = 60,
-                        ramMb = 2048,
-                    ),
-                )
-                _bannerMessage.value = receipt.message
-                if (receipt.accepted) {
-                    withContext(Dispatchers.Main) {
-                        onCreated(instanceId)
-                    }
-                }
-            } catch (e: Exception) {
-                _bannerMessage.value = "读取镜像失败：${e.message}"
-            } finally {
-                stagedFile.delete()
-                refreshEnvironment()
-            }
-        }
-    }
+    // --- R02 & R09: Lifecycle commands executed on appScope so rotation never cancels them ---
 
     fun startInstance(instanceId: String) {
-        viewModelScope.launch(Dispatchers.IO) {
+        app.appScope.launch(Dispatchers.IO) {
             val (w, h, dpi) = recommendedGuestDisplay()
             val receipt = controller.submit(
                 InstanceCommand.Start(
@@ -178,7 +281,7 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun stopInstance(instanceId: String) {
-        viewModelScope.launch(Dispatchers.IO) {
+        app.appScope.launch(Dispatchers.IO) {
             val receipt = controller.submit(
                 InstanceCommand.Stop(
                     operationId = "stop-${System.nanoTime()}",
@@ -190,8 +293,45 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun deleteInstance(instanceId: String, onDeleted: () -> Unit = {}) {
+    fun restartInstance(instanceId: String, onRestarted: () -> Unit = {}) {
+        app.appScope.launch(Dispatchers.IO) {
+            val stopReceipt = controller.submit(
+                InstanceCommand.Stop(
+                    operationId = "restart-stop-${System.nanoTime()}",
+                    instanceId = instanceId,
+                    reason = "user_restart",
+                ),
+            )
+            if (!stopReceipt.accepted) {
+                _bannerMessage.value = stopReceipt.message
+                return@launch
+            }
+            val (w, h, dpi) = recommendedGuestDisplay()
+            val startReceipt = controller.submit(
+                InstanceCommand.Start(
+                    operationId = "restart-start-${System.nanoTime()}",
+                    instanceId = instanceId,
+                    displayWidth = w,
+                    displayHeight = h,
+                    dpi = dpi,
+                ),
+            )
+            _bannerMessage.value = startReceipt.message
+            if (startReceipt.accepted) {
+                withContext(Dispatchers.Main) { onRestarted() }
+            }
+        }
+    }
+
+    fun loadDeleteEstimate(instanceId: String) {
+        _deleteEstimateBytes.value = null
         viewModelScope.launch(Dispatchers.IO) {
+            _deleteEstimateBytes.value = controller.estimateInstanceSizeBytes(instanceId)
+        }
+    }
+
+    fun deleteInstance(instanceId: String, onDeleted: () -> Unit = {}) {
+        app.appScope.launch(Dispatchers.IO) {
             val receipt = controller.submit(
                 InstanceCommand.Delete(
                     operationId = "del-${System.nanoTime()}",
@@ -208,7 +348,7 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun markFirstFrame(instanceId: String, runId: String) {
-        viewModelScope.launch(Dispatchers.IO) {
+        app.appScope.launch(Dispatchers.IO) {
             controller.submit(
                 InstanceCommand.MarkFirstFrame(
                     operationId = "frame-${System.nanoTime()}",
@@ -219,8 +359,103 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun updateHardwareShares(instanceId: String, policy: HardwareSharePolicy) {
+    // --- R03: APK Import, Install, List & Launch ---
+
+    fun installApkFromUri(instanceId: String, uri: Uri) {
+        app.appScope.launch(Dispatchers.IO) {
+            _isInstallingApk.value = true
+            _bannerMessage.value = "正在读取并安装 APK 到容器…"
+            val stagedApk = File(app.cacheDir, "picked-${System.currentTimeMillis()}.apk")
+            try {
+                app.contentResolver.openInputStream(uri)?.use { input ->
+                    stagedApk.outputStream().buffered(256 * 1024).use { output ->
+                        input.copyTo(output, bufferSize = 256 * 1024)
+                    }
+                } ?: throw IllegalStateException("无法读取所选 APK 文件")
+
+                val expectedPkg = parseApkPackageName(stagedApk)
+                val receipt = controller.submit(
+                    InstanceCommand.InstallApk(
+                        operationId = "install-uri-${System.nanoTime()}",
+                        instanceId = instanceId,
+                        apkPath = stagedApk.absolutePath,
+                        expectedPackageName = expectedPkg,
+                    ),
+                )
+                _bannerMessage.value = receipt.message
+            } catch (e: Exception) {
+                _bannerMessage.value = "APK 安装失败：${e.message}"
+            } finally {
+                stagedApk.delete()
+                _isInstallingApk.value = false
+            }
+        }
+    }
+
+    fun installLocalApk(instanceId: String, apkFile: File, launchAfterInstall: Boolean = false, onLaunched: () -> Unit = {}) {
+        app.appScope.launch(Dispatchers.IO) {
+            _isInstallingApk.value = true
+            _bannerMessage.value = "正在安装 ${apkFile.name} 到容器…"
+            try {
+                val expectedPkg = parseApkPackageName(apkFile)
+                val receipt = controller.submit(
+                    InstanceCommand.InstallApk(
+                        operationId = "install-local-${System.nanoTime()}",
+                        instanceId = instanceId,
+                        apkPath = apkFile.absolutePath,
+                        expectedPackageName = expectedPkg,
+                    ),
+                )
+                _bannerMessage.value = receipt.message
+                if (receipt.accepted && launchAfterInstall && !expectedPkg.isNullOrBlank()) {
+                    val launchReceipt = controller.submit(
+                        InstanceCommand.LaunchApp(
+                            operationId = "launch-after-${System.nanoTime()}",
+                            instanceId = instanceId,
+                            packageName = expectedPkg,
+                        ),
+                    )
+                    if (launchReceipt.accepted) {
+                        withContext(Dispatchers.Main) { onLaunched() }
+                    }
+                }
+            } finally {
+                _isInstallingApk.value = false
+            }
+        }
+    }
+
+    fun refreshInstalledApps(instanceId: String) {
         viewModelScope.launch(Dispatchers.IO) {
+            controller.submit(
+                InstanceCommand.RefreshApps(
+                    operationId = "apps-${System.nanoTime()}",
+                    instanceId = instanceId,
+                ),
+            )
+        }
+    }
+
+    fun launchGuestApp(instanceId: String, packageName: String, onLaunched: () -> Unit = {}) {
+        app.appScope.launch(Dispatchers.IO) {
+            val receipt = controller.submit(
+                InstanceCommand.LaunchApp(
+                    operationId = "launch-${System.nanoTime()}",
+                    instanceId = instanceId,
+                    packageName = packageName,
+                ),
+            )
+            _bannerMessage.value = receipt.message
+            if (receipt.accepted) {
+                withContext(Dispatchers.Main) { onLaunched() }
+            }
+        }
+    }
+
+    // --- R04–R08: Policies ---
+
+    fun updateHardwareShares(instanceId: String, policy: HardwareSharePolicy) {
+        app.appScope.launch(Dispatchers.IO) {
             controller.submit(
                 InstanceCommand.UpdateHardwareShares(
                     operationId = "hw-${System.nanoTime()}",
@@ -232,7 +467,7 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun revokeAllHardwareShares(instanceId: String) {
-        viewModelScope.launch(Dispatchers.IO) {
+        app.appScope.launch(Dispatchers.IO) {
             val receipt = controller.submit(
                 InstanceCommand.RevokeAllHardwareShares(
                     operationId = "revoke-${System.nanoTime()}",
@@ -244,73 +479,117 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun setContainerRoot(instanceId: String, enabled: Boolean) {
-        viewModelScope.launch(Dispatchers.IO) {
-            controller.submit(
+        app.appScope.launch(Dispatchers.IO) {
+            val receipt = controller.submit(
                 InstanceCommand.SetContainerRootEnabled(
                     operationId = "root-${System.nanoTime()}",
                     instanceId = instanceId,
                     enabled = enabled,
                 ),
             )
+            if (receipt.message.isNotBlank()) {
+                _bannerMessage.value = receipt.message
+            }
         }
     }
 
-    fun sendTouch(instanceId: String, action: TouchAction, actionIndex: Int, contacts: List<TouchContact>) {
-        viewModelScope.launch(Dispatchers.IO) {
-            controller.sendTouch(instanceId, action, actionIndex, contacts)
+    fun revokeRootGrant(instanceId: String, record: RootGrantRecord) {
+        app.appScope.launch(Dispatchers.IO) {
+            val receipt = controller.submit(
+                InstanceCommand.RevokeRootGrant(
+                    operationId = "revoke-root-${System.nanoTime()}",
+                    instanceId = instanceId,
+                    packageName = record.packageName,
+                    signatureSha256 = record.signatureSha256,
+                    containerUid = record.containerUid,
+                ),
+            )
+            _bannerMessage.value = receipt.message
         }
+    }
+
+    // --- Input (non-blocking direct dispatch) ---
+
+    fun sendTouch(instanceId: String, action: TouchAction, actionIndex: Int, contacts: List<TouchContact>) {
+        controller.sendTouch(instanceId, action, actionIndex, contacts)
     }
 
     fun pressKey(instanceId: String, keyCode: Int) {
-        viewModelScope.launch(Dispatchers.IO) {
+        app.appScope.launch(Dispatchers.IO) {
             controller.pressKey(instanceId, keyCode)
         }
     }
 
-    fun loadDiagnostics(instanceId: String?) {
+    // --- R10: Strictly Allowlisted Sanitized Report + Separate Local Debug Log ---
+
+    fun loadSanitizedReport(instanceId: String?) {
         viewModelScope.launch(Dispatchers.IO) {
-            val report = app.hostCompatibilityReport()
-            val header = buildString {
-                appendLine("=== OpenDroid 脱敏诊断报告（本地预览） ===")
-                appendLine("应用版本: ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
-                appendLine("引擎名称: ${capabilities.engineName} ${capabilities.engineVersion}")
-                appendLine("引擎提交: ${capabilities.engineCommitShort} (${capabilities.engineCommit})")
-                appendLine("适配层版本: ${capabilities.adapterVersion}")
-                appendLine("设备型号: ${report.deviceModel}")
-                appendLine("宿主系统: Android ${report.androidRelease} (API ${report.apiLevel})")
-                appendLine("内存页大小: ${report.pageSizeBytes / 1024} KB")
-                appendLine("宿主 ABI: ${report.supportedAbis.joinToString()}")
-                appendLine("可用存储: ${report.freeStorageBytes / (1024 * 1024)} MB")
-                if (report.missingBinaries.isNotEmpty()) {
-                    appendLine("缺失原生文件: ${report.missingBinaries.joinToString()}")
-                }
-            }
-            val instanceDiag = if (!instanceId.isNullOrBlank()) {
-                val state = controller.observe(instanceId).value
-                buildString {
-                    appendLine()
-                    appendLine("=== 实例状态 ===")
-                    appendLine("实例 ID: $instanceId")
-                    appendLine("状态: ${state.status} / 阶段: ${state.bootStage}")
-                    appendLine("镜像摘要: ${state.metadata?.imageSha256?.take(16) ?: "n/a"}")
-                    appendLine("格式版本: ${state.metadata?.instanceFormatVersion ?: -1}")
-                    if (!state.errorMessage.isNullOrBlank()) {
-                        appendLine("最近错误: [${state.errorCode}] ${state.errorMessage}")
-                    }
-                    appendLine()
-                    appendLine("=== 引擎诊断 ===")
-                    append(controller.diagnostics(instanceId))
-                }
-            } else {
-                "\n=== 宿主探针 ===\n${report.hostProbeSummary}"
-            }
-            _diagnosticsText.value = header + instanceDiag
+            val report = controller.buildSanitizedReport(app.hostDiagnosticInfo(), instanceId)
+            _sanitizedReportText.value = report.toPrettyText()
         }
+    }
+
+    fun loadRawDebugLog(instanceId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            _rawDebugLogText.value = controller.rawDebugDiagnostics(instanceId)
+        }
+    }
+
+    fun exportSanitizedReport(uri: Uri) {
+        val text = _sanitizedReportText.value
+        if (text.isBlank()) {
+            _bannerMessage.value = "请先生成脱敏诊断报告预览"
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                app.contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(text.toByteArray(Charsets.UTF_8))
+                    out.flush()
+                } ?: throw IllegalStateException("无法打开目标保存位置")
+                _bannerMessage.value = "已保存脱敏诊断报告（未包含原始日志与隐私信息）"
+            } catch (e: Exception) {
+                _bannerMessage.value = "保存诊断报告失败：${e.message}"
+            }
+        }
+    }
+
+    private fun parseApkPackageName(apkFile: File): String? {
+        return runCatching {
+            val pm = app.packageManager
+            val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.PackageInfoFlags.of(0L))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageArchiveInfo(apkFile.absolutePath, 0)
+            }
+            info?.packageName
+        }.getOrNull()
+    }
+
+    private fun queryDisplayName(uri: Uri): String? {
+        return runCatching {
+            app.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0) else null
+            }
+        }.getOrNull()
+    }
+
+    private fun cleanupCurrentPreviewTemp() {
+        val current = _vromPreview.value as? VromPreviewState.Valid
+        if (current != null && current.deleteStagedAfterUse) {
+            current.stagedFile.delete()
+        }
+    }
+
+    override fun onCleared() {
+        cleanupCurrentPreviewTemp()
+        super.onCleared()
     }
 
     private fun recommendedGuestDisplay(): Triple<Int, Int, Int> {
         val wm = app.getSystemService(WindowManager::class.java)
-        val (rawW, rawH) = if (wm != null && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+        val (rawW, rawH) = if (wm != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val b = wm.maximumWindowMetrics.bounds
             b.width() to b.height()
         } else {
@@ -319,7 +598,6 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
             wm?.defaultDisplay?.getRealMetrics(dm)
             (if (dm.widthPixels > 0) dm.widthPixels else 720) to (if (dm.heightPixels > 0) dm.heightPixels else 1440)
         }
-        // Keep software rendering crisp and responsive (width capped at 720, height aligned to multiple of 4).
         val targetW = rawW.coerceIn(540, 720) and 0xFFFC
         val aspect = rawH.toFloat() / rawW.coerceAtLeast(1).toFloat()
         val targetH = ((targetW * aspect).toInt().coerceIn(960, 1600)) and 0xFFFC

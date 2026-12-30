@@ -1,5 +1,6 @@
 package io.opendroid.instance
 
+import io.opendroid.engine.api.ApkInstallResult
 import io.opendroid.engine.api.BridgeChannel
 import io.opendroid.engine.api.CloseResult
 import io.opendroid.engine.api.ContainerEngine
@@ -7,6 +8,7 @@ import io.opendroid.engine.api.EngineCapabilities
 import io.opendroid.engine.api.EngineErrorCode
 import io.opendroid.engine.api.EngineEvent
 import io.opendroid.engine.api.EngineStage
+import io.opendroid.engine.api.GuestAppInfo
 import io.opendroid.engine.api.HardwareBroker
 import io.opendroid.engine.api.InstanceConfig
 import io.opendroid.engine.api.InstanceId
@@ -18,14 +20,21 @@ import io.opendroid.engine.api.StopReason
 import io.opendroid.image.DefaultImageManager
 import io.opendroid.image.HostImageEnvironment
 import io.opendroid.permission.PermissionPolicyManager
+import io.opendroid.permission.RootGrantScope
 import java.io.File
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.encodeToString
@@ -33,6 +42,7 @@ import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -45,6 +55,12 @@ class DefaultInstanceControllerTest {
         val startCount = AtomicInteger(0)
         val stopCount = AtomicInteger(0)
         val destroyCount = AtomicInteger(0)
+        val failNextStop = AtomicBoolean(false)
+        var onStartHook: (suspend (InstanceId, RunId, MutableSharedFlow<EngineEvent>) -> Unit)? = null
+        var stopGate: CompletableDeferred<Unit>? = null
+        val installedPackages = CopyOnWriteArrayList<GuestAppInfo>()
+        val launchedPackages = CopyOnWriteArrayList<String>()
+        val observedEvents = CopyOnWriteArrayList<EngineEvent>()
         private val flows = ConcurrentHashMap<String, MutableSharedFlow<EngineEvent>>()
 
         override suspend fun initialize() = Unit
@@ -55,18 +71,49 @@ class DefaultInstanceControllerTest {
 
         override suspend fun start(id: InstanceId, runId: RunId) {
             startCount.incrementAndGet()
-            flowFor(id).emit(EngineEvent(id, runId, EngineStage.BOOTING, message = "fake booting"))
+            val hook = onStartHook
+            if (hook != null) {
+                hook(id, runId, flowFor(id))
+            } else {
+                flowFor(id).emit(EngineEvent(id, runId, EngineStage.BOOTING, message = "fake booting"))
+            }
         }
 
-        override fun observe(id: InstanceId): Flow<EngineEvent> = flowFor(id)
+        override fun observe(id: InstanceId): Flow<EngineEvent> = kotlinx.coroutines.flow.flow {
+            flowFor(id).collect {
+                observedEvents.add(it)
+                emit(it)
+            }
+        }
 
         override suspend fun stop(id: InstanceId, runId: RunId) {
             stopCount.incrementAndGet()
+            stopGate?.await()
+            if (failNextStop.getAndSet(false)) {
+                throw IllegalStateException("helper stop timed out")
+            }
         }
 
         override suspend fun destroy(id: InstanceId) {
             destroyCount.incrementAndGet()
         }
+
+        override suspend fun installApk(id: InstanceId, apkPath: String, expectedPackageName: String?): ApkInstallResult {
+            val pkg = expectedPackageName ?: "io.opendroid.probe"
+            if (installedPackages.none { it.packageName == pkg }) {
+                installedPackages.add(GuestAppInfo(packageName = pkg, label = "OpenDroid Probe"))
+            }
+            return ApkInstallResult(success = true, packageName = pkg, message = "Success")
+        }
+
+        override suspend fun listApps(id: InstanceId): List<GuestAppInfo> = installedPackages.toList()
+
+        override suspend fun launchApp(id: InstanceId, packageName: String): Boolean {
+            launchedPackages.add(packageName)
+            return true
+        }
+
+        fun subscriptionCount(id: String): Int = flowFor(InstanceId(id)).subscriptionCount.value
 
         suspend fun emitEvent(event: EngineEvent) {
             flowFor(event.instanceId).emit(event)
@@ -79,8 +126,8 @@ class DefaultInstanceControllerTest {
             fun defaultCaps() = EngineCapabilities(
                 engineName = "FakeEngine",
                 engineVersion = "0.1.0-test",
-                engineCommit = "99f64b19a62500f03ee3b82175fe06ebcf54299c",
-                engineCommitShort = "99f64b1",
+                engineCommit = "10fd8b473d0cbbf20bfe3796d1a3a0ed7a9d3185",
+                engineCommitShort = "10fd8b4",
                 adapterVersion = "0.1.0",
                 supportedInstanceFormats = 1..1,
                 supportedAbis = setOf("arm64-v8a"),
@@ -105,13 +152,16 @@ class DefaultInstanceControllerTest {
         }
     }
 
-    private fun writeSeedMetadata(root: File, meta: InstanceMetadata) {
+    private val seedJson = Json { encodeDefaults = true; prettyPrint = true }
+
+    private fun writeSeedMetadata(root: File, meta: InstanceMetadata): File {
         val dir = File(root, meta.instanceId).apply { mkdirs() }
-        File(dir, DefaultInstanceController.METADATA_FILENAME).writeText(Json.encodeToString(meta))
+        File(dir, DefaultInstanceController.METADATA_FILENAME).writeText(seedJson.encodeToString(meta))
+        return dir
     }
 
     @Test
-    fun duplicateStartOnlyLaunchesEngineOnceAndIgnoresStaleRunEvents() = runTest(UnconfinedTestDispatcher()) {
+    fun desktopReadyRequiresBothBootCompletedAndFirstFrameAndIgnoresStaleRunEvents() = runTest(UnconfinedTestDispatcher()) {
         val root = Files.createTempDirectory("opendroid-test-dup").toFile()
         try {
             val engine = FakeEngine()
@@ -126,8 +176,7 @@ class DefaultInstanceControllerTest {
                 scope = backgroundScope,
             )
 
-            val instanceDir = File(root, "inst-1")
-            writeSeedMetadata(
+            val instanceDir = writeSeedMetadata(
                 root,
                 InstanceMetadata(
                     instanceId = "inst-1",
@@ -137,7 +186,7 @@ class DefaultInstanceControllerTest {
                     androidVersion = "13",
                     apiLevel = 33,
                     createdAtMs = 1000L,
-                    storagePath = instanceDir.absolutePath,
+                    storagePath = File(root, "inst-1").absolutePath,
                 ),
             )
             controller.loadExistingInstances()
@@ -161,22 +210,32 @@ class DefaultInstanceControllerTest {
                     errorCode = EngineErrorCode.PROCESS_EXITED,
                 ),
             )
-            testScheduler.advanceUntilIdle()
             assertEquals(InstanceStatus.BOOTING, controller.observe("inst-1").value.status)
 
-            // Emit real READY event
+            // Emit BOOT_COMPLETED without first frame: must stay BOOTING until first frame renders
             engine.emitEvent(
                 EngineEvent(
                     instanceId = InstanceId("inst-1"),
                     runId = RunId(activeRunId!!),
-                    stage = EngineStage.READY,
+                    stage = EngineStage.BOOT_COMPLETED,
                     bootCompleted = true,
-                    message = "桌面就绪",
+                    message = "boot completed",
                 ),
             )
-            testScheduler.advanceUntilIdle()
-            assertEquals(InstanceStatus.RUNNING, controller.observe("inst-1").value.status)
-            assertTrue(controller.observe("inst-1").value.bootCompleted)
+            val afterBoot = controller.observe("inst-1").value
+            assertTrue(afterBoot.bootCompleted)
+            assertFalse(afterBoot.firstFrameRendered)
+            assertEquals(InstanceStatus.BOOTING, afterBoot.status)
+            assertEquals("", afterBoot.metadata?.lastSuccessfulEngineCommit)
+
+            // Mark first frame -> now promotes to RUNNING / DESKTOP_READY and records engine commit
+            val frameReceipt = controller.submit(InstanceCommand.MarkFirstFrame("op-frame", "inst-1", activeRunId))
+            assertTrue(frameReceipt.accepted)
+            val afterFrame = controller.observe("inst-1").value
+            assertEquals(InstanceStatus.RUNNING, afterFrame.status)
+            assertEquals(BootStage.DESKTOP_READY, afterFrame.bootStage)
+            assertTrue(afterFrame.firstFrameRendered)
+            assertEquals(engine.capabilities().engineCommit, afterFrame.metadata?.lastSuccessfulEngineCommit)
 
             // Stop revokes hardware and preserves data
             val stopReceipt = controller.submit(InstanceCommand.Stop("op-3", "inst-1"))
@@ -190,10 +249,26 @@ class DefaultInstanceControllerTest {
     }
 
     @Test
-    fun incompatibleInstanceIsBlockedReadOnlyWithoutMutatingDisk() = runTest(UnconfinedTestDispatcher()) {
-        val root = Files.createTempDirectory("opendroid-test-r11").toFile()
+    fun synchronousFailureInsideStartIsCapturedWithStandardTestDispatcher() = runTest(StandardTestDispatcher()) {
+        val root = Files.createTempDirectory("opendroid-test-sync-fail").toFile()
         try {
-            val engine = FakeEngine()
+            val engine = FakeEngine().apply {
+                onStartHook = { id, runId, flow ->
+                    assertTrue(
+                        "Collector must be subscribed before engine.start()",
+                        flow.subscriptionCount.value > 0,
+                    )
+                    flow.emit(
+                        EngineEvent(
+                            instanceId = id,
+                            runId = runId,
+                            stage = EngineStage.FAILED,
+                            message = "immediate native failure",
+                            errorCode = EngineErrorCode.PROCESS_EXITED,
+                        ),
+                    )
+                }
+            }
             val controller = DefaultInstanceController(
                 engine = engine,
                 imageManager = DefaultImageManager(),
@@ -203,45 +278,149 @@ class DefaultInstanceControllerTest {
                 hostEnvironmentProvider = { HostImageEnvironment(setOf("arm64-v8a"), 4096, 10L * 1024 * 1024 * 1024) },
                 scope = backgroundScope,
             )
-
-            val instanceDir = File(root, "inst-future")
-            val sentinel = File(instanceDir, "user-data.txt")
             writeSeedMetadata(
                 root,
                 InstanceMetadata(
-                    instanceId = "inst-future",
-                    name = "未来格式实例",
-                    instanceFormatVersion = 99,
-                    imageSha256 = "def456",
+                    instanceId = "inst-sync",
+                    name = "同步失败实例",
+                    imageSha256 = "abc",
                     imageDisplayName = "OpenDroid13",
                     androidVersion = "13",
                     apiLevel = 33,
                     createdAtMs = 1000L,
-                    storagePath = instanceDir.absolutePath,
                 ),
             )
-            sentinel.writeText("preserve-me")
-            val metaFile = File(instanceDir, DefaultInstanceController.METADATA_FILENAME)
-            val beforeText = metaFile.readText()
-
             controller.loadExistingInstances()
-            val receipt = controller.submit(InstanceCommand.Start("op-r11", "inst-future"))
+            val receipt = controller.submit(InstanceCommand.Start("op-sync", "inst-sync"))
+            assertTrue(receipt.accepted)
+            kotlinx.coroutines.yield()
+            testScheduler.advanceUntilIdle()
 
-            assertFalse(receipt.accepted)
-            assertEquals(EngineErrorCode.INSTANCE_INCOMPATIBLE, receipt.errorCode)
-            assertEquals(0, engine.startCount.get())
-            assertEquals(InstanceStatus.INCOMPATIBLE, controller.observe("inst-future").value.status)
-            assertEquals("preserve-me", sentinel.readText())
-            assertEquals(beforeText, metaFile.readText())
+            val state = controller.observe("inst-sync").value
+            assertEquals(InstanceStatus.ERROR, state.status)
+            assertEquals(EngineErrorCode.PROCESS_EXITED, state.errorCode)
+            assertNull(state.activeRunId)
         } finally {
             root.deleteRecursively()
         }
     }
 
     @Test
-    fun deleteRequiresConfirmationAndStoppedStateAndPreservesExternalVrom() = runTest(UnconfinedTestDispatcher()) {
-        val root = Files.createTempDirectory("opendroid-test-del").toFile()
-        val externalVrom = File(root.parentFile, "external-test-${System.nanoTime()}.vrom").apply { writeText("vrom") }
+    fun concurrentReadyEventAndStopCannotRevertToRunning() = runTest(StandardTestDispatcher()) {
+        val root = Files.createTempDirectory("opendroid-test-race").toFile()
+        try {
+            val stopGate = CompletableDeferred<Unit>()
+            val engine = FakeEngine().apply { this.stopGate = stopGate }
+            val controller = DefaultInstanceController(
+                engine = engine,
+                imageManager = DefaultImageManager(),
+                permissions = PermissionPolicyManager(),
+                hardwareBroker = RecordingHardwareBroker(),
+                instancesRootDir = root,
+                hostEnvironmentProvider = { HostImageEnvironment(setOf("arm64-v8a"), 4096, 10L * 1024 * 1024 * 1024) },
+                scope = backgroundScope,
+            )
+            writeSeedMetadata(
+                root,
+                InstanceMetadata(
+                    instanceId = "inst-race",
+                    name = "竞态实例",
+                    imageSha256 = "abc",
+                    imageDisplayName = "OpenDroid13",
+                    androidVersion = "13",
+                    apiLevel = 33,
+                    createdAtMs = 1000L,
+                ),
+            )
+            controller.loadExistingInstances()
+            controller.submit(InstanceCommand.Start("op-start", "inst-race"))
+            testScheduler.advanceUntilIdle()
+            val runId = controller.observe("inst-race").value.activeRunId!!
+
+            // Start stopping (suspended inside engine.stop while holding instance mutex)
+            val stopDeferred = async { controller.submit(InstanceCommand.Stop("op-stop", "inst-race")) }
+            testScheduler.runCurrent()
+
+            // Emit READY while stop is in flight
+            engine.emitEvent(
+                EngineEvent(
+                    instanceId = InstanceId("inst-race"),
+                    runId = RunId(runId),
+                    stage = EngineStage.READY,
+                    bootCompleted = true,
+                    message = "late ready",
+                ),
+            )
+            stopGate.complete(Unit)
+            val stopReceipt = stopDeferred.await()
+            kotlinx.coroutines.yield()
+            testScheduler.advanceUntilIdle()
+
+            assertTrue(stopReceipt.accepted)
+            assertTrue(engine.observedEvents.any { it.stage == EngineStage.READY })
+            val finalState = controller.observe("inst-race").value
+            assertEquals(InstanceStatus.STOPPED, finalState.status)
+            assertNull(finalState.activeRunId)
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun failedStopBlocksDeleteUntilRetrySucceeds() = runTest(UnconfinedTestDispatcher()) {
+        val root = Files.createTempDirectory("opendroid-test-stopfail").toFile()
+        try {
+            val engine = FakeEngine()
+            val controller = DefaultInstanceController(
+                engine = engine,
+                imageManager = DefaultImageManager(),
+                permissions = PermissionPolicyManager(),
+                hardwareBroker = RecordingHardwareBroker(),
+                instancesRootDir = root,
+                hostEnvironmentProvider = { HostImageEnvironment(setOf("arm64-v8a"), 4096, 10L * 1024 * 1024 * 1024) },
+                scope = backgroundScope,
+            )
+            writeSeedMetadata(
+                root,
+                InstanceMetadata(
+                    instanceId = "inst-sf",
+                    name = "停机失败测试",
+                    imageSha256 = "abc",
+                    imageDisplayName = "OpenDroid13",
+                    androidVersion = "13",
+                    apiLevel = 33,
+                    createdAtMs = 1000L,
+                ),
+            )
+            controller.loadExistingInstances()
+            controller.submit(InstanceCommand.Start("op-start", "inst-sf"))
+
+            engine.failNextStop.set(true)
+            val failedStop = controller.submit(InstanceCommand.Stop("op-stop-1", "inst-sf"))
+            assertFalse(failedStop.accepted)
+            assertEquals(EngineErrorCode.STOP_FAILED, failedStop.errorCode)
+            assertEquals(InstanceStatus.STOPPING, controller.observe("inst-sf").value.status)
+
+            // Delete must still be rejected while stop is unconfirmed
+            val blockedDelete = controller.submit(InstanceCommand.Delete("op-del-1", "inst-sf", confirmedByUser = true))
+            assertFalse(blockedDelete.accepted)
+            assertEquals(EngineErrorCode.BUSY, blockedDelete.errorCode)
+
+            // Retry stop succeeds -> now delete succeeds
+            val retryStop = controller.submit(InstanceCommand.Stop("op-stop-2", "inst-sf"))
+            assertTrue(retryStop.accepted)
+            assertEquals(InstanceStatus.STOPPED, controller.observe("inst-sf").value.status)
+
+            val okDelete = controller.submit(InstanceCommand.Delete("op-del-2", "inst-sf", confirmedByUser = true))
+            assertTrue(okDelete.accepted)
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun provisionedInstanceWithMissingOrMismatchedRootfsStampIsBlockedReadOnly() = runTest(UnconfinedTestDispatcher()) {
+        val root = Files.createTempDirectory("opendroid-test-stamp").toFile()
         try {
             val engine = FakeEngine()
             val controller = DefaultInstanceController(
@@ -254,44 +433,248 @@ class DefaultInstanceControllerTest {
                 scope = backgroundScope,
             )
 
-            val instanceDir = File(root, "inst-del")
-            writeSeedMetadata(
+            val dir = writeSeedMetadata(
                 root,
                 InstanceMetadata(
-                    instanceId = "inst-del",
-                    name = "待删除实例",
+                    instanceId = "inst-provisioned",
+                    name = "已初始化实例",
+                    imageSha256 = "def456",
+                    imageDisplayName = "OpenDroid13",
+                    androidVersion = "13",
+                    apiLevel = 33,
+                    createdAtMs = 1000L,
+                ),
+            )
+            val sysImg = File(dir, "system.img").apply { writeBytes(ByteArray(128)) }
+            val dataDir = File(dir, "rootless/data").apply { mkdirs() }
+            val rootfsDir = File(dir, "rootless/rootfs").apply { mkdirs() }
+            val probeRecord = File(dataDir, "probe_record.txt").apply { writeText("important-data") }
+            val stampFile = File(dir, "rootless/rootfs.stamp")
+
+            controller.loadExistingInstances()
+
+            // Case 1: rootfs.stamp missing -> blocked read-only, probe_record untouched
+            val missingStamp = controller.submit(InstanceCommand.Start("op-s1", "inst-provisioned"))
+            assertFalse(missingStamp.accepted)
+            assertEquals(EngineErrorCode.INSTANCE_INCOMPATIBLE, missingStamp.errorCode)
+            assertEquals(0, engine.startCount.get())
+            assertEquals("important-data", probeRecord.readText())
+
+            // Case 2: rootfs.stamp mismatched -> blocked read-only
+            stampFile.writeText("vine-rootfs 1\nsystem.img 999 12345\n")
+            val badStamp = controller.submit(InstanceCommand.Start("op-s2", "inst-provisioned"))
+            assertFalse(badStamp.accepted)
+            assertEquals(EngineErrorCode.INSTANCE_INCOMPATIBLE, badStamp.errorCode)
+            assertEquals(0, engine.startCount.get())
+
+            // Case 3: exact matching stamp -> allowed to start!
+            val mtime = Files.getLastModifiedTime(sysImg.toPath(), LinkOption.NOFOLLOW_LINKS).to(TimeUnit.SECONDS)
+            stampFile.writeText("vine-rootfs 1\nsystem.img ${sysImg.length()} $mtime\n")
+            assertTrue(rootfsDir.isDirectory)
+            val okStart = controller.submit(InstanceCommand.Start("op-s3", "inst-provisioned"))
+            assertTrue(okStart.accepted)
+            assertEquals(1, engine.startCount.get())
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun corruptMetadataOnDiskBlocksStartWithoutFallingBackToMemoryCache() = runTest(UnconfinedTestDispatcher()) {
+        val root = Files.createTempDirectory("opendroid-test-corrupt").toFile()
+        try {
+            val engine = FakeEngine()
+            val controller = DefaultInstanceController(
+                engine = engine,
+                imageManager = DefaultImageManager(),
+                permissions = PermissionPolicyManager(),
+                hardwareBroker = RecordingHardwareBroker(),
+                instancesRootDir = root,
+                hostEnvironmentProvider = { HostImageEnvironment(setOf("arm64-v8a"), 4096, 10L * 1024 * 1024 * 1024) },
+                scope = backgroundScope,
+            )
+            val dir = writeSeedMetadata(
+                root,
+                InstanceMetadata(
+                    instanceId = "inst-corrupt",
+                    name = "元数据损坏测试",
                     imageSha256 = "abc",
                     imageDisplayName = "OpenDroid13",
                     androidVersion = "13",
                     apiLevel = 33,
                     createdAtMs = 1000L,
-                    storagePath = instanceDir.absolutePath,
-                    sourceVromPath = externalVrom.absolutePath,
                 ),
             )
             controller.loadExistingInstances()
+            // Corrupt metadata file on disk after load
+            File(dir, DefaultInstanceController.METADATA_FILENAME).writeText("{corrupt-json")
 
-            // Start first -> delete must reject while active
-            controller.submit(InstanceCommand.Start("op-start", "inst-del"))
-            val busyDelete = controller.submit(InstanceCommand.Delete("op-del-1", "inst-del", confirmedByUser = true))
-            assertFalse(busyDelete.accepted)
-            assertEquals(EngineErrorCode.BUSY, busyDelete.errorCode)
-
-            // Stop -> unconfirmed delete must reject
-            controller.submit(InstanceCommand.Stop("op-stop", "inst-del"))
-            val unconfirmed = controller.submit(InstanceCommand.Delete("op-del-2", "inst-del", confirmedByUser = false))
-            assertFalse(unconfirmed.accepted)
-            assertTrue(instanceDir.exists())
-
-            // Confirmed delete removes instance dir while keeping external .vrom
-            val confirmed = controller.submit(InstanceCommand.Delete("op-del-3", "inst-del", confirmedByUser = true))
-            assertTrue(confirmed.accepted)
-            assertFalse(instanceDir.exists())
-            assertTrue(externalVrom.exists())
-            assertEquals(1, engine.destroyCount.get())
+            val receipt = controller.submit(InstanceCommand.Start("op-corrupt", "inst-corrupt"))
+            assertFalse(receipt.accepted)
+            assertEquals(EngineErrorCode.INSTANCE_INCOMPATIBLE, receipt.errorCode)
+            assertEquals(0, engine.startCount.get())
         } finally {
             root.deleteRecursively()
-            externalVrom.delete()
+        }
+    }
+
+    @Test
+    fun deleteDoesNotFollowSymlinksAndPreservesExternalVromAndEnforcesSingleInstance() = runTest(UnconfinedTestDispatcher()) {
+        val root = Files.createTempDirectory("opendroid-test-del").toFile()
+        val outsideDir = Files.createTempDirectory("opendroid-outside").toFile()
+        val outsideFile = File(outsideDir, "must-survive.txt").apply { writeText("do-not-delete") }
+        val externalVrom = File(outsideDir, "external.vrom").apply { writeText("vrom") }
+        try {
+            val engine = FakeEngine()
+            val controller = DefaultInstanceController(
+                engine = engine,
+                imageManager = DefaultImageManager(),
+                permissions = PermissionPolicyManager(),
+                hardwareBroker = RecordingHardwareBroker(),
+                instancesRootDir = root,
+                hostEnvironmentProvider = { HostImageEnvironment(setOf("arm64-v8a"), 4096, 10L * 1024 * 1024 * 1024) },
+                scope = backgroundScope,
+            )
+
+            val dir1 = writeSeedMetadata(
+                root,
+                InstanceMetadata(
+                    instanceId = "inst-1",
+                    name = "实例一",
+                    imageSha256 = "abc",
+                    imageDisplayName = "OpenDroid13",
+                    androidVersion = "13",
+                    apiLevel = 33,
+                    createdAtMs = 1000L,
+                    storagePath = outsideDir.absolutePath, // Poisoned storagePath must be ignored!
+                    sourceVromPath = externalVrom.absolutePath,
+                ),
+            )
+            writeSeedMetadata(
+                root,
+                InstanceMetadata(
+                    instanceId = "inst-2",
+                    name = "实例二",
+                    imageSha256 = "def",
+                    imageDisplayName = "OpenDroid13",
+                    androidVersion = "13",
+                    apiLevel = 33,
+                    createdAtMs = 2000L,
+                ),
+            )
+            // Create symlink inside inst-1 pointing outside
+            Files.createSymbolicLink(File(dir1, "escape-link").toPath(), outsideDir.toPath())
+
+            controller.loadExistingInstances()
+
+            // Single-instance admission guard: inst-1 starts -> inst-2 rejected as BUSY
+            assertTrue(controller.submit(InstanceCommand.Start("op-start-1", "inst-1")).accepted)
+            val secondStart = controller.submit(InstanceCommand.Start("op-start-2", "inst-2"))
+            assertFalse(secondStart.accepted)
+            assertEquals(EngineErrorCode.BUSY, secondStart.errorCode)
+
+            // Stop inst-1 then delete -> symlink must not delete outsideDir, poisoned storagePath ignored
+            assertTrue(controller.submit(InstanceCommand.Stop("op-stop-1", "inst-1")).accepted)
+            val del = controller.submit(InstanceCommand.Delete("op-del-1", "inst-1", confirmedByUser = true))
+            assertTrue(del.accepted)
+            assertFalse(dir1.exists())
+            assertTrue(outsideFile.exists())
+            assertEquals("do-not-delete", outsideFile.readText())
+            assertTrue(externalVrom.exists())
+        } finally {
+            root.deleteRecursively()
+            outsideDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun apkInstallRootRestartPolicyAndSanitizedReportLeakCheck() = runTest(UnconfinedTestDispatcher()) {
+        val root = Files.createTempDirectory("opendroid-test-m2").toFile()
+        val fakeApk = File(root.parentFile, "probe-test-${System.nanoTime()}.apk").apply { writeBytes(ByteArray(64)) }
+        try {
+            val engine = FakeEngine()
+            val permissions = PermissionPolicyManager()
+            val controller = DefaultInstanceController(
+                engine = engine,
+                imageManager = DefaultImageManager(),
+                permissions = permissions,
+                hardwareBroker = RecordingHardwareBroker(),
+                instancesRootDir = root,
+                hostEnvironmentProvider = { HostImageEnvironment(setOf("arm64-v8a"), 4096, 10L * 1024 * 1024 * 1024) },
+                scope = backgroundScope,
+            )
+            writeSeedMetadata(
+                root,
+                InstanceMetadata(
+                    instanceId = "inst-m2",
+                    name = "user@secret-email.com 37.7749,-122.4194",
+                    imageSha256 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                    imageDisplayName = "OpenDroid13",
+                    androidVersion = "13",
+                    apiLevel = 33,
+                    createdAtMs = 1000L,
+                    sourceVromPath = "/sdcard/SecretUser/my_recording_987654.vrom",
+                ),
+            )
+            controller.loadExistingInstances()
+            controller.submit(InstanceCommand.Start("op-start", "inst-m2"))
+            val runId = controller.observe("inst-m2").value.activeRunId!!
+            engine.emitEvent(EngineEvent(InstanceId("inst-m2"), RunId(runId), EngineStage.BOOT_COMPLETED, bootCompleted = true))
+            controller.submit(InstanceCommand.MarkFirstFrame("op-frame", "inst-m2", runId))
+
+            // R03: install & launch APK
+            val installReceipt = controller.submit(
+                InstanceCommand.InstallApk("op-apk", "inst-m2", fakeApk.absolutePath, "io.opendroid.probe"),
+            )
+            assertTrue(installReceipt.accepted)
+            assertEquals(1, controller.observe("inst-m2").value.installedApps.size)
+            assertTrue(controller.submit(InstanceCommand.LaunchApp("op-launch", "inst-m2", "io.opendroid.probe")).accepted)
+            assertEquals(listOf("io.opendroid.probe"), engine.launchedPackages)
+
+            // R04: enabling root while running requires restart before grant is allowed
+            val toggleOn = controller.submit(InstanceCommand.SetContainerRootEnabled("op-root-on", "inst-m2", enabled = true))
+            assertTrue(toggleOn.accepted)
+            assertTrue(controller.observe("inst-m2").value.containerRootPendingRestart)
+            val prematureGrant = controller.submit(
+                InstanceCommand.GrantRootAccess("op-grant-1", "inst-m2", "io.opendroid.probe", "AA:BB", 10123, RootGrantScope.THIS_RUN),
+            )
+            assertFalse(prematureGrant.accepted)
+
+            // Restart -> root becomes active, grant succeeds, stop invalidates grant
+            controller.submit(InstanceCommand.Stop("op-stop", "inst-m2"))
+            controller.submit(InstanceCommand.Start("op-restart", "inst-m2"))
+            assertFalse(controller.observe("inst-m2").value.containerRootPendingRestart)
+            val okGrant = controller.submit(
+                InstanceCommand.GrantRootAccess("op-grant-2", "inst-m2", "io.opendroid.probe", "AA:BB", 10123, RootGrantScope.THIS_RUN),
+            )
+            assertTrue(okGrant.accepted)
+            assertEquals(1, controller.observe("inst-m2").value.activeRootGrants.size)
+
+            // R10: sanitized report must NOT leak instance name (email/GPS), sourceVromPath, or raw runId
+            val report = controller.buildSanitizedReport(
+                hostInfo = SanitizedDiagnosticHostInfo(
+                    appVersion = "0.1.0-dev",
+                    versionCode = 1,
+                    deviceModel = "TestDevice",
+                    androidRelease = "16",
+                    androidBuild = "BP1A.test",
+                    apiLevel = 36,
+                    pageSizeKb = 4,
+                    supportedAbis = listOf("arm64-v8a"),
+                    freeStorageMb = 4096L,
+                ),
+                instanceId = "inst-m2",
+            )
+            val text = report.toPrettyText()
+            assertFalse("Report leaked email", text.contains("secret-email"))
+            assertFalse("Report leaked GPS coordinates", text.contains("37.7749"))
+            assertFalse("Report leaked host path", text.contains("SecretUser"))
+            assertFalse("Report leaked raw runId", text.contains(controller.observe("inst-m2").value.activeRunId!!))
+            assertTrue(text.contains("10fd8b4"))
+            assertTrue(text.contains("0123456789abcdef"))
+        } finally {
+            root.deleteRecursively()
+            fakeApk.delete()
         }
     }
 }
