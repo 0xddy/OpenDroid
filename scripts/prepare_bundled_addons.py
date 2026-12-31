@@ -106,6 +106,7 @@ BUNDLED_ROM_SPECS = [
         "sourceCandidates": ["od16-lineage23-4k16k.vrom"],
         "assetRel": "addons/roms/od16-lineage23-4k16k.vrom",
         "expectedApi": 36,
+        "expectedPages": [4096, 16384],
     },
     {
         "id": "bundled_a13_lineage20",
@@ -113,6 +114,7 @@ BUNDLED_ROM_SPECS = [
         "sourceCandidates": ["od13-compressed.vrom", "od13-lineage20-4k.vrom", "waydroid-lineage20-vanilla.vrom"],
         "assetRel": "addons/roms/od13-lineage20-4k.vrom",
         "expectedApi": 33,
+        "expectedPages": [4096],
     },
 ]
 
@@ -493,6 +495,25 @@ def optimize_vrom_to_cache(src: Path, dest: Path, expected_api: int) -> None:
     )
 
 
+def inspect_bundled_rom(path: Path, spec: dict) -> tuple[dict, int]:
+    manifest, unpacked = inspect_cached_vrom(path, spec["expectedApi"])
+    if sorted(manifest["pageSizes"]) != spec["expectedPages"]:
+        raise RuntimeError(f"{path.name}: expected page sizes {spec['expectedPages']}")
+    label = f"{manifest.get('displayName', '')} {manifest.get('description', '')}".casefold()
+    if (manifest.get("includesGapps") or manifest.get("includesGoogleServices")
+            or any(word in label for word in ("gapps", "google play", "aurora store", "lsposed"))):
+        raise RuntimeError(f"{path.name}: optional services must be packaged separately from the base ROM")
+    with ZipFile(path) as archive:
+        if sorted(archive.namelist()) != ["manifest.json", "system.img", "vendor.img"]:
+            raise RuntimeError(f"{path.name}: expected only manifest.json, system.img and vendor.img")
+        for name in ("system.img", "vendor.img"):
+            digest = manifest.get("sha256", {}).get(name, "")
+            if (archive.getinfo(name).file_size <= 0 or not isinstance(digest, str)
+                    or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest.lower())):
+                raise RuntimeError(f"{path.name}: incomplete bundled image {name}")
+    return manifest, unpacked
+
+
 def stage_bundled_roms(cache_dir: Path, repo_images_dir: Path | None, out_dir: Path) -> list[dict]:
     rom_cache_dir = cache_dir / "roms"
     rom_cache_dir.mkdir(parents=True, exist_ok=True)
@@ -503,7 +524,7 @@ def stage_bundled_roms(cache_dir: Path, repo_images_dir: Path | None, out_dir: P
         valid_cached = False
         if cached.is_file():
             try:
-                inspect_cached_vrom(cached, spec["expectedApi"])
+                inspect_bundled_rom(cached, spec)
                 valid_cached = True
             except Exception as exc:
                 print(f"[addons] Re-optimizing invalid cached ROM {cached.name}: {exc}")
@@ -520,11 +541,13 @@ def stage_bundled_roms(cache_dir: Path, repo_images_dir: Path | None, out_dir: P
                 if source_file is not None:
                     break
             if source_file is None:
-                print(f"[addons] Skipping bundled ROM {spec['fileName']}: source image not found locally.")
-                continue
+                raise RuntimeError(
+                    f"Required VROM {spec['fileName']} unavailable. Supply the complete image in "
+                    f"{rom_cache_dir} or {repo_images_dir or 'the repository images directory'}."
+                )
             optimize_vrom_to_cache(source_file, cached, spec["expectedApi"])
 
-        manifest, unpacked_bytes = inspect_cached_vrom(cached, spec["expectedApi"])
+        manifest, unpacked_bytes = inspect_bundled_rom(cached, spec)
         dst = out_dir / spec["assetRel"]
         copy_if_changed(cached, dst)
         staged.append(

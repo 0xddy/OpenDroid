@@ -1,3 +1,5 @@
+import com.android.build.api.artifact.SingleArtifact
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
@@ -84,6 +86,11 @@ val prepareBundledAddons = tasks.register<Exec>("prepareBundledAddons") {
     val scriptFile = rootProject.file("scripts/prepare_bundled_addons.py")
     val repoImagesDir = rootProject.file("images")
     inputs.file(scriptFile)
+    val cache = providers.environmentVariable("OPENDROID_ADDONS_CACHE")
+        .orElse("${System.getProperty("user.home")}/AndroidDev/addons-cache")
+    inputs.property("addonsCache", cache)
+    inputs.files(fileTree(cache) { include("roms/*.vrom", "*.vrom") })
+    inputs.files(fileTree(repoImagesDir) { include("*.vrom") })
     outputs.dir(generatedBundledAddonsDir)
 
     doFirst {
@@ -108,6 +115,20 @@ tasks.configureEach {
 
 tasks.named("preBuild") {
     dependsOn(prepareBundledAddons)
+}
+
+// Check the actual APK, including when Gradle reuses a previous packaging task.
+androidComponents.onVariants { variant ->
+    val suffix = variant.name.replaceFirstChar { it.uppercase() }
+    val apkDir = variant.artifacts.get(SingleArtifact.APK)
+    val verifyRoms = tasks.register<Exec>("verify${suffix}BundledRoms") {
+        inputs.dir(apkDir)
+        val script = rootProject.file("scripts/verify_bundled_roms.py")
+        commandLine("python3", "-B", script.absolutePath, apkDir.get().asFile.absolutePath)
+    }
+    tasks.configureEach {
+        if (name == "assemble$suffix" || name == "install$suffix") dependsOn(verifyRoms)
+    }
 }
 
 dependencies {

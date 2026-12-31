@@ -451,7 +451,7 @@ private fun WizardStepIndicator(
     currentStep: Int,
     onSelectStep: (Int) -> Unit,
 ) {
-    val labels = listOf("1 配置", "2 版本", "3 ROM", "4 服务")
+    val labels = listOf("1 配置", "2 版本", "3 ROM", "4 预载服务")
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -620,7 +620,7 @@ private fun StepRomSelection(
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = rom.sizeBytes.formatBytes(),
+                            text = "纯净版 · ${rom.sizeBytes.formatBytes()}",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -760,17 +760,21 @@ private fun StepInitialServices(
     val bundledGms = bundledAddons.gappsFor(apiLevel)
     val gmsAvailable = romIncludesGms || bundledGms != null || hasLocalGapps
 
-    ExpressiveSectionHeader("初始服务")
+    ExpressiveSectionHeader("预载服务")
+    Text(if (romIncludesGms) "导入的镜像自带 Google 服务。其他选项仅应用到本虚拟机。"
+        else "默认全部关闭。只为本虚拟机添加选中的服务。", style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant)
     ExpressiveTileGroup {
         tile {
             val gmsSub = when {
-                romIncludesGms || bundledGms != null -> "Google 核心三件套"
+                romIncludesGms -> "外部镜像自带"
+                bundledGms != null -> "Play 商店、Play 服务和服务框架"
                 hasLocalGapps -> "使用本地 GApps 包"
                 else -> "需导入 API $apiLevel 本地 GApps 包"
             }
             ExpressiveToggleRow(
                 icon = OpenDroidIcons.GooglePlay,
-                title = "Google 服务",
+                title = "Google Play 商店与服务",
                 subtitle = gmsSub,
                 checked = gmsEnabled && gmsAvailable,
                 enabled = gmsAvailable,
@@ -978,7 +982,7 @@ private fun CreateBottomBar(
                 val nextLabel = when (currentStep) {
                     STEP_BASIC -> "下一步：选择版本"
                     STEP_ANDROID_VERSION -> "下一步：选择 ROM"
-                    else -> "下一步：初始服务"
+                    else -> "下一步 · 预载服务"
                 }
                 Button(
                     onClick = onNextStep,

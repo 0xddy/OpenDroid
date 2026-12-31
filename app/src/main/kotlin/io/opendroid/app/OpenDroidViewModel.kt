@@ -437,32 +437,21 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
             _bannerMessage.value = it
             return
         }
-        // When offline bundled GMS exists for this API level, prefer an already-ready ROM directly
-        // instead of forcing a separate GApps-ROM download.
-        val hasBundled = bundledAddons.gappsFor(status.spec.apiLevel) != null
-        val variant = if (options.googleServicesEnabled && !status.spec.includesGoogleServices && !hasBundled) {
-            _builtInRoms.value.firstOrNull {
-                it.spec.includesGoogleServices && it.spec.apiLevel == status.spec.apiLevel &&
-                    it.supportsPageSize(compatibility.value.pageSizeBytes) && (it.isReadyLocally || !status.isReadyLocally)
-            }
-        } else {
-            null
-        }
-        val selected = variant ?: status
+        // Preloads belong to the new instance. They never change its base image.
         fun create(rom: File) {
             val resolved = resolveOfflineGappsOption(
                 options = options,
-                apiLevel = selected.spec.apiLevel,
-                romIncludesGapps = selected.spec.includesGoogleServices,
+                apiLevel = status.spec.apiLevel,
+                romIncludesGapps = false,
             ) ?: return
             createInstanceFromVromFile(rom, false, resolved, onCreated)
         }
-        val cached = selected.cachedFile
-        if (cached != null && cached.isFile) create(cached) else downloadBuiltInRom(selected.spec.id, ::create)
+        val cached = status.cachedFile
+        if (cached != null && cached.isFile) create(cached) else downloadBuiltInRom(status.spec.id, ::create)
     }
 
     /**
-     * Resolves Google Services strictly from offline sources (built-in ROM GMS, APK-bundled
+     * Resolves Google Services strictly from offline sources (imported ROM GMS, APK-bundled
      * offline GApps core for API 33/36, or locally imported GApps ZIP). Never downloads remotely.
      */
     private fun resolveOfflineGappsOption(

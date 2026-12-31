@@ -124,7 +124,7 @@ internal fun ResourcesScreen(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
-                                    "Android ${rom.androidVersion} · ${rom.sizeBytes.formatBytes()}",
+                                    "Android ${rom.androidVersion} 纯净版 · ${rom.sizeBytes.formatBytes()}",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
@@ -219,7 +219,7 @@ internal fun ResourcesScreen(
             }
 
             // Section 2: System Components
-            ExpressiveSectionHeader("系统组件")
+            ExpressiveSectionHeader("可选预载服务")
             ExpressiveTileGroup {
                 tile {
                     BundledOfflineRow(
@@ -242,7 +242,7 @@ internal fun ResourcesScreen(
                         BundledOfflineRow(
                             icon = OpenDroidIcons.GooglePlay,
                             title = gapps.title,
-                            subtitle = "Google 核心三件套",
+                            subtitle = "Play 商店、Play 服务和服务框架"
                         )
                     }
                 }

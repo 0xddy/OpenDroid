@@ -65,7 +65,6 @@ data class RomDownloadProgress(
 
 object BuiltInRomCatalog {
     const val ID_COLOROS_13 = "coloros13_oppo"
-    const val ID_ANDROID13_GAPPS = "a13_gapps"
     const val ID_ANDROID13_VANILLA = "a13_vanilla"
 
     const val ID_GAPPS_CORE = "gapps_13_play_core"
@@ -79,12 +78,6 @@ object BuiltInRomCatalog {
     private const val VANILLA_MIRROR = "https://github.com/GreyCodeNetwork/VOS/releases/download/roms-a16-a17/VOS-Custom-a13lite64.vrom"
     private const val VANILLA_BYTES = 745_868_272L
     private const val VANILLA_SHA256 = "c3472800dad8a91eb57bf001e89b362c3a1854042c9cbe10a40866bf497d1dfa"
-
-    private const val GAPPS_FILE = "waydroid-lineage20-gapps.vrom"
-    private const val GAPPS_URL = "https://github.com/yoro1836/wayondroid/releases/download/rom-GAPPS/waydroid-lineage20-gapps.vrom"
-    private const val GAPPS_MIRROR = "https://github.com/GreyCodeNetwork/VOS/releases/download/roms-a16-a17/VOS-Custom-a13gapps64.vrom"
-    private const val GAPPS_BYTES = 1_157_079_790L
-    private const val GAPPS_SHA256 = "2c5fed8e18a9c8b5857c12bc4f0b564a7501df1ba02163c7cd052bbe6a48cc57"
 
     private const val MINDTHEGAPPS_URL =
         "https://github.com/MindTheGapps/13.0.0-arm64/releases/download/MindTheGapps-13.0.0-arm64-20231025_200931/MindTheGapps-13.0.0-arm64-20231025_200931.zip"
@@ -205,22 +198,6 @@ object BuiltInRomCatalog {
             expectedBytes = VANILLA_BYTES,
             expectedSha256 = VANILLA_SHA256,
             allowLocalVanillaReuse = true,
-        ),
-        BuiltInRomSpec(
-            id = ID_ANDROID13_GAPPS,
-            title = "Android 13 + Google",
-            subtitle = "含 Play 商店与服务",
-            badge = "GMS",
-            androidVersion = "13",
-            defaultInstanceName = "Android 13 · GMS",
-            defaultPresetId = "host",
-            includesGoogleServices = true,
-            fileName = GAPPS_FILE,
-            downloadUrl = GAPPS_URL,
-            fallbackUrls = listOf(GAPPS_MIRROR),
-            expectedBytes = GAPPS_BYTES,
-            expectedSha256 = GAPPS_SHA256,
-            allowLocalVanillaReuse = false,
         ),
         BuiltInRomSpec(
             id = ID_ANDROID13_VANILLA,

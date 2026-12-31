@@ -24,6 +24,27 @@ class VmCreationModelsTest {
     )
 
     @Test
+    fun preloadsAreOptInAndNeverSelectABundledServiceVariant() {
+        val defaults = CreateInstanceOptions("Vanilla")
+        assertFalse(defaults.containerRootEnabled)
+        assertFalse(defaults.lsposedEnabled)
+        assertFalse(defaults.googleServicesEnabled)
+        assertFalse(defaults.installAuroraStore)
+        assertFalse(defaults.keepAliveScreenOff)
+        assertTrue(defaults.gappsArchivePath.isEmpty())
+        assertTrue(defaults.extraAutoInstallApkPaths.isEmpty())
+        assertTrue(BuiltInRomCatalog.entries.none { it.includesGoogleServices })
+        val clean = BuiltInRomCatalog.entries.first { it.id == BuiltInRomCatalog.ID_ANDROID13_VANILLA }
+        val legacy = clean.copy(id = "legacy", includesGoogleServices = true)
+        val choices = VmVersionCatalog.buildChoices(
+            localVroms = emptyList(),
+            builtInRoms = listOf(BuiltInRomStatus(legacy, null), BuiltInRomStatus(clean, null)),
+            bundledGmsApiLevels = emptySet(),
+        )
+        assertEquals(listOf(clean), choices.first { it.apiLevel == 33 }.builtInRoms.map { it.spec })
+    }
+
+    @Test
     fun versionCatalogFiltersRomsByVersionAndDeduplicatesGappsAndPresetVariants() {
         val local16 = LocalVromEntry(
             file = File("/tmp/od16-lineage23-4k16k.vrom"),

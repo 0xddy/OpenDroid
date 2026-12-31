@@ -135,7 +135,7 @@ object VmVersionCatalog {
             } else {
                 builtInRoms
                     .filter { it.spec.apiLevel == api }
-                    .filterNot { it.spec.includesGoogleServices && api in bundledGmsApiLevels }
+                    .filterNot { it.spec.includesGoogleServices }
                     .filterNot { it.spec.id == BuiltInRomCatalog.ID_COLOROS_13 }
                     .filterNot { it.cachedFile != null && it.cachedFile.absolutePath in localCanonPaths }
             }
