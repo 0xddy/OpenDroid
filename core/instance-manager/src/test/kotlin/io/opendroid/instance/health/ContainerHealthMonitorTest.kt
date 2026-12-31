@@ -12,6 +12,19 @@ import org.junit.Test
 class ContainerHealthMonitorTest {
 
     @Test
+    fun onlyPreWatchdogHeadersAreWarnings() {
+        fun parse(text: String) = GuestIncidentParsers.parseAnrTrace("od-1", "run-1", "anr_1", text, 123L)
+        val header = "Watchdog-Type: pre_watchdog"
+        val dump = "----- pid 100 at 2026-12-31 -----\nCmd line: system_server"
+        val warning = parse("Subject: Blocked in handler\n$header\n$dump")
+        assertEquals(IncidentKind.SYSTEM_WARNING, warning.kind)
+        assertEquals(IncidentSeverity.WARNING, warning.severity)
+        assertTrue(warning.details.contains(header))
+        assertEquals(IncidentSeverity.CRITICAL, parse("Watchdog-Type: watchdog\n$dump").severity)
+        assertEquals(IncidentSeverity.CRITICAL, parse("$dump\n$header").severity)
+    }
+
+    @Test
     fun parsesAnrTraceTombstoneDropboxMeminfoAndLogcatAccurately() {
         val anrText = """
             ----- pid 4512 at 2026-12-31 12:30:01.123 -----

@@ -36,9 +36,25 @@ git submodule update --init --recursive --checkout
 bash scripts/verify_all.sh
 ```
 
-> **Android 12 及以上的子进程限制**
->
-> `exit=137` 可能与内存压力、后台限制或系统清理子进程有关。先检查宿主日志。若 ActivityManager 记录了 `Trimming phantom processes`，可在测试设备的开发者选项中开启「停用子进程限制」。此选项影响整个宿主，测试完请恢复原值。OpenDroid 只读取该选项，读取失败时按未知状态提示。
+## LineageOS 23.0 双页测试
+
+Android 12 及以上宿主启动前会检查子进程限制。若 ActivityManager 记录了 `Trimming phantom processes`，可在支持的宿主上打开开发者选项中的「停用子进程限制」。返回后会重新检查。App 不会自行修改宿主设置，也允许选择「仍然启动」。仅凭 `exit=137` 无法区分子进程清理和内存不足。
+
+在已安装 Debug APK、已授权 ADB 的 ARM64 测试设备上，先停止实例。将下方序列号替换为 `adb devices` 中的目标设备。第一条命令仅复制当前宿主的内核配置和 SELinux 策略版本，供 Guest 启动时校验。
+
+```bash
+python3 scripts/prepare_r14_host.py --serial emulator-5556 --snapshot
+```
+
+如果需要用 ADB 停用子进程限制，可选用下方命令。该设置对**整个宿主**生效，优先于开发者选项。工具在 App 私有目录保留原值，测试结束后请在清除数据或卸载之前恢复。直接粘贴应用内的 ADB 命令不会生成此备份。
+
+```bash
+python3 scripts/prepare_r14_host.py --serial emulator-5556 --disable-limit
+# 测试完成并停止实例后恢复
+python3 scripts/prepare_r14_host.py --serial emulator-5556 --restore-limit
+```
+
+内核更新后要重新执行 `--snapshot`。若 ADB 无权读取任一文件，工具会报错。缺少匹配数据时，部分宿主仍会出现 Android System 兼容性告警。详见[验证范围和已知问题](docs/COMPATIBILITY.md)及[开源致谢](docs/ACKNOWLEDGEMENTS.md)。
 
 ## 许可证
 

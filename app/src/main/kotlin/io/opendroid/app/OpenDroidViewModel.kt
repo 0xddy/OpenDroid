@@ -702,7 +702,43 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
 
     // --- R02 & R09: Lifecycle commands executed on appScope so rotation never cancels them ---
 
-    fun startInstance(instanceId: String) {
+    private val _processLimit = MutableStateFlow<ProcessLimit?>(null)
+    internal val processLimit = _processLimit.asStateFlow()
+    private var pendingLaunch: (() -> Unit)? = null
+    private var limitCheck: Job? = null
+
+    // Check before starting any guest processes, including import and restart.
+    // Keep a running instance alive until the user accepts a restart.
+    private fun checkBeforeLaunch(launch: () -> Unit) {
+        viewModelScope.launch {
+            if (pendingLaunch != null) return@launch
+            pendingLaunch = launch
+            recheckProcessLimit()
+        }
+    }
+
+    internal fun recheckProcessLimit() {
+        if (pendingLaunch == null) return
+        limitCheck?.cancel()
+        limitCheck = viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) { readProcessLimit(app) }
+            if (result == ProcessLimit.UNRESTRICTED) {
+                completeLaunchCheck(true)
+            } else {
+                _processLimit.value = result
+            }
+        }
+    }
+
+    internal fun completeLaunchCheck(proceed: Boolean) {
+        val action = pendingLaunch ?: return
+        pendingLaunch = null
+        limitCheck?.cancel()
+        _processLimit.value = null
+        if (proceed) action()
+    }
+
+    fun startInstance(instanceId: String) = checkBeforeLaunch {
         runtime.scope.launch(Dispatchers.IO) {
             val (w, h, dpi) = recommendedGuestDisplay()
             val receipt = controller.submit(
@@ -733,7 +769,7 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun restartInstance(instanceId: String, onRestarted: () -> Unit = {}) {
+    fun restartInstance(instanceId: String, onRestarted: () -> Unit = {}) = checkBeforeLaunch {
         runtime.scope.launch(Dispatchers.IO) {
             val stopReceipt = controller.submit(
                 InstanceCommand.Stop(

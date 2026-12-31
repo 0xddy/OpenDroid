@@ -1,0 +1,112 @@
+#!/usr/bin/env python3
+"""Prepare a selected Android host for OpenDroid Debug using authorized adb."""
+import argparse
+import gzip
+import io
+import re
+import subprocess
+import sys
+import zlib
+
+FLAG = "settings_enable_monitor_phantom_procs"
+APP = "io.opendroid.app"
+INFO = "files/kernel-info"
+BACKUP = "files/original-phantom-monitor"
+
+
+def validate_kernel(stamp, policy, config):
+    if not re.fullmatch(rb"[^\r\n]{1,64}\n[^\r\n]{1,64}\n", stamp):
+        raise ValueError("invalid uname output")
+    if not re.fullmatch(rb"[1-9][0-9]{0,3}\n?", policy):
+        raise ValueError("cannot read the host SELinux policy version")
+    if not config.startswith(b"\x1f\x8b") or len(config) > 1024 * 1024:
+        raise ValueError("/proc/config.gz unavailable or invalid")
+    limit = 4 * 1024 * 1024
+    with gzip.GzipFile(fileobj=io.BytesIO(config)) as stream:
+        raw = stream.read(limit + 1)
+    if len(raw) > limit or b"\nCONFIG_ARM64=y\n" not in raw:
+        raise ValueError("expected the running arm64 kernel configuration")
+
+
+class Host:
+    def __init__(self, serial):
+        self.adb = ["adb", "-s", serial]
+
+    def shell(self, command, data=b""):
+        result = subprocess.run([*self.adb, "shell", "-T", command], input=data,
+                                stdout=subprocess.PIPE, check=True, timeout=20)
+        return result.stdout
+
+    def private(self, command, data=b""):
+        # Only fixed paths and commands go in the shell. File contents use stdin.
+        return self.shell(f"run-as {APP} sh -c 'umask 077; {command}'", data)
+
+    def write(self, path, data):
+        self.private(f"cat > {path}.tmp && mv {path}.tmp {path}", data)
+        if self.private(f"cat {path}") != data:
+            raise ValueError(f"failed to verify {path}")
+
+    def snapshot(self):
+        stamp = self.shell("uname -r && uname -v")
+        policy = self.shell("cat /sys/fs/selinux/policyvers")
+        config = self.shell("cat /proc/config.gz")
+        validate_kernel(stamp, policy, config)
+        self.private(f"mkdir -p {INFO} && rm -f {INFO}/kernel")
+        self.write(f"{INFO}/config.gz", config)
+        self.write(f"{INFO}/policyvers", policy)
+        self.write(f"{INFO}/kernel", stamp)
+        print("Verified kernel snapshot for", stamp.splitlines()[0].decode())
+
+    def monitor(self):
+        return self.shell(f"settings get global {FLAG}").strip().decode()
+
+    def change_monitor(self, restore):
+        current = self.monitor()
+        original = self.private(f"if test -f {BACKUP}; then cat {BACKUP}; else echo absent; fi").strip().decode()
+        if original not in ("absent", "true", "1", "null"):
+            raise ValueError("unexpected saved setting")
+        if restore:
+            if original == "absent":
+                print("No saved setting. Unchanged.")
+                return
+            if current != "false":
+                raise ValueError("setting has changed since preparation, refusing to overwrite")
+            target = original
+        else:
+            if current in ("false", "0"):
+                print("Monitor already disabled. Unchanged.")
+                return
+            if original != "absent" or current not in ("true", "1", "null"):
+                raise ValueError("unexpected setting or outstanding backup, refusing to overwrite")
+            self.write(BACKUP, current.encode())
+            target = "false"
+        self.shell(f"settings delete global {FLAG}" if target == "null"
+                   else f"settings put global {FLAG} {target}")
+        if self.monitor() != target:
+            raise ValueError("host did not apply the requested setting")
+        if restore:
+            self.private(f"rm -f {BACKUP}")
+        print(f"Host-wide {FLAG} changed from {current} to {target}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--serial", required=True, help="one device serial from adb devices")
+    parser.add_argument("--snapshot", action="store_true", help="copy kernel metadata into Debug app storage")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--disable-limit", action="store_true", help="disable phantom monitoring for ALL host apps")
+    mode.add_argument("--restore-limit", action="store_true", help="restore the saved host setting before uninstall")
+    args = parser.parse_args()
+    host = Host(args.serial)
+    print(f"{args.serial} global {FLAG} = {host.monitor()}")
+    if args.snapshot:
+        host.snapshot()
+    if args.disable_limit or args.restore_limit:
+        host.change_monitor(args.restore_limit)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, EOFError, ValueError, subprocess.SubprocessError, zlib.error) as exc:
+        sys.exit(f"Preparation failed: {exc}")

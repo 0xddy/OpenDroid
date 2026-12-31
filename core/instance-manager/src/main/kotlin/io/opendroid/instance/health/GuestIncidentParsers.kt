@@ -29,8 +29,14 @@ object GuestIncidentParsers {
             Regex("""pid\s+\d+""").find(pidLine)?.value ?: fileName
         }
 
+        // Android also writes diagnostic traces here before the watchdog
+        // deadline. Only honor the explicit header before the first dump.
+        val preWatchdog = lines.takeWhile { !it.startsWith("-----") }
+            .any { it.trim() == "Watchdog-Type: pre_watchdog" }
+
         // Capture header + main thread stack snippet for actionable ANR triage.
         val snippet = buildString {
+            if (preWatchdog) appendLine("Watchdog-Type: pre_watchdog")
             if (pidLine.isNotBlank()) appendLine(pidLine)
             if (cmdLine.isNotBlank()) appendLine("Cmd line: $cmdLine")
             if (subject.isNotBlank()) appendLine("Subject: $subject")
@@ -40,16 +46,18 @@ object GuestIncidentParsers {
             for (line in excerpt) appendLine(line)
         }.trim().take(MAX_DETAILS_CHARS)
 
-        val summary = subject.ifBlank { "容器进程 $process 发生 ANR（文件：$fileName）" }
+        val summary = subject.ifBlank {
+            if (preWatchdog) "系统线程响应较慢，已采集堆栈" else "容器进程 $process 发生 ANR（文件：$fileName）"
+        }
         return ContainerIncident(
             id = "inc-${UUID.randomUUID().toString().take(8)}",
             instanceId = instanceId,
             runId = runId,
-            kind = IncidentKind.ANR,
-            severity = IncidentSeverity.CRITICAL,
+            kind = if (preWatchdog) IncidentKind.SYSTEM_WARNING else IncidentKind.ANR,
+            severity = if (preWatchdog) IncidentSeverity.WARNING else IncidentSeverity.CRITICAL,
             timestampMs = timestampMs,
             processName = process,
-            title = "ANR：$process",
+            title = if (preWatchdog) "系统看门狗预警" else "ANR：$process",
             summary = summary,
             details = snippet.ifBlank { text.take(MAX_DETAILS_CHARS) },
             source = "anr_trace:$fileName",

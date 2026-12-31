@@ -1,0 +1,9 @@
+# 开源致谢
+
+本项目的免 Root 引擎基于 [Wayondroid](https://github.com/yoro1836/wayondroid)（GPL-3.0）和其中的 tawcroot（MIT）。[补丁索引](../patches/wayondroid/README.md) 记录上游版本和本地改动。
+
+R14 宿主启动检查参考 [GreyCodeNetwork/VOS](https://github.com/GreyCodeNetwork/VOS/tree/3f6764548d76dfef9a34e5c3d77a00338718b1ed)（GPL-3.0）的 [SetupChecks.kt](https://github.com/GreyCodeNetwork/VOS/blob/3f6764548d76dfef9a34e5c3d77a00338718b1ed/app/src/main/java/io/greycode/vos/xiaomi/SetupChecks.kt) 和 [DeviceCompat.kt](https://github.com/GreyCodeNetwork/VOS/blob/3f6764548d76dfef9a34e5c3d77a00338718b1ed/app/src/main/java/io/greycode/vos/host/DeviceCompat.kt)。感谢该项目演示如何结合 Android 版本、全局设置和开发者选项判断子进程限制。OpenDroid 独立实现了状态判断、启动前提示和可恢复的 ADB 工具。
+
+Android 16 的行为依据包括 [FeatureFlagUtils](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/android16-release/core/java/android/util/FeatureFlagUtils.java)、[PhantomProcessPreferenceController](https://android.googlesource.com/platform/packages/apps/Settings/+/refs/heads/android16-release/src/com/android/settings/development/PhantomProcessPreferenceController.java)、[apexd](https://android.googlesource.com/platform/system/apex/+/refs/heads/android16-release/apexd/apexd.cpp) 和 [SurfaceFlinger](https://android.googlesource.com/platform/frameworks/native/+/refs/heads/android16-release/services/surfaceflinger/SurfaceFlinger.cpp)。
+
+双页回归使用 [waydroid-on-asahi 发布的 LineageOS 23.0 构建](https://github.com/UtkarshVerma/waydroid-on-asahi/releases/tag/lineage-23.0)，来源和摘要见[兼容性记录](COMPATIBILITY.md)。

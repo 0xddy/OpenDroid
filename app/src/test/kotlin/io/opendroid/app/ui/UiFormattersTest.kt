@@ -1,5 +1,7 @@
 package io.opendroid.app.ui
 
+import io.opendroid.app.ProcessLimit
+import io.opendroid.app.processLimit
 import io.opendroid.app.ui.icons.OpenDroidIcons
 import io.opendroid.instance.BootStage
 import io.opendroid.instance.InstanceStatus
@@ -18,14 +20,26 @@ class UiFormattersTest {
         assertTrue(isEngineExit137("Android stopped (init exited with 137)"))
         assertTrue(!isEngineExit137("容器 pm install 失败（exit=137）"))
         assertTrue(!isEngineExit137("binderd exited (1)"))
-        assertTrue("子进程" !in childProcessExitHint(30, null, "Google"))
-        assertTrue("子进程" in childProcessExitHint(31, null, "Google"))
-        assertTrue("子进程" in childProcessExitHint(36, "true", "Google"))
+        assertTrue("子进程" !in childProcessExitHint(ProcessLimit.UNRESTRICTED, "Google"))
+        assertTrue("子进程" in childProcessExitHint(ProcessLimit.DEFAULT, "Google"))
+        assertTrue("子进程" in childProcessExitHint(ProcessLimit.UNKNOWN, "Google"))
+        val hint = childProcessExitHint(ProcessLimit.UNRESTRICTED, "Xiaomi")
+        assertTrue("子进程" !in hint && "自启动" in hint && "内存" in hint)
+        assertTrue("后台运行" in childProcessExitHint(ProcessLimit.MONITORED, "OnePlus"))
+    }
+
+    @Test
+    fun processLimitUsesGlobalBeforeDeveloperOverride() {
+        assertEquals(ProcessLimit.UNRESTRICTED, processLimit(30, null, null))
+        assertEquals(ProcessLimit.DEFAULT, processLimit(31, null, ""))
+        assertEquals(ProcessLimit.UNKNOWN, processLimit(36, null, null))
+        assertEquals(ProcessLimit.UNKNOWN, processLimit(36, "other", "false"))
+        assertEquals(ProcessLimit.MONITORED, processLimit(36, "true", "false"))
+        assertEquals(ProcessLimit.MONITORED, processLimit(36, "", "1"))
+        assertEquals(ProcessLimit.UNRESTRICTED, processLimit(36, null, "false"))
         for (off in listOf("False", "0")) {
-            val hint = childProcessExitHint(36, off, "Xiaomi")
-            assertTrue("子进程" !in hint && "自启动" in hint && "内存" in hint)
+            assertEquals(ProcessLimit.UNRESTRICTED, processLimit(36, off, "true"))
         }
-        assertTrue("后台运行" in childProcessExitHint(36, "1", "OnePlus"))
     }
 
     @Test

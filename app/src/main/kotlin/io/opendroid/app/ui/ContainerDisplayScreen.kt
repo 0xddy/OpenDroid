@@ -1,7 +1,6 @@
 package io.opendroid.app.ui
 
 import android.os.Build
-import android.provider.Settings
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.Surface
@@ -41,6 +40,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -52,6 +52,10 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.opendroid.app.ProcessLimit
+import io.opendroid.app.readProcessLimit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import io.opendroid.app.OpenDroidViewModel
 import io.opendroid.app.ui.icons.OpenDroidIcons
 import io.opendroid.app.ui.theme.SystemBarAppearance
@@ -205,15 +209,10 @@ internal fun ContainerDisplayScreen(
                         val message = state.errorMessage.orEmpty()
                         if (isEngineExit137(message)) {
                             val context = LocalContext.current
-                            val hint = remember(context, message) {
-                                val monitor = if (Build.VERSION.SDK_INT >= 31) runCatching {
-                                    Settings.Global.getString(
-                                        context.contentResolver,
-                                        "settings_enable_monitor_phantom_procs",
-                                    )
-                                }.getOrNull() else null
-                                childProcessExitHint(Build.VERSION.SDK_INT, monitor, Build.MANUFACTURER)
+                            val limit by produceState(ProcessLimit.UNKNOWN, context, message) {
+                                value = withContext(Dispatchers.IO) { readProcessLimit(context) }
                             }
+                            val hint = childProcessExitHint(limit, Build.MANUFACTURER)
                             Text(hint, style = MaterialTheme.typography.bodySmall, color = Color.White)
                         }
                         Text(

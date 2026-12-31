@@ -97,6 +97,7 @@ fun OpenDroidRoot(
 
     val themeMode by vm.themeMode.collectAsStateWithLifecycle()
     val pendingRoot by vm.pendingRootApproval.collectAsStateWithLifecycle()
+    val processLimit by vm.processLimit.collectAsStateWithLifecycle()
 
     BackHandler(
         enabled = when (val s = currentScreen) {
@@ -192,6 +193,18 @@ fun OpenDroidRoot(
                 instanceId = screen.instanceId,
                 onBack = { currentScreen = Screen.Tabs(TopTab.MACHINES) },
                 onOpenDetail = { tabIdx -> currentScreen = Screen.Detail(screen.instanceId, tabIdx) },
+            )
+        }
+
+        processLimit?.let { limit ->
+            HostProcessDialog(
+                limit = limit,
+                onRetry = vm::recheckProcessLimit,
+                onContinue = { vm.completeLaunchCheck(true) },
+                onCancel = {
+                    vm.completeLaunchCheck(false)
+                    if (currentScreen is Screen.Display) currentScreen = Screen.Tabs(TopTab.MACHINES)
+                },
             )
         }
 

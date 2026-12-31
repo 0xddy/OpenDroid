@@ -78,7 +78,8 @@ SRC_C_PROD = [
 ABI_CONFIG = {
     "arm64-v8a": {
         "clang": "aarch64-linux-android29-clang",
-        "base": 0x2000000000,
+        # Keep the fixed runner below the 16 KiB arm64 ASan shadow.
+        "base": 0x800000000,
         "extra_cflags": ["-mno-outline-atomics"],
         "asm": [
             "src/arch/aarch64_stub.S",

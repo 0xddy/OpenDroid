@@ -139,6 +139,7 @@ object WayondroidHostProbe {
             "libvine_apexd_shim.so",
             "libvine_apex_service.so",
             "libvine_hwc_pool.so",
+            "libvine_kernel_info.so",
             "libvine_pulse.so",
             "libvine_gralloc.so",
             "libvine_vold_shim.so",

@@ -7,10 +7,10 @@
 | 组件 | 仓库 | 锁定分支 / 提交 | 许可协议 |
 | --- | --- | --- | --- |
 | OpenDroid 主仓库 | `https://github.com/0xddy/OpenDroid` | `main`（参见 `git rev-parse HEAD`） | GNU GPL v3.0 |
-| Wayondroid Fork 子模块（`third_party/wayondroid`） | `https://github.com/0xddy/wayondroid` | `main` @ `14740cdba680ac7d58f6ea624cbfa05b53f8eddb` | GNU GPL v3.0（`tawcroot` 为 MIT） |
+| Wayondroid Fork 子模块（`third_party/wayondroid`） | `https://github.com/0xddy/wayondroid` | `main` @ `9e45632e68ca6598dfa3df3a0a65d3db5034fc86` | GNU GPL v3.0（`tawcroot` 为 MIT） |
 | Wayondroid 上游基线 | `https://github.com/yoro1836/wayondroid` | `99f64b19a62500f03ee3b82175fe06ebcf54299c` | GNU GPL v3.0 |
 
-Fork 补丁明细与上游合入追踪见 [patches/wayondroid/README.md](../patches/wayondroid/README.md)（P01 `netemu.c` 套接字缓冲区权限回退、P02 `syscalls_fs.c` Android 16 `trace_marker` SELinux 兼容、P03 预装 APEX / CAPEX 解包与启动状态通知、P04 实例私有 BPF 表、P05 虚拟挂载命名空间切换、P06 CLAT 表、P07 动态页大小与双页测试、P08 LineageOS 23.0 启动与应用安装）。
+Fork 补丁明细与上游合入追踪见 [patches/wayondroid/README.md](../patches/wayondroid/README.md)（P01 `netemu.c` 套接字缓冲区权限回退、P02 `syscalls_fs.c` Android 16 `trace_marker` SELinux 兼容、P03 预装 APEX / CAPEX 解包与启动状态通知、P04 实例私有 BPF 表、P05 虚拟挂载命名空间切换、P06 CLAT 表、P07 动态页大小与双页测试、P08 LineageOS 23.0 启动与应用安装、P09 双页启动检查与 HAL 稳定性）。
 
 ## 2. 锁定工具链版本
 
@@ -54,7 +54,7 @@ bash scripts/verify_all.sh
 
 ## 5. 内存页与镜像校验
 
-- `scripts/verify_all.sh` 用锁定 NDK 的 `llvm-readelf -lW` 审计 APK 内全部 `.so` 和 `assets/guest/` 下所有 ELF，包括依赖引入的库。每个文件必须有 `PT_LOAD`，每段对齐至少为 `0x4000` 且是 2 的幂，虚拟地址与文件偏移在 16 KB 页内的偏移必须相同。缺工具、缺文件或解析失败均阻断构建。当前 Debug APK 共检查 22 个 ELF，含 `libvine_apex_service.so` 和 `libvine_hwc_pool.so`。
+- `scripts/verify_all.sh` 用锁定 NDK 的 `llvm-readelf -lW` 审计 APK 内全部 `.so` 和 `assets/guest/` 下所有 ELF，包括依赖引入的库。每个文件必须有 `PT_LOAD`，每段对齐至少为 `0x4000` 且是 2 的幂，虚拟地址与文件偏移在 16 KB 页内的偏移必须相同。缺工具、缺文件或解析失败均阻断构建。当前 Debug APK 共检查 23 个 ELF，含 `libvine_apex_service.so`、`libvine_hwc_pool.so` 和 `libvine_kernel_info.so`。
 - `Zip64ImageTest` 在临时目录流式生成并解包一个 4 GiB + 5 B 的分区，需预留至少 5 GiB 临时空间。测试覆盖解包空间边界、进度、SHA-256 及 4 GiB 后的尾部数据。
 - 镜像清单要求 Android 13–17 与 API 33–37 一一对应。`pageSizes` 以字节为单位，缺省为 `[4096]`。只有已验证兼容两种页大小的镜像才应声明 `[4096, 16384]`。旧实例元数据继续使用格式版本 1。
 - 启动前先按实例元数据检查页大小。16 KB 宿主在 ext4 解包后、写入 Guest 叠加层之前再次检查 `/system/bin/init` 与 `/system/bin/linker64`。绝对符号链接在 Guest 根目录内解析。校验失败保留原包和实例文件。
