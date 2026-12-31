@@ -40,7 +40,7 @@ val ndkDirectoryProvider = androidComponents.sdkComponents.ndkDirectory
 val sdkDirectoryProvider = androidComponents.sdkComponents.sdkDirectory
 
 val buildGuestHals = tasks.register<Exec>("buildGuestHals") {
-    description = "Compiles zero-fingerprint ARM64 guest AIDL HALs and su into generated library assets."
+    description = "Builds guest ARM64 HALs, su and the LineageOS resource overlay."
     val scriptFile = rootProject.file("scripts/build_guest_hals.sh")
     inputs.file(scriptFile)
     inputs.dir(rootProject.file("guest"))

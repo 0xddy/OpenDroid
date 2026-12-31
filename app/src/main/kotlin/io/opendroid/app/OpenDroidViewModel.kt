@@ -121,6 +121,7 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
     private val runtime = app.runtime
     val controller = runtime.controller
 
+    val mediaStatus = runtime.mediaStatus
     val instances: StateFlow<List<InstanceState>> = controller.observeAll()
     val capabilities: EngineCapabilities = controller.engineCapabilities()
     val pendingRootApproval: StateFlow<PendingRootApproval?> = runtime.pendingRootApproval

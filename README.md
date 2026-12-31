@@ -2,7 +2,7 @@
 
 在未 Root 的 Android 手机上启动 Android 13 容器，提供独立宿主 APK、实例管理、权限策略与硬件共享框架。
 
-宿主已支持 ARM64 4 KB 和 16 KB 页检测。可导入 Android 13–17（API 33–37）镜像进行兼容性测试。离线包中的 Android 13 镜像仅支持 4 KB。Android 16 ARM64 模拟器已用同一份 LineageOS 23.0 镜像在两种页大小下进入容器桌面并运行 Probe。该镜像保留 Waydroid 系统服务，详见[启动弹窗与系统通知](docs/COMPATIBILITY.md#r14-启动弹窗与系统通知)。
+宿主已支持 ARM64 4 KB 和 16 KB 页检测。可导入 Android 13–17（API 33–37）镜像进行兼容性测试。离线包中的 Android 13 镜像仅支持 4 KB。Android 16 ARM64 模拟器已用同一份 LineageOS 23.0 镜像在两种页大小下启动容器并通过 Probe 的 H.264 解码测试。该版本使用 OpenDroid 安装应用，图形仍由软件渲染。详见[桌面集成与媒体回归](docs/COMPATIBILITY.md#r14-桌面集成与媒体回归)。
 
 - [产品需求文档](docs/OpenDroid-PRD.md)
 - [技术开发文档](docs/OpenDroid-DEV.md)

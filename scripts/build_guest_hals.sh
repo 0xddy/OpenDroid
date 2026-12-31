@@ -267,5 +267,24 @@ cp "$ROOT_DIR/guest/hals/vibrator/android.hardware.vibrator-service.xml" "$ASSET
 cp "$ROOT_DIR/guest/hals/camera/opendroid-camera.rc" "$ASSETS_DIR/android.hardware.camera.provider-service.rc"
 cp "$ROOT_DIR/guest/hals/camera/opendroid-camera.xml" "$ASSETS_DIR/android.hardware.camera.provider-service.xml"
 
+# The Android 16 container uses its own app installer instead of the Linux
+# desktop bridge. Keep the original signed Lineage framework intact.
+RRO="$ROOT_DIR/guest/lineage-services"
+BT="$(dirname "$AIDL_BIN")"
+WORK="$WORK_BASE/lineage-services"
+mkdir -p "$WORK"
+"$BT/aapt2" compile --dir "$RRO/res" -o "$WORK/res.zip"
+"$BT/aapt2" link --manifest "$RRO/AndroidManifest.xml" --no-resource-removal --no-resource-deduping \
+    -I "$SDK/platforms/android-36/android.jar" -o "$WORK/unsigned.apk" "$WORK/res.zip"
+"$BT/zipalign" -f 4 "$WORK/unsigned.apk" "$WORK/aligned.apk"
+# Local build identity only. No platform signature, shared UID, code or permissions.
+if [ ! -f "$WORK/overlay.p12" ]; then
+    keytool -genkeypair -keystore "$WORK/overlay.p12" -storetype PKCS12 -alias overlay \
+        -storepass android -keypass android -keyalg RSA -keysize 2048 -validity 10000 \
+        -dname "CN=OpenDroid Resource Overlay"
+fi
+"$BT/apksigner" sign --ks "$WORK/overlay.p12" --ks-pass pass:android --v4-signing-enabled false \
+    --out "$ASSETS_DIR/OpenDroidServices.apk" "$WORK/aligned.apk"
+
 ls -lh "$ASSETS_DIR"
 echo "[guest-hals] Done!"

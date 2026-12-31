@@ -11,6 +11,7 @@
  */
 #include <dlfcn.h>
 #include <errno.h>
+#include <limits.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -174,24 +175,24 @@ static const gralloc_module_t* load_gpu(void) {
     return g_gpu;
 }
 
-static int od_alloc_cam_buf(int w, int h, int format, buffer_handle_t* handle, int* stride) {
+static int alloc_media_buffer(int w, int h, int format, buffer_handle_t* handle, int* stride) {
     if (w <= 0 || h <= 0 || !handle || !stride) return -EINVAL;
-    uint32_t s = 0;
-    uint32_t sz = 0;
-    if (format == FMT_BLOB) {
-        s = (uint32_t)w;
-        sz = (uint32_t)w * (uint32_t)h;
-    } else if (format == FMT_YV12) {
-        s = ((uint32_t)w + 15u) & ~15u;
-        uint32_t cs = (s / 2u + 15u) & ~15u;
-        sz = s * (uint32_t)h + 2u * cs * (((uint32_t)h + 1u) / 2u);
+    const uint64_t s = format == FMT_BLOB ? (uint64_t)w : ((uint64_t)w + 15u) & ~15ull;
+    const uint64_t chroma_rows = ((uint64_t)h + 1u) / 2u;
+    uint64_t bytes = s * h;
+    if (format == FMT_YV12) {
+        const uint64_t chroma_stride = (s / 2u + 15u) & ~15ull;
+        bytes += 2u * chroma_stride * chroma_rows;
     } else if (format == FMT_YCBCR_420_888) {
-        s = ((uint32_t)w + 15u) & ~15u;
-        sz = s * (uint32_t)h + s * (((uint32_t)h + 1u) / 2u);
-    } else {
+        bytes += s * chroma_rows;
+    } else if (format != FMT_BLOB) {
         return -EINVAL;
     }
-    sz = (sz + 4095u) & ~4095u;
+    // Sizes travel through a 32-bit native_handle field. Round in wide
+    // arithmetic so that a large request cannot yield an undersized mapping.
+    const uint64_t page = (uint64_t)getpagesize();
+    const uint64_t sz = (bytes + page - 1u) & ~(page - 1u);
+    if (sz > UINT32_MAX || s > INT_MAX) return -EOVERFLOW;
     int fd = (int)syscall(__NR_memfd_create, "gralloc-buf", 1u /* MFD_CLOEXEC */);
     if (fd < 0) return -errno;
     if (ftruncate(fd, (off_t)sz) != 0) {
@@ -221,9 +222,10 @@ static int od_alloc_cam_buf(int w, int h, int format, buffer_handle_t* handle, i
 
 static int sw_alloc(alloc_device_t* dev, int w, int h, int format, int usage, buffer_handle_t* handle, int* stride) {
     if (format == FMT_BLOB || format == FMT_YCBCR_420_888 || format == FMT_YV12) {
-        return od_alloc_cam_buf(w, h, format, handle, stride);
+        return alloc_media_buffer(w, h, format, handle, stride);
     }
     od_alloc_device_t* od = (od_alloc_device_t*)dev;
+    if (w <= 0 || h <= 0 || h > INT_MAX - (PAD_ROWS - 1)) return -EINVAL;
     int padded_h = (h + PAD_ROWS - 1) / PAD_ROWS * PAD_ROWS;
     return od->real_dev->alloc(od->real_dev, w, padded_h, format, usage, handle, stride);
 }
@@ -335,7 +337,7 @@ static int shim_lock_ycbcr(const gralloc_module_t* m, buffer_handle_t h, int usa
         return (g && g->lock_ycbcr) ? g->lock_ycbcr(g, h, usage, l, t, w, hh, out) : -EINVAL;
     }
     od_handle_t* oh = as_od_handle(h);
-    if (!oh || !out) return -EINVAL;
+    if (!oh || !out || (oh->format != FMT_YV12 && oh->format != FMT_YCBCR_420_888)) return -EINVAL;
     int rc = od_ensure_mapped(oh);
     if (rc != 0) return rc;
     uint8_t* y = (uint8_t*)od_get_base(oh);

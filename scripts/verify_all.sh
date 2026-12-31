@@ -107,6 +107,7 @@ REQUIRED_BUNDLED_ADDONS=(
 
 REQUIRED_GUEST_ASSETS=(
   "${REQUIRED_GUEST_BINARIES[@]}"
+  "assets/guest/OpenDroidServices.apk"
   "assets/guest/android.hardware.sensors@1.0-service.waydroid.rc"
   "assets/guest/android.hardware.sensors-service.xml"
   "assets/guest/android.hardware.gnss-service.rc"
@@ -161,6 +162,22 @@ echo "OK: Checked ${#REQUIRED_GUEST_BINARIES[@]} overlay binaries for selected s
 
 AAPT2="$SDK_DIR/build-tools/36.0.0/aapt2"
 if [ -x "$AAPT2" ]; then
+  OVERLAY="$AUDIT_DIR/OpenDroidServices.apk"
+  unzip -p "$APP_APK" assets/guest/OpenDroidServices.apk > "$OVERLAY"
+  "$(dirname "$AAPT2")/apksigner" verify "$OVERLAY"
+  OVERLAY_MANIFEST="$("$AAPT2" dump xmltree "$OVERLAY" --file AndroidManifest.xml)"
+  OVERLAY_RES="$("$AAPT2" dump resources "$OVERLAY")"
+  if grep -Eq '(^classes.*[.]dex$|^lib/)' <<< "$(unzip -Z1 "$OVERLAY")" ||
+     grep -Eq 'uses-permission|sharedUserId' <<< "$OVERLAY_MANIFEST" ||
+     ! grep -Eq 'targetPackage.*="lineageos[.]platform"' <<< "$OVERLAY_MANIFEST" ||
+     ! grep -Eq 'hasCode.*=false' <<< "$OVERLAY_MANIFEST" ||
+     ! grep -Fq 'array/config_externalLineageServices' <<< "$OVERLAY_RES" ||
+     ! grep -Fq '(array) size=7' <<< "$OVERLAY_RES" ||
+     grep -Fq 'WayDroidService' <<< "$OVERLAY_RES"; then
+    echo "ERROR: Unexpected LineageOS service overlay contents" >&2
+    exit 1
+  fi
+  echo "OK: Signed resource-only LineageOS overlay with seven services."
   PROBE_MANIFEST="$("$AAPT2" dump xmltree "$PROBE_APK" --file AndroidManifest.xml)"
   # Android 16 encodes pageSizeCompat="disabled" as MANIFEST_OVERRIDE_DISABLED (64).
   if ! grep -Fq 'package="io.opendroid.probe"' <<< "$PROBE_MANIFEST" ||

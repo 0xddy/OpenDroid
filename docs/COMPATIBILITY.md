@@ -189,3 +189,31 @@ Android 13 的 12 张预建表中，10 张采用该镜像的 `netd_shared/netd.o
 | 缺少 DMA-BUF 支持 | 原宿主有 `/dev/dma_heap/system`，容器内不可见 | 部分视频缓冲区共享路径可能受限，尚未实测视频播放。 |
 
 **回归范围**　两台测试机均启用 Google 服务、Root、LSPosed 和熄屏运行，使用同一 Debug APK 首启并重启。两端均收到 `BOOT_COMPLETED`，未复现 VINTF 弹窗。16 KB 测试机记录到 Google 输入法在 `libjni_latinimegoogle.so` 初始化期间多次崩溃，数字健康首启时也因在解锁前访问凭据保护数据崩溃一次。这两项仍待处理。此次为启动回归，未重复上一轮长测。
+
+### R14 桌面集成与媒体回归
+
+本轮针对上节的三条通知。测试使用离线包中的 LineageOS 23.0，VROM 的 SHA-256 为 `6d51d967a0c9ac605a8cabd0e8ca704cfe004419384c009a55418eb9405d7f2f`。原镜像及其框架签名保持不变。
+
+| 项目 | 改动与验证 |
+| --- | --- |
+| Linux 桌面集成 | 原有 `WayDroidService` 依赖 Linux 桌面的 UserMonitor。OpenDroid 通过容器内的 Android 包管理器安装和启动应用。使用只含资源的 [Android RRO](https://source.android.com/docs/core/runtime/rros) 调整启动服务列表，移除这项不适用的集成。日志确认另外 7 项服务均启动。未修改通知权限、渠道或通知管理器。 |
+| 视频缓冲区 | 引擎 `59300ab` 使用宿主应用身份实际分配并映射一页 DMA-BUF。成功时为容器启动及命令执行单独绑定 `/dev/dma_heap/system`，保留 Codec2 的默认池。失败时使用原 gralloc 回退策略。 |
+| 视频解码 | 仅当 FFmpeg 服务及其配置已存在、标准配置路径空缺时，才建立 Codec2 列表的相对链接。软件渲染使用支持 YV12 的 gralloc 扩展，按运行时页大小分配缓冲区。Probe 用 MediaExtractor 和 MediaCodec 检查 12 个不同时间戳的可读输出帧以及流结束标志。 |
+| GPU | 当前包保持 ANGLE + SwiftShader。打开实例管理的「系统 → 图形与媒体」可查看渲染方式、宿主缓冲区和容器系统堆状态。能力检测按页大小和实际用途请求 HardwareBuffer，不匹配芯片型号。 |
+
+**适用范围**　只有 API 36、`org.lineageos.platform-res.apk` 的 SHA-256 为 `a4edb58aa74880fb0fbbdc8fa7aa8019f09b0d7d144fca5d01b8dcfde4738c56`、产品分区没有自定义 overlay 配置时，才应用这份完整服务列表。升级镜像要重新核对原始数组。检测到其他版本时，只清理本工具安装且内容未变的资源包。原 ROM 仍含 Waydroid 框架代码、资源及部分必要的 HAL 文件名。Probe 的环境抽查仅报告检查到的字段。
+
+**GPU 实验**　两台 AVD 都启用了宿主 GPU。实验版 Gfxstream 已能通过 Vulkan 读到渲染器，进入跨进程共享缓冲区分配时，两端均拒绝 `BLOB` 与 `GPU_DATA_BUFFER | CPU_READ_OFTEN | CPU_WRITE_OFTEN` 的组合。日志分别为 4096 × 1 和 16384 × 1，format 33、usage 0x1000033。[Android 16 模拟器分配器](https://android.googlesource.com/device/generic/goldfish/+/refs/heads/android16-release/hals/gralloc/allocator.cpp#340) 对 BLOB 的 GPU 用途返回 UNSUPPORTED。实验后端未随包交付，硬件渲染仍待解决。
+
+**实测记录**　使用本地 Debug 包 `6aaa3f46b90fbb22d3b839fbf594fe0691029c26e0529f36652eaf2aec46e1bd` 和 Probe `0b3b6c13fa6f36258df03bab4f9da39e69626d31a2c00da27d53671e2f3aef63`。通过 ADB 为临时 AVD 导入匹配的内核信息并暂时关闭子进程监控。未启用 Google 服务、Root 和 LSPosed。先安装上一节的 VINTF 修复版复现三条通知，再保留实例覆盖升级。另清空临时应用数据验证首启，完成 LineageOS 设置，进入 Launcher3 后重启原实例。安装包、Probe 与 VROM 摘要均在设备上逐一复核。
+
+| ARM64 AVD | 升级前 / 后的三项通知 | 全新首启 / 重启 | H.264 覆盖升级 / 首启 / 重启 |
+| --- | --- | --- | --- |
+| 4 KB，内核 6.12.38 | 3 / 0 | 通过 / 通过 | 12 / 12 / 12 帧 |
+| 16 KB，内核 6.6.66 | 3 / 0 | 通过 / 通过 | 12 / 12 / 12 帧 |
+
+两端均记录到 `c2.ffmpeg.h264.decoder` 在同一进程使用 `system` DMA-BUF 堆。首启和重启均查看了容器通知栏，正常显示 Trust 提示，未检出 Waydroid 活动通知。未观察到服务反复重启、ANR 或 tombstone。软件 gralloc 仍会拒绝 4 × 4 的 format 59 请求，未影响本次测试。测试视频仅覆盖 1 秒、128 × 96、12 fps 的 AVC Baseline 字节缓冲区解码，不覆盖视频显示、音画同步、硬解、DRM 或长时间播放。本轮未重新验证 Google 组件、第三方 ROM 或真机。
+
+`bash scripts/verify_all.sh` 通过。Debug 和未签名 Release 包各 29 个 ELF 通过 16 KB 对齐检查，两个 Probe 包通过 ZIP 对齐检查。原生 AVD 回归另行验证了重复准备、保留厂商配置和无系统堆时的配置回退。APK、通知栏截图及摘录位于本机 `images/R14-media/`，未纳入 Git。
+
+**原服务对照**　最后在两台临时实例的产品分区添加自定义 overlay 配置，保持 APK 与内核不变再启动。引擎保留了该配置并撤下自己安装的资源包。原版 `WayDroidService` 恢复运行后，两端均只报桌面整合和 GPU 两项，未再报缺少 DMA-BUF。这说明系统堆修复独立生效，也说明默认实例不再显示 GPU 通知的原因是桌面服务已退出启动列表。实际 GPU 能力应查看宿主诊断。

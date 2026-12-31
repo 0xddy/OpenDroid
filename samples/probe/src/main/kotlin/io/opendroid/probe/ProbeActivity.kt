@@ -102,11 +102,33 @@ class ProbeActivity : Activity() {
             }
         }
 
-        // Anti-fingerprint environment & all-hardware summary
+        val videoButton = Button(this).apply {
+            setOnClickListener {
+                isEnabled = false
+                text = "H.264 解码中…"
+                kotlin.concurrent.thread(name = "VideoDecodeProbe") {
+                    val result = try {
+                        resources.decodeAvcSample()
+                    } catch (e: Exception) {
+                        "失败 · ${e.message ?: e.javaClass.simpleName}"
+                    }
+                    android.util.Log.i("VideoDecodeProbe", result)
+                    runOnUiThread {
+                        if (!isDestroyed) {
+                            text = "H.264 · $result"
+                            isEnabled = true
+                        }
+                    }
+                }
+            }
+            text = "R14 测试 H.264 视频解码"
+        }
+
+        // Environment and hardware summary
         envView = TextView(this)
         hwSysView = TextView(this)
         val refreshEnvButton = Button(this).apply {
-            text = "刷新环境零特征 & 电池/马达/传感器体检"
+            text = "刷新运行环境、电池、马达和传感器信息"
             setOnClickListener {
                 refreshEnvAudit()
                 refreshSystemHardware()
@@ -171,6 +193,7 @@ class ProbeActivity : Activity() {
         listOf(
             infoView,
             writeButton,
+            videoButton,
             envView,
             hwSysView,
             refreshEnvButton,
@@ -236,14 +259,14 @@ class ProbeActivity : Activity() {
 
         envView.text = buildString {
             appendLine()
-            appendLine("[环境零特征体检]")
+            appendLine("[运行环境抽查]")
             appendLine("设备: ${Build.BRAND} ${Build.MODEL} (${Build.DEVICE} / ${Build.BOARD} / ${Build.HARDWARE})")
             appendLine("构建: ${Build.TYPE}/${Build.TAGS} · ${Build.FINGERPRINT}")
             appendLine("时区/语言: ${TimeZone.getDefault().id} / ${Locale.getDefault().toLanguageTag()}")
             appendLine("传感器列表(${allSensors.size}): ${allSensors.take(6).joinToString { "${it.name}(${it.vendor})" }}")
             appendLine(
-                if (leaks.isEmpty()) "特征检测: PASS（零容器/模拟器标识）"
-                else "特征检测: WARN 发现残留 -> ${leaks.joinToString()}",
+                if (leaks.isEmpty()) "本次抽查未匹配指定标识（不覆盖完整 ROM）"
+                else "抽查匹配到的标识  ${leaks.joinToString()}",
             )
         }
     }

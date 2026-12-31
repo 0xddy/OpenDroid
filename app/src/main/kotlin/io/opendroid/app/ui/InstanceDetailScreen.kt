@@ -584,6 +584,36 @@ private fun SystemAndEnvTab(
         else -> null
     }
 
+    val media by vm.mediaStatus.collectAsStateWithLifecycle()
+    media?.takeIf { state.bootCompleted && it.instanceId == instanceId && it.runId == state.activeRunId }?.let {
+        val renderer = when {
+            it.softwareRendering == true -> "软件渲染"
+            else -> it.renderer?.substringBefore(", OpenGL ES") ?: "未获取渲染器信息"
+        }
+        val buffers = when (it.gpuDataBuffer) {
+            false -> "宿主不支持 Gfxstream 所需的共享缓冲区"
+            true -> "宿主支持 GPU 数据缓冲区"
+            null -> "未确认宿主 GPU 缓冲区支持"
+        }
+        val heap = when (it.systemHeap) {
+            true -> "DMA-BUF 系统堆可用"
+            false -> "无法使用 DMA-BUF 系统堆，部分视频可能无法播放"
+            null -> "未获取 DMA-BUF 状态"
+        }
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("图形与媒体", style = MaterialTheme.typography.titleSmall)
+                Text(renderer, style = MaterialTheme.typography.bodyMedium)
+                Text(buffers, style = MaterialTheme.typography.bodySmall)
+                Text(heap, style = MaterialTheme.typography.bodySmall)
+            }
+        }
+    }
+
     if (state.containerRootPendingRestart || state.environmentProfilePendingRestart || state.systemAddonsPendingRestart) {
         Surface(
             shape = RoundedCornerShape(20.dp),

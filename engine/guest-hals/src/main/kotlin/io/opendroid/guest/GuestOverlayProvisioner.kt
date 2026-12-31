@@ -15,19 +15,12 @@ import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
 import java.util.Locale
 
 /**
- * ROM-agnostic, zero-fingerprint guest overlay & hardware HAL provisioner staged before every boot.
- *
- * Stages standard Android 13+ AIDL HALs and sanitizes guest build.prop files without touching
- * third_party/wayondroid:
- * - Zero container/emulator/Waydroid/OpenDroid names in guest binaries, init services, configs,
- *   VINTF manifests, or build properties.
- * - Mirrors the host device's identity, timezone, locale, carrier, sensors, camera optics, battery,
- *   and vibrator by default, or applies user-customized profile fields losslessly from backed-up
- *   pristine build.prop originals.
- * - Stages R04 `/system/xbin/su` (`04755`) ONLY when containerRootEnabled=true, removing it when false.
+ * Stages hardware, optional apps and supported product overlays before guest init.
+ * Keep vendor HALs and the ROM's original framework and signatures intact.
  */
 class GuestOverlayProvisioner(
     private val openAsset: (String) -> InputStream,
@@ -86,8 +79,47 @@ class GuestOverlayProvisioner(
         if (environment != null) {
             applyDeviceEnvironmentProps(instanceDir, rootfs, environment)
         }
+        configureLineageServices(rootfs, apiLevel)
         removeWaydroidBloatApps(rootfs)
     }
+
+    // The resource overlay replaces a complete service array. Never apply it
+    // to an unrecognised platform resource APK, even on the same API level.
+    internal fun configureLineageServices(rootfs: File, apiLevel: Int) {
+        val root = rootfs.canonicalFile
+        val framework = root.resolve("system/framework/org.lineageos.platform-res.apk")
+        val overlays = root.resolve("system/product/overlay")
+        val target = overlays.resolve("OpenDroidServices.apk")
+        val marker = root.parentFile.resolve("lineage-services.sha256")
+        // The marker lives outside the guest. Never replace an unrelated APK,
+        // follow a guest symlink, or delete a file altered since installation.
+        if (target.canonicalFile != target || Files.isSymbolicLink(target.toPath())) return
+        val existing = if (target.exists()) {
+            if (!target.isFile || target.length() > 1024 * 1024) return
+            target.readBytes().sha256()
+        } else null
+        val managed = existing != null && Files.isRegularFile(marker.toPath(), NOFOLLOW_LINKS) &&
+            marker.length() == 64L && marker.readText() == existing
+        val supported = apiLevel == 36 && framework.canonicalFile == framework &&
+            framework.isFile && framework.length() == 317706L &&
+            framework.readBytes().sha256() == LINEAGE_23_RES_SHA256 &&
+            Files.notExists(overlays.resolve("config/config.xml").toPath(), NOFOLLOW_LINKS)
+        if (!supported) {
+            if (managed) {
+                Files.delete(target.toPath())
+                Files.delete(marker.toPath())
+            }
+            return
+        }
+        val apk = openAsset("guest/OpenDroidServices.apk").use { it.readBytes() }
+        val digest = apk.sha256()
+        if (existing != null && !managed && existing != digest) return
+        if (existing != digest) writeBytesAtomically(target, apk)
+        if (!managed || existing != digest) writeTextAtomically(marker, digest)
+    }
+
+    private fun ByteArray.sha256(): String = MessageDigest.getInstance("SHA-256")
+        .digest(this).joinToString("") { "%02x".format(Locale.ROOT, it) }
 
     private fun cleanupLegacyArtifacts(rootfs: File) {
         val legacyPaths = listOf(
@@ -343,6 +375,8 @@ class GuestOverlayProvisioner(
     }
 
     companion object {
+        private const val LINEAGE_23_RES_SHA256 = "a4edb58aa74880fb0fbbdc8fa7aa8019f09b0d7d144fca5d01b8dcfde4738c56"
+
         const val MODE_FILE = 0b110_100_100 // 0644
         const val MODE_EXEC = 0b111_101_101 // 0755
         const val MODE_SETUID_EXEC = 0b100_111_101_101 // 04755

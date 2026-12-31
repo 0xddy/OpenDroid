@@ -49,7 +49,9 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
 /**
@@ -185,6 +187,8 @@ class OpenDroidRuntime(
     private val hardwareBroker: CompositeHardwareBroker
     private val hardwareBridgeServer: HardwareBridgeServer
     private val rootAuthorizer: RootAuthorizationCoordinator
+    private val currentMediaStatus = MutableStateFlow<GuestMediaStatus?>(null)
+    val mediaStatus = currentMediaStatus.asStateFlow()
     val healthMonitor: ContainerHealthMonitor
     private val postBootAppliedRuns = ConcurrentHashMap.newKeySet<String>()
 
@@ -312,6 +316,14 @@ class OpenDroidRuntime(
                     if (runId != null && running.bootCompleted) {
                         hardwareBridgeServer.startForRun(running.instanceId, runId)
                         if (postBootAppliedRuns.add("${running.instanceId}:$runId")) {
+                            if (running.metadata?.apiLevel == 36) {
+                                scope.launch(Dispatchers.IO) {
+                                    val status = controller.readMediaStatus(running, runId)
+                                    if (controller.observe(running.instanceId).value.activeRunId == runId) {
+                                        currentMediaStatus.value = status
+                                    }
+                                }
+                            }
                             scope.launch(Dispatchers.IO) {
                                 applyPostBootAddons(running)
                             }
