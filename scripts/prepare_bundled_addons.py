@@ -106,7 +106,6 @@ BUNDLED_ROM_SPECS = [
         "sourceCandidates": ["od16-lineage23-4k16k.vrom"],
         "assetRel": "addons/roms/od16-lineage23-4k16k.vrom",
         "expectedApi": 36,
-        "defaultPageSizes": [4096, 16384],
     },
     {
         "id": "bundled_a13_lineage20",
@@ -114,7 +113,6 @@ BUNDLED_ROM_SPECS = [
         "sourceCandidates": ["od13-compressed.vrom", "od13-lineage20-4k.vrom", "waydroid-lineage20-vanilla.vrom"],
         "assetRel": "addons/roms/od13-lineage20-4k.vrom",
         "expectedApi": 33,
-        "defaultPageSizes": [4096],
     },
 ]
 
@@ -436,14 +434,25 @@ def _write_raw_deflate_zip(dest: Path, manifest_bytes: bytes, raw_members: list[
         out.write(eocd)
 
 
+def read_rom_manifest(zf: ZipFile, expected_api: int) -> dict:
+    manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
+    if manifest.get("kind") != "waydroid" or manifest.get("apiLevel") != expected_api:
+        raise RuntimeError(f"{zf.filename}: expected API {expected_api}, got {manifest.get('apiLevel')}")
+    # Match VromManifest. A legacy archive without this field only declares 4 KB.
+    pages = manifest.setdefault("pageSizes", [4096])
+    if (not isinstance(pages, list) or not pages
+            or any(type(p) is not int or p not in (4096, 16384) for p in pages)
+            or len(pages) != len(set(pages))):
+        raise RuntimeError(f"{zf.filename}: invalid pageSizes declaration: {pages!r}")
+    return manifest
+
+
 def inspect_cached_vrom(path: Path, expected_api: int) -> tuple[dict, int]:
     with ZipFile(path, "r") as zf:
         infos = zf.infolist()
         if not infos or infos[0].filename != "manifest.json":
             raise RuntimeError(f"{path.name}: manifest.json must be the first ZIP entry")
-        manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
-        if manifest.get("kind") != "waydroid" or manifest.get("apiLevel") != expected_api:
-            raise RuntimeError(f"{path.name}: manifest api mismatch ({manifest.get('apiLevel')} != {expected_api})")
+        manifest = read_rom_manifest(zf, expected_api)
         names = {i.filename: i for i in infos}
         if "system.img" not in names:
             raise RuntimeError(f"{path.name}: missing system.img")
@@ -451,14 +460,10 @@ def inspect_cached_vrom(path: Path, expected_api: int) -> tuple[dict, int]:
         return manifest, unpacked
 
 
-def optimize_vrom_to_cache(src: Path, dest: Path, expected_api: int, default_page_sizes: list[int]) -> None:
+def optimize_vrom_to_cache(src: Path, dest: Path, expected_api: int) -> None:
     print(f"[addons] Optimizing bundled ROM {src.name} -> {dest.name} (level 9, manifest-first) ...")
     with ZipFile(src, "r") as zf:
-        manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
-        if manifest.get("kind") != "waydroid" or manifest.get("apiLevel") != expected_api:
-            raise RuntimeError(f"{src}: expected API {expected_api}, got {manifest.get('apiLevel')}")
-        if not manifest.get("pageSizes"):
-            manifest["pageSizes"] = default_page_sizes
+        manifest = read_rom_manifest(zf, expected_api)
         sha_map = manifest.get("sha256", {})
         members = [name for name in ("vendor.img", "system.img") if name in zf.namelist()]
         if "system.img" not in members:
@@ -502,7 +507,6 @@ def stage_bundled_roms(cache_dir: Path, repo_images_dir: Path | None, out_dir: P
                 valid_cached = True
             except Exception as exc:
                 print(f"[addons] Re-optimizing invalid cached ROM {cached.name}: {exc}")
-                cached.unlink()
 
         if not valid_cached:
             source_file: Path | None = None
@@ -510,7 +514,7 @@ def stage_bundled_roms(cache_dir: Path, repo_images_dir: Path | None, out_dir: P
             for d in search_dirs:
                 for cand in spec["sourceCandidates"]:
                     p = d / cand
-                    if p.is_file() and p.stat().st_size > 100 * 1024 * 1024:
+                    if p != cached and p.is_file() and p.stat().st_size > 100 * 1024 * 1024:
                         source_file = p
                         break
                 if source_file is not None:
@@ -518,7 +522,7 @@ def stage_bundled_roms(cache_dir: Path, repo_images_dir: Path | None, out_dir: P
             if source_file is None:
                 print(f"[addons] Skipping bundled ROM {spec['fileName']}: source image not found locally.")
                 continue
-            optimize_vrom_to_cache(source_file, cached, spec["expectedApi"], spec["defaultPageSizes"])
+            optimize_vrom_to_cache(source_file, cached, spec["expectedApi"])
 
         manifest, unpacked_bytes = inspect_cached_vrom(cached, spec["expectedApi"])
         dst = out_dir / spec["assetRel"]
@@ -530,7 +534,7 @@ def stage_bundled_roms(cache_dir: Path, repo_images_dir: Path | None, out_dir: P
                 "displayName": manifest.get("displayName", spec["fileName"].removesuffix(".vrom")),
                 "androidVersion": manifest.get("androidVersion", str(spec["expectedApi"] - 20)),
                 "apiLevel": manifest["apiLevel"],
-                "pageSizes": manifest.get("pageSizes", spec["defaultPageSizes"]),
+                "pageSizes": manifest["pageSizes"],
                 "description": manifest.get("description", ""),
                 "assetPath": spec["assetRel"],
                 "sizeBytes": dst.stat().st_size,

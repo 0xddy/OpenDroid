@@ -105,6 +105,13 @@ data class GappsPackageSummary(
     val apiLevel: Int? = null,
 )
 
+/** Keep malformed arrays ineligible. Only an absent field has the legacy 4 KB default. */
+private fun org.json.JSONObject.declaredPageSizes(): List<Int> {
+    if (!has("pageSizes")) return listOf(ImageCompatibility.PAGE_4K)
+    val pages = optJSONArray("pageSizes") ?: return emptyList()
+    return List(pages.length()) { pages.opt(it) as? Int ?: return emptyList() }
+}
+
 data class BundledRomInfo(
     val id: String,
     val fileName: String,
@@ -400,15 +407,6 @@ class OpenDroidRuntime(
                         val path = obj.optString("assetPath", "")
                         val fileName = obj.optString("fileName", path.substringAfterLast('/'))
                         if (api in 33..37 && path.isNotBlank() && assetExists(path)) {
-                            val pagesArr = obj.optJSONArray("pageSizes")
-                            val pages = buildList {
-                                if (pagesArr != null) {
-                                    for (j in 0 until pagesArr.length()) {
-                                        val v = pagesArr.optInt(j, -1)
-                                        if (v > 0) add(v)
-                                    }
-                                }
-                            }.ifEmpty { listOf(ImageCompatibility.PAGE_4K) }
                             bundledRoms.add(
                                 BundledRomInfo(
                                     id = obj.optString("id", "bundled_api$api"),
@@ -416,7 +414,7 @@ class OpenDroidRuntime(
                                     displayName = obj.optString("displayName", fileName.removeSuffix(".vrom")),
                                     androidVersion = obj.optString("androidVersion", (api - 20).toString()),
                                     apiLevel = api,
-                                    pageSizes = pages,
+                                    pageSizes = obj.declaredPageSizes(),
                                     description = obj.optString("description", ""),
                                     assetPath = path,
                                     sizeBytes = obj.optLong("sizeBytes", 0L),
