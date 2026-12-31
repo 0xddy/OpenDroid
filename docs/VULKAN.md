@@ -30,6 +30,15 @@
 
 尚未覆盖的路径包括 1.2 时间线信号量、1.3 动态渲染和部分复制命令、1.4 的映射与主机图像复制。当前 OPPO 的 65 项设备扩展中有 `VK_KHR_create_renderpass2`，没有 `VK_KHR_synchronization2`。上表 56 个高版本核心入口缺少候选，不能对客体承诺这些能力。宿主和 Guest 各有自己的版本上限。Gfxstream 本次启动日志给出的 Guest Vulkan 上限是 1.3。
 
+## Android 外部内存与同步
+
+* 客体扩展、分配、导出与同步共用同一组条件。仅在 Android AHB 模式、启用 ExternalBlob、未采用 SystemBlob 或 udmabuf 且可映射 BLOB 探测失败时使用分段拷贝。提交和完成时分别同步，回收映射前等待当前拷贝完成。
+* 导出对象持有一个 AHB 引用或一个文件描述符。取出后所有权转给接收方，重复 ID、丢弃的导出和上下文销毁会清理仍持有的资源。跨进程传递时检查消息和描述符数量，失败时关闭已收到的句柄。
+* 当前 Android Kumquat 桥无法传递所有合法的同步句柄，特别是已触发的 `SYNC_FD` 可以表示为 `-1`。本版本统一通过 virtio 时间线完成异步等待，关闭这条桥接路径的 VulkanExternalSync 声明。GPU 仍使用宿主 Vulkan 执行。[Khronos 外部信号量](https://docs.vulkan.org/refpages/latest/refpages/source/vkGetSemaphoreFdKHR.html)
+* 异步工作项提交时捕获对应的栅栏周期，重置、回收或销毁时唤醒旧等待者。等待提交和驱动完成共享一个超时预算。普通 Vulkan 多栅栏等待保留驱动的 waitAll 语义。二进制信号量只等待已经提交的操作。[Khronos 栅栏等待](https://docs.vulkan.org/refpages/latest/refpages/source/vkWaitForFences.html)
+
+出现输入超时时，需同时查看主线程、RenderThread、容器图形服务和宿主驱动。两种页大小的模拟器都曾在嵌套驱动等待回包时卡住。真机启动向导也曾在 `QueuePresentKHR` 等待时出现 ANR。仅凭该堆栈无法把卡顿归因于页大小。
+
 ## 复测
 
 在仓库根目录执行。完整函数清单包含对应的核心版本、扩展名、别名、设备候选和调用文件行号。离线测试编译补丁中的实际分派函数，组合四个版本、两种扩展状态、功能开关和核心及扩展指针有无共 128 种情况，断言渲染通道创建和队列提交的选择。覆盖范围限于入口选择。
