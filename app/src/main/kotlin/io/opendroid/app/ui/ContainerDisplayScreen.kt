@@ -66,26 +66,41 @@ internal fun ContainerDisplayScreen(
     onOpenDetail: () -> Unit,
 ) {
     val state by vm.controller.observe(instanceId).collectAsStateWithLifecycle()
+    val currentState by rememberUpdatedState(state)
     val displaySession = remember(instanceId) { vm.createDisplaySession() }
-    var guestWidth by remember { mutableIntStateOf(0) }
-    var guestHeight by remember { mutableIntStateOf(0) }
-    var guestFrames by remember { mutableLongStateOf(0L) }
-    var showOverlayDiag by remember { mutableStateOf(false) }
+    var guestWidth by remember(instanceId) { mutableIntStateOf(0) }
+    var guestHeight by remember(instanceId) { mutableIntStateOf(0) }
+    var guestFrames by remember(instanceId) { mutableLongStateOf(0L) }
+    var showOverlayDiag by remember(instanceId) { mutableStateOf(false) }
     val rawDebugLog by vm.rawDebugLogText.collectAsStateWithLifecycle()
 
     DisposableEffect(instanceId) {
         onDispose { displaySession.close() }
     }
 
-    LaunchedEffect(instanceId, state.isActive, state.activeRunId) {
+    // Keep one stable polling loop per instanceId so STOPPED -> BOOTING -> RUNNING transitions
+    // never bounce-close the DisplayBridge or flicker the SurfaceView.
+    LaunchedEffect(instanceId) {
         var opened = false
+        var openedRunId: String? = null
         var firstFrameMarked = false
         try {
             while (true) {
-                if (state.isActive) {
+                val s = currentState
+                val active = s.isActive
+                val runId = s.activeRunId
+                if (active && runId != null) {
+                    if (opened && openedRunId != runId) {
+                        displaySession.close()
+                        opened = false
+                        openedRunId = null
+                        firstFrameMarked = false
+                        guestFrames = 0L
+                    }
                     val fbPath = vm.controller.displayBufferPath(instanceId)
                     if (!opened && !fbPath.isNullOrBlank()) {
-                        opened = displaySession.open(fbPath, state.metadata?.refreshHz ?: 60)
+                        opened = displaySession.open(fbPath, s.metadata?.refreshHz ?: 60)
+                        if (opened) openedRunId = runId
                     }
                     if (opened) {
                         val stats = displaySession.pollStats()
@@ -96,50 +111,58 @@ internal fun ContainerDisplayScreen(
                         guestFrames = stats.guestFrames
                         if (stats.framesDrawn > 0L && !firstFrameMarked) {
                             firstFrameMarked = true
-                            state.activeRunId?.let { runId ->
-                                vm.markFirstFrame(instanceId, runId)
-                            }
+                            vm.markFirstFrame(instanceId, runId)
                         }
                     }
-                } else if (opened) {
+                } else if (opened || guestFrames != 0L) {
                     displaySession.close()
                     opened = false
+                    openedRunId = null
+                    firstFrameMarked = false
                     guestFrames = 0L
                 }
-                delay(if (opened) 400L else 500L)
+                delay(if (opened) 250L else 350L)
             }
         } finally {
             displaySession.close()
         }
     }
 
-    val aspectRatio = if (guestWidth > 0 && guestHeight > 0) {
-        guestWidth.toFloat() / guestHeight.toFloat()
-    } else {
-        9f / 16f
+    val aspectRatio = when {
+        guestWidth > 0 && guestHeight > 0 -> guestWidth.toFloat() / guestHeight.toFloat()
+        (state.metadata?.displayWidth ?: 0) > 0 && (state.metadata?.displayHeight ?: 0) > 0 -> {
+            val m = state.metadata!!
+            m.displayWidth.toFloat() / m.displayHeight.toFloat()
+        }
+        else -> 9f / 16f
     }
 
-    Box(modifier = Modifier.fillMaxSize().background(Color.Black).statusBarsPadding().navigationBarsPadding()) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(bottom = 64.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            ContainerSurfaceView(
-                onSurfaceReady = { displaySession.attachSurface(it) },
-                onSurfaceDestroyed = { displaySession.detachSurface() },
-                onTouch = { action, index, contacts -> vm.sendTouch(instanceId, action, index, contacts) },
-                modifier = Modifier.aspectRatio(aspectRatio),
-            )
-        }
+    // Only mount SurfaceView once the guest has rendered a live frame in the current run.
+    // Keeping SurfaceView unmounted during boot prevents Android BLAST SurfaceView punch-through
+    // from flickering behind the animated loading screen.
+    val showGuestSurface = state.isActive && guestFrames > 0L
 
-        if (guestFrames == 0L || !state.isActive) {
+    Box(modifier = Modifier.fillMaxSize().background(Color.Black).statusBarsPadding().navigationBarsPadding()) {
+        if (showGuestSurface) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(bottom = 64.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                ContainerSurfaceView(
+                    onSurfaceReady = { displaySession.attachSurface(it) },
+                    onSurfaceDestroyed = { displaySession.detachSurface() },
+                    onTouch = { action, index, contacts -> vm.sendTouch(instanceId, action, index, contacts) },
+                    modifier = Modifier.aspectRatio(aspectRatio),
+                )
+            }
+        } else {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(bottom = 64.dp)
-                    .background(Color.Black.copy(alpha = 0.85f)),
+                    .background(Color.Black),
                 contentAlignment = Alignment.Center,
             ) {
                 Column(
@@ -199,7 +222,7 @@ internal fun ContainerDisplayScreen(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
-                    .background(Color(0xDD4A3500))
+                    .background(Color(0xFF4A3500))
                     .padding(horizontal = 12.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -225,7 +248,7 @@ internal fun ContainerDisplayScreen(
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .height(64.dp)
-                .background(Color(0xEE181818))
+                .background(Color(0xFF181818))
                 .padding(horizontal = 4.dp),
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically,

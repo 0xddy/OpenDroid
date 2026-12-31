@@ -574,6 +574,10 @@ class DefaultInstanceController(
                 permissions.setContainerRootEnabled(id, updatedMeta.containerRootEnabled)
                 bootStartMonotonicNs[cmd.instanceId] = System.nanoTime()
 
+                // Remove any stale framebuffer from a previous run before entering BOOTING so the
+                // display UI never flashes the previous run's last frame before libvine_wl starts.
+                runCatching { Files.deleteIfExists(File(instanceDir, "shared/vinefb").toPath()) }
+
                 val runId = RunId("run-${runCounter.incrementAndGet()}-${UUID.randomUUID().toString().take(8)}")
                 updateState(cmd.instanceId) {
                     it.copy(
@@ -709,6 +713,7 @@ class DefaultInstanceController(
             }
 
             val instanceDir = resolveInstanceDir(cmd.instanceId)
+            runCatching { Files.deleteIfExists(File(instanceDir, "shared/vinefb").toPath()) }
             val meta = (metadataStore.read(instanceDir) ?: current.metadata)?.copy(
                 lastOperationPhase = "stopped",
                 wasRunningBeforeExit = false,

@@ -47,9 +47,10 @@ class GuestOverlayProvisioner(
         hostSensors: List<HostSensorDescriptor> = emptyList(),
         environment: ResolvedDeviceEnvironment? = null,
     ) {
-        // Clear any stale bridge descriptor (both neutral and legacy) from interrupted runs.
+        // Clear any stale bridge descriptor & framebuffer from interrupted runs.
         runCatching { Files.deleteIfExists(File(instanceDir, BridgeWireProtocol.DESCRIPTOR_RELATIVE_PATH).toPath()) }
         runCatching { Files.deleteIfExists(File(instanceDir, "rootless/data/local/tmp/opendroid-hw-bridge.json").toPath()) }
+        runCatching { Files.deleteIfExists(File(instanceDir, "shared/vinefb").toPath()) }
 
         val rootfs = File(instanceDir, "rootless/rootfs")
         if (!rootfs.isDirectory) return
