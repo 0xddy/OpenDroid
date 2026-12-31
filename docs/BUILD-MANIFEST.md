@@ -7,10 +7,10 @@
 | 组件 | 仓库 | 锁定分支 / 提交 | 许可协议 |
 | --- | --- | --- | --- |
 | OpenDroid 主仓库 | `https://github.com/0xddy/OpenDroid` | `main`（参见 `git rev-parse HEAD`） | GNU GPL v3.0 |
-| Wayondroid Fork 子模块（`third_party/wayondroid`） | `https://github.com/0xddy/wayondroid` | `main` @ `858d37c7f713868943de8faca9210d8f152d62a0` | GNU GPL v3.0（`tawcroot` 为 MIT） |
+| Wayondroid Fork 子模块（`third_party/wayondroid`） | `https://github.com/0xddy/wayondroid` | `main` @ `54d1323323b1317caecb98ec28d696e6a0edb73a` | GNU GPL v3.0（`tawcroot` 为 MIT） |
 | Wayondroid 上游基线 | `https://github.com/yoro1836/wayondroid` | `99f64b19a62500f03ee3b82175fe06ebcf54299c` | GNU GPL v3.0 |
 
-Fork 补丁明细与上游合入追踪见 [patches/wayondroid/README.md](../patches/wayondroid/README.md)（P01 `netemu.c` 套接字缓冲区权限回退、P02 `syscalls_fs.c` Android 16 `trace_marker` SELinux 兼容、P03 预装 APEX / CAPEX 解包与启动状态通知）。
+Fork 补丁明细与上游合入追踪见 [patches/wayondroid/README.md](../patches/wayondroid/README.md)（P01 `netemu.c` 套接字缓冲区权限回退、P02 `syscalls_fs.c` Android 16 `trace_marker` SELinux 兼容、P03 预装 APEX / CAPEX 解包与启动状态通知、P04 实例私有 BPF 表、P05 虚拟挂载命名空间切换）。
 
 ## 2. 锁定工具链版本
 
@@ -71,3 +71,16 @@ python3 "$tests/test_apex_avd.py" "$ANDROID_SERIAL" "$APK" --ndk "$ANDROID_HOME/
 ```
 
 测试覆盖情况及未完成项见 [兼容性记录](COMPATIBILITY.md)。格式依据见 [AOSP APEX](https://source.android.com/docs/core/ota/apex) 和 [ApexManifest](https://android.googlesource.com/platform/system/apex/+/refs/heads/main/proto/apex_manifest.proto)。
+
+## 7. 网络统计表与挂载命名空间验证
+
+`scripts/build_tawcroot.py` 在链接前使用 NDK 的 `llvm-nm` 检查 7 个 SIGSYS 相关目标文件的外部符号。它允许引擎内部函数和自带的内存、字符串函数，遇到意外依赖时停止构建。此检查覆盖编译后的直接依赖。
+
+在构建 APK 后，可对每台 ARM64 模拟器分别执行下列命令。将 `ANDROID_SERIAL` 指向目标模拟器，`APK` 指向刚构建的 APK。测试从 APK 提取 `libtawcroot.so`，用 NDK 编译两个静态程序，在模拟器的独立临时目录执行并清理。无需安装 APK 或导入 ROM。
+
+```bash
+python3 third_party/wayondroid/tawcroot/tests/android/run_avd.py \
+  "$ANDROID_SERIAL" "$APK" --ndk "$ANDROID_HOME/ndk/27.3.13750724"
+```
+
+`--init --fake-net` 会话使用实例的 `rootless/run/bpf` 目录。每次启动重建表和路径。每个对象上限为 8 MiB、65,536 条记录，每次启动最多创建 512 个对象。解除路径绑定后已打开的描述符仍有效，对象文件在下次启动时清理。接口覆盖范围及已知限制见[兼容性记录](COMPATIBILITY.md)。

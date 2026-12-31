@@ -51,3 +51,18 @@
 两台设备的 `linker64`、`libc.so` 和 `dex2oat64` 均与系统启用的文件逐字节相同。检查了三个 Guest init 服务及 shim 的安装内容。CAPEX 解压后的包存放在实例的 `/apex`，所以不比较设备的 `modulePath` 和安装时间。主机测试用属性回调检查了 `activated` 和 `ready` 的顺序。已有 ColorOS 13 实例覆盖安装后进入桌面并正常停机，未新增异常。
 
 这些测试覆盖启动前准备。尚未验证 Android 16 / 17 Guest 的 init、zygote 和 system_server 完整启动。shim 只负责启动状态，未实现 Binder apexservice、在线模块升级、回滚或快照。仅使用可信 ROM，ZIP CRC 和清单一致性检查无法验证 ROM 来源。
+
+## 5. R13 的网络统计与挂载命名空间验证
+
+Wayondroid 在本地 `main` 上通过 `0e14abd` 加入网络统计表，通过 `54d1323` 加入挂载视图切换。测试方法见[构建清单](BUILD-MANIFEST.md)。
+
+| 验证环境 | 实测结果 |
+| --- | --- |
+| Android 16 ARM64 AVD，4 KB 与 16 KB | 两台设备都用 APK 内的引擎完成 Hash / Array 表的创建、固定、打开、查询、更新、删除、遍历和信息读取。覆盖只读描述符、非法地址、哈希冲突和跨进程读写。 |
+| 同上 | 两台设备分别完成 128 次挂载视图切换。检查同编号同目标的挂载隔离、`openat` / `readlinkat`、`mountinfo`、fork / exec、旧视图句柄、递归只读及子挂载移动。 |
+| Android 16 ARM64 AVD，4 KB | tawcroot 设备模式的原生测试报告 1,731 项通过。用 NDK 27 在临时目录适配 macOS 的工具链路径和 Bash 语法，沿用设备模式已有的跳过条件。 |
+| 4 KB AVD 上的 Android 13 既有实例 | 冷启动进入桌面，`boot_completed` 为 1。修复后检查本次启动新增的 DropBox 记录与 Guest 日志，未再看到 `NetworkStats` 和 `BpfInterfaceMapUpdater` 的 BPF 权限错误。 |
+
+Android 13 的 10 张预建表使用该镜像的 `netd_shared/netd.o` 布局。表可由 Guest 程序读写。引擎不加载内核 BPF 程序，不收集真实流量。仍可见 `netd` 访问统计程序失败和 CLAT 专用表缺失的日志。开发时的两版中间构建曾触发 `system_server` 重启，相关历史记录保留。
+
+挂载操作只作用于当前实例的虚拟表。`open_tree` 支持打开已有挂载，`move_mount` 支持移动虚拟子树，`mount_setattr` 支持设置和取消只读属性。未实现分离挂载树和其他属性。尚未用 Android 16 / 17 Guest 镜像验证 `bpfloader`、完整启动与显示服务，也未在 ColorOS / HyperOS 真机上复验。

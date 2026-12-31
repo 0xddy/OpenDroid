@@ -23,6 +23,7 @@ SRC_C_PROD = [
     "src/proc_tcp.c",
     "src/namespace.c",
     "src/cgroup.c",
+    "src/bpf.c",
     "src/mounts.c",
     "src/uts.c",
     "src/netemu.c",
@@ -150,6 +151,23 @@ def run(cmd: list[str]) -> str:
     return proc.stdout
 
 
+def verify_handler_imports(nm: Path, objects: list[Path]) -> None:
+    """SIGSYS handlers run without libc. Keep the NDK path subject to the same rule as host tests."""
+    handlers = {"handler", "syscalls_fs", "syscalls_control", "syscalls_socket", "mounts", "namespace", "bpf"}
+    allowed = {"memcmp", "memcpy", "memmove", "memset", "strlen", "_GLOBAL_OFFSET_TABLE_"}
+    for obj in objects:
+        name = obj.name.removesuffix(".c.o")
+        if name not in handlers:
+            continue
+        symbols = run([str(nm), "-u", "--format=just-symbols", str(obj)]).splitlines()
+        unexpected = [s for s in symbols if not s.startswith(("tawc_", "tawcroot_")) and s not in allowed]
+        if unexpected:
+            raise SystemExit(f"{obj.name}: unexpected signal-handler imports: {unexpected}")
+        handlers.remove(name)
+    if handlers:
+        raise SystemExit(f"Missing signal-handler objects: {sorted(handlers)}")
+
+
 def verify_tawcroot_elf(readelf: Path, binary: Path, base: int) -> None:
     hdr = run([str(readelf), "-h", str(binary)])
     phdrs = run([str(readelf), "-l", str(binary)])
@@ -204,6 +222,7 @@ def build_abi(staged_dir: Path, ndk_bin: Path, abi: str, obj_root: Path, out_roo
         run(cmd)
         objs.append(obj)
 
+    verify_handler_imports(ndk_bin / "llvm-nm", objs)
     tawcroot_tmp = abi_obj / "libtawcroot.so"
     base_hex = hex(cfg["base"])
     run([
