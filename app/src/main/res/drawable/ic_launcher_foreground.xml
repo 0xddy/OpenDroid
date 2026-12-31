@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Background virtual instance silhouette -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#B8C7FF"
+        android:strokeWidth="4.2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M46,34 L46,31 C46,27.7 48.7,25 52,25 L68,25 C71.3,25 74,27.7 74,31 L74,64 C74,67.3 71.3,70 68,70 L65,70" />
+    <!-- Foreground virtual Android container device -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="4.6"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M40,36 L58,36 C61.3,36 64,38.7 64,42 L64,75 C64,78.3 61.3,81 58,81 L40,81 C36.7,81 34,78.3 34,75 L34,42 C34,38.7 36.7,36 40,36 Z" />
+    <!-- Gesture indicator inside device -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="4.2"
+        android:strokeLineCap="round"
+        android:pathData="M45,73 L53,73" />
+</vector>

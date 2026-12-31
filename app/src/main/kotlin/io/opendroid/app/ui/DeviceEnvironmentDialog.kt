@@ -6,15 +6,17 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -26,6 +28,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import io.opendroid.app.ui.icons.OpenDroidIcons
 import io.opendroid.instance.DeviceEnvironmentProfile
 import io.opendroid.instance.DeviceProfileMode
 import io.opendroid.instance.DeviceProfilePresets
@@ -67,20 +70,22 @@ internal fun DeviceEnvironmentEditorDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("设备环境与硬件仿真配置") },
+        shape = RoundedCornerShape(28.dp),
+        icon = { Icon(OpenDroidIcons.DeviceIdentity, contentDescription = null, modifier = Modifier.size(24.dp)) },
+        title = { Text("机型环境") },
         text = {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(460.dp)
+                    .height(440.dp)
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text("快速预设（点击即应用，可继续编辑下方任意字段）：", style = MaterialTheme.typography.labelLarge)
+                Text("预设", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                 for (preset in DeviceProfilePresets.all) {
                     val selected = (preset.id == DeviceEnvironmentProfile.PRESET_HOST && mode == DeviceProfileMode.MIRROR_HOST) ||
                         (preset.id == presetId && mode == DeviceProfileMode.CUSTOM)
-                    OutlinedButton(
+                    FilledTonalButton(
                         onClick = {
                             presetId = preset.id
                             mode = preset.profile.mode
@@ -128,10 +133,17 @@ internal fun DeviceEnvironmentEditorDialog(
                                 networkType = hostSnapshot.networkType
                             }
                         },
+                        shape = RoundedCornerShape(16.dp),
                         colors = if (selected) {
-                            ButtonDefaults.outlinedButtonColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
+                            ButtonDefaults.filledTonalButtonColors(
+                                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                            )
                         } else {
-                            ButtonDefaults.outlinedButtonColors()
+                            ButtonDefaults.filledTonalButtonColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                contentColor = MaterialTheme.colorScheme.onSurface,
+                            )
                         },
                         modifier = Modifier.fillMaxWidth(),
                     ) {
@@ -146,14 +158,14 @@ internal fun DeviceEnvironmentEditorDialog(
                 }
 
                 Spacer(Modifier.height(4.dp))
-                Text("硬件层桥接策略：", style = MaterialTheme.typography.labelLarge)
+                Text("同步项", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("实时同步宿主电量与充电状态（IHealth）", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
-                    Switch(checked = mirrorHostBattery, onCheckedChange = { mirrorHostBattery = it })
+                    Text("同步宿主电量", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                    ExpressiveSwitch(checked = mirrorHostBattery, onCheckedChange = { mirrorHostBattery = it })
                 }
                 if (!mirrorHostBattery) {
                     Row(
@@ -164,12 +176,12 @@ internal fun DeviceEnvironmentEditorDialog(
                         OutlinedTextField(
                             value = customBatteryText,
                             onValueChange = { customBatteryText = it.filter(Char::isDigit).take(3) },
-                            label = { Text("自定义电量 %") },
+                            label = { Text("电量 %") },
                             singleLine = true,
                             modifier = Modifier.weight(1f),
                         )
                         Text("充电中", style = MaterialTheme.typography.bodySmall)
-                        Switch(checked = customBatteryCharging, onCheckedChange = { customBatteryCharging = it })
+                        ExpressiveSwitch(checked = customBatteryCharging, onCheckedChange = { customBatteryCharging = it })
                     }
                 }
                 Row(
@@ -177,8 +189,8 @@ internal fun DeviceEnvironmentEditorDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("同步宿主震动马达与触感反馈（IVibrator）", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
-                    Switch(checked = mirrorHostVibrator, onCheckedChange = { mirrorHostVibrator = it })
+                    Text("同步震动马达", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                    ExpressiveSwitch(checked = mirrorHostVibrator, onCheckedChange = { mirrorHostVibrator = it })
                 }
 
                 Spacer(Modifier.height(4.dp))
@@ -187,7 +199,7 @@ internal fun DeviceEnvironmentEditorDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("自定义设备标识字段", style = MaterialTheme.typography.labelLarge)
+                    Text("设备字段", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                     if (mode == DeviceProfileMode.MIRROR_HOST) {
                         TextButton(onClick = {
                             mode = DeviceProfileMode.CUSTOM
@@ -197,25 +209,25 @@ internal fun DeviceEnvironmentEditorDialog(
                 }
                 if (mode == DeviceProfileMode.MIRROR_HOST) {
                     Text(
-                        "当前处于「与宿主一致」模式：每次启动自动读取宿主设备（${hostSnapshot.brand} ${hostSnapshot.model} / ${hostSnapshot.board}）的真实属性并去除一切容器特征。",
+                        "当前镜像宿主：${hostSnapshot.brand} ${hostSnapshot.model}（${hostSnapshot.board}）",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 } else {
-                    EnvTextField("品牌 (Brand)", brand) { brand = it; presetId = "custom" }
-                    EnvTextField("厂商 (Manufacturer)", manufacturer) { manufacturer = it; presetId = "custom" }
-                    EnvTextField("机型型号 (Model)", model) { model = it; presetId = "custom" }
-                    EnvTextField("设备代号 (Device)", device) { device = it; presetId = "custom" }
-                    EnvTextField("产品名称 (Product)", productName) { productName = it; presetId = "custom" }
-                    EnvTextField("主板平台 (Board)", board) { board = it; presetId = "custom" }
-                    EnvTextField("硬件标识 (Hardware)", hardware) { hardware = it; presetId = "custom" }
-                    EnvTextField("SoC 型号", socModel) { socModel = it; presetId = "custom" }
-                    EnvTextField("Build 指纹 (Fingerprint)", buildFingerprint) { buildFingerprint = it; presetId = "custom" }
-                    EnvTextField("时区 (Timezone)", timezone) { timezone = it; presetId = "custom" }
-                    EnvTextField("语言地区 (Locale)", locale) { locale = it; presetId = "custom" }
-                    EnvTextField("运营商名称 (Carrier)", carrierName) { carrierName = it; presetId = "custom" }
-                    EnvTextField("运营商代码 (PLMN)", operatorNumeric) { operatorNumeric = it; presetId = "custom" }
-                    EnvTextField("SIM 国家码 (ISO)", simCountryIso) { simCountryIso = it; presetId = "custom" }
+                    EnvTextField("品牌", brand) { brand = it; presetId = "custom" }
+                    EnvTextField("厂商", manufacturer) { manufacturer = it; presetId = "custom" }
+                    EnvTextField("型号", model) { model = it; presetId = "custom" }
+                    EnvTextField("代号", device) { device = it; presetId = "custom" }
+                    EnvTextField("产品名", productName) { productName = it; presetId = "custom" }
+                    EnvTextField("平台", board) { board = it; presetId = "custom" }
+                    EnvTextField("硬件", hardware) { hardware = it; presetId = "custom" }
+                    EnvTextField("SoC", socModel) { socModel = it; presetId = "custom" }
+                    EnvTextField("Fingerprint", buildFingerprint) { buildFingerprint = it; presetId = "custom" }
+                    EnvTextField("时区", timezone) { timezone = it; presetId = "custom" }
+                    EnvTextField("语言地区", locale) { locale = it; presetId = "custom" }
+                    EnvTextField("运营商", carrierName) { carrierName = it; presetId = "custom" }
+                    EnvTextField("PLMN", operatorNumeric) { operatorNumeric = it; presetId = "custom" }
+                    EnvTextField("SIM 国家码", simCountryIso) { simCountryIso = it; presetId = "custom" }
                 }
             }
         },
@@ -254,7 +266,8 @@ internal fun DeviceEnvironmentEditorDialog(
                         ),
                     )
                 },
-            ) { Text("保存配置") }
+                shape = RoundedCornerShape(50),
+            ) { Text("保存") }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("取消") }

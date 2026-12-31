@@ -7,6 +7,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -18,28 +19,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.AdminPanelSettings
-import androidx.compose.material.icons.filled.Apps
-import androidx.compose.material.icons.filled.CameraAlt
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.LocationOn
-import androidx.compose.material.icons.filled.Mic
-import androidx.compose.material.icons.filled.NightlightRound
-import androidx.compose.material.icons.filled.PhoneAndroid
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.PowerSettingsNew
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Sensors
-import androidx.compose.material.icons.filled.Shop
-import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
@@ -48,8 +30,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SecondaryTabRow
-import androidx.compose.material3.Tab
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -65,11 +46,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.opendroid.app.OpenDroidViewModel
-import io.opendroid.app.ui.theme.OpenDroidColors
+import io.opendroid.app.ui.icons.OpenDroidIcons
+import io.opendroid.app.ui.theme.OpenDroidSemantics
 import io.opendroid.engine.api.BridgeChannel
 import io.opendroid.instance.DeviceEnvironmentProfile
 import io.opendroid.instance.DeviceProfileMode
@@ -88,6 +70,7 @@ internal fun InstanceDetailScreen(
     onOpenDisplay: () -> Unit,
 ) {
     val context = LocalContext.current
+    val semantics = OpenDroidSemantics.current
     val state by vm.controller.observe(instanceId).collectAsStateWithLifecycle()
     val sanitizedReport by vm.sanitizedReportText.collectAsStateWithLifecycle()
     val rawDebugLog by vm.rawDebugLogText.collectAsStateWithLifecycle()
@@ -102,7 +85,8 @@ internal fun InstanceDetailScreen(
 
     var selectedTab by remember(instanceId, initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 3)) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
-    var showRawDebug by remember { mutableStateOf(false) }
+    var showSanitizedDialog by remember { mutableStateOf(false) }
+    var showRawLogDialog by remember { mutableStateOf(false) }
     var showEnvEditor by remember { mutableStateOf(false) }
     var showGappsPicker by remember { mutableStateOf(false) }
     var showPresetPicker by remember { mutableStateOf(false) }
@@ -140,7 +124,7 @@ internal fun InstanceDetailScreen(
                 BridgeChannel.AUDIO_INPUT -> "麦克风"
                 else -> "硬件"
             }
-            vm.showBanner("未授予真机${label}权限，已保持关闭，其余功能不受影响。")
+            vm.showBanner("未授予${label}权限")
         }
     }
 
@@ -199,20 +183,23 @@ internal fun InstanceDetailScreen(
         val validPackages = localGapps.filter { it.summary.valid }
         AlertDialog(
             onDismissRequest = { showGappsPicker = false },
-            title = { Text("配置 Google 服务包（GApps）") },
+            shape = RoundedCornerShape(28.dp),
+            icon = { Icon(OpenDroidIcons.PackageZip, contentDescription = null, modifier = Modifier.size(24.dp)) },
+            title = { Text("GApps 扩展包") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         if (hasGmsInRootfs) {
-                            "当前镜像已包含 Google 服务文件，可直接启停；也可以选择本地 MindTheGapps ZIP 覆盖更新。"
+                            "镜像已内置 GMS，也可选用本地 ZIP 覆盖。"
                         } else {
-                            "当前镜像为纯净 VANILLA 版。请选择本地 Android 13 arm64 MindTheGapps ZIP，OpenDroid 将在启动前特权注入 Play 商店与 Play 服务。"
+                            "选择 Android 13 ARM64 MindTheGapps .zip。"
                         },
                         style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     for (entry in validPackages) {
                         val selected = state.systemAddons.gappsArchivePath == entry.file.absolutePath
-                        OutlinedButton(
+                        FilledTonalButton(
                             onClick = {
                                 showGappsPicker = false
                                 vm.updateSystemAddons(
@@ -223,11 +210,13 @@ internal fun InstanceDetailScreen(
                                     ),
                                 )
                             },
+                            shape = RoundedCornerShape(16.dp),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Text(
-                                (if (selected) "✓ " else "") + "${entry.file.name} (${entry.summary.apkCount} APK)",
+                                (if (selected) "✓ " else "") + entry.file.name,
                                 maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
@@ -236,9 +225,12 @@ internal fun InstanceDetailScreen(
                             showGappsPicker = false
                             pickGappsZip.launch(arrayOf("application/zip", "*/*"))
                         },
+                        shape = RoundedCornerShape(50),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text("从文件选择器导入 MindTheGapps ZIP")
+                        Icon(OpenDroidIcons.Plus, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("导入 GApps ZIP", maxLines = 1, softWrap = false)
                     }
                 }
             },
@@ -252,16 +244,14 @@ internal fun InstanceDetailScreen(
         val currentSet = state.systemAddons.autoInstallApkPaths.toSet()
         AlertDialog(
             onDismissRequest = { showPresetPicker = false },
-            title = { Text("启动自动预装应用") },
+            shape = RoundedCornerShape(28.dp),
+            icon = { Icon(OpenDroidIcons.AutoInstallApps, contentDescription = null, modifier = Modifier.size(24.dp)) },
+            title = { Text("开机自动预装") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        "勾选后的 APK 将在容器首次启动就绪时自动静默安装（已安装过的会自动跳过）。",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
                     if (localApks.isEmpty()) {
                         Text(
-                            "本地预装应用库为空，请先在「镜像与扩展」页添加 APK，或将 APK 放入 Download 目录。",
+                            "预装应用库为空，请先在「资源」页添加 APK。",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -284,7 +274,7 @@ internal fun InstanceDetailScreen(
                                     },
                                 )
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(apk.name, style = MaterialTheme.typography.bodyMedium)
+                                    Text(apk.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     Text(formatBytes(apk.length()), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }
@@ -299,16 +289,24 @@ internal fun InstanceDetailScreen(
     }
 
     if (showDeleteConfirm) {
-        val estimateLabel = deleteEstimateBytes?.let(::formatBytes) ?: "正在计算…"
+        val estimateLabel = deleteEstimateBytes?.let(::formatBytes) ?: "计算中…"
         AlertDialog(
             onDismissRequest = { showDeleteConfirm = false },
-            title = { Text("确认删除虚拟机？") },
+            shape = RoundedCornerShape(28.dp),
+            icon = {
+                Icon(
+                    OpenDroidIcons.TrashDelete,
+                    contentDescription = null,
+                    tint = semantics.danger,
+                    modifier = Modifier.size(24.dp),
+                )
+            },
+            title = { Text("删除 ${state.metadata?.name ?: instanceId}？") },
             text = {
                 Text(
-                    "实例名称：${state.metadata?.name ?: instanceId}\n" +
-                        "预计释放空间：$estimateLabel\n\n" +
-                        "此操作将永久清除容器私有目录与全部应用数据（不可恢复）。\n" +
-                        "外部原始 .vrom 镜像文件将被完整保留。",
+                    "将清除实例数据并释放约 $estimateLabel，原始 .vrom 镜像不受影响。",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             },
             confirmButton = {
@@ -317,8 +315,9 @@ internal fun InstanceDetailScreen(
                         showDeleteConfirm = false
                         vm.deleteInstance(instanceId) { onBack() }
                     },
+                    shape = RoundedCornerShape(50),
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-                ) { Text("确认永久删除") }
+                ) { Text("删除") }
             },
             dismissButton = {
                 TextButton(onClick = { showDeleteConfirm = false }) { Text("取消") }
@@ -326,8 +325,62 @@ internal fun InstanceDetailScreen(
         )
     }
 
-    val tabs = listOf("系统", "应用", "硬件", if (incidents.isNotEmpty()) "监控 (${incidents.size})" else "监控")
-    val (statusDot, statusBg) = statusColors(state.status)
+    if (showSanitizedDialog) {
+        AlertDialog(
+            onDismissRequest = { showSanitizedDialog = false },
+            shape = RoundedCornerShape(28.dp),
+            title = { Text("脱敏诊断报告") },
+            text = {
+                Text(
+                    text = sanitizedReport.ifBlank { "暂无内容" },
+                    fontFamily = FontFamily.Monospace,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier
+                        .height(340.dp)
+                        .verticalScroll(rememberScrollState()),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showSanitizedDialog = false
+                        if (vm.snapshotSanitizedReportForExport()) {
+                            exportReport.launch("opendroid-diagnostic-${vm.capabilities.engineCommitShort}.txt")
+                        }
+                    },
+                ) { Text("导出") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSanitizedDialog = false }) { Text("关闭") }
+            },
+        )
+    }
+
+    if (showRawLogDialog) {
+        AlertDialog(
+            onDismissRequest = { showRawLogDialog = false },
+            shape = RoundedCornerShape(28.dp),
+            title = { Text("原始日志") },
+            text = {
+                Text(
+                    text = rawDebugLog.ifBlank { "暂无引擎输出" },
+                    fontFamily = FontFamily.Monospace,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier
+                        .height(360.dp)
+                        .verticalScroll(rememberScrollState()),
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { vm.loadRawDebugLog(instanceId) }) { Text("刷新") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRawLogDialog = false }) { Text("关闭") }
+            },
+        )
+    }
+
+    val tabs = listOf("系统", "应用", "硬件", if (incidents.isNotEmpty()) "监控 · ${incidents.size}" else "监控")
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -335,27 +388,60 @@ internal fun InstanceDetailScreen(
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
                 title = {
-                    Column {
-                        Text(state.metadata?.name ?: instanceId, style = MaterialTheme.typography.titleMedium)
-                        Text(
-                            "Android ${state.metadata?.androidVersion ?: "13"} · ${resolvedEnv.brand} ${resolvedEnv.model}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
+                    Text(
+                        text = state.metadata?.name ?: instanceId,
+                        style = MaterialTheme.typography.titleLarge,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
+                        Icon(OpenDroidIcons.ArrowBack, contentDescription = "返回", modifier = Modifier.size(22.dp))
                     }
                 },
                 actions = {
-                    StatusPill(
-                        text = statusLabel(state.status),
-                        dotColor = statusDot,
-                        containerColor = statusBg,
-                        modifier = Modifier.padding(end = 12.dp),
-                    )
+                    if (state.isActive) {
+                        Button(
+                            onClick = onOpenDisplay,
+                            shape = RoundedCornerShape(50),
+                            contentPadding = PaddingValues(horizontal = 14.dp),
+                            modifier = Modifier
+                                .padding(end = 12.dp)
+                                .height(34.dp),
+                        ) {
+                            Icon(OpenDroidIcons.EnterDisplay, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text("画面", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
+                        }
+                    } else if (state.status == InstanceStatus.STOPPING) {
+                        FilledTonalButton(
+                            onClick = { vm.stopInstance(instanceId) },
+                            shape = RoundedCornerShape(50),
+                            contentPadding = PaddingValues(horizontal = 14.dp),
+                            modifier = Modifier
+                                .padding(end = 12.dp)
+                                .height(34.dp),
+                        ) {
+                            Text("停止中", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
+                        }
+                    } else {
+                        Button(
+                            onClick = {
+                                vm.startInstance(instanceId)
+                                onOpenDisplay()
+                            },
+                            shape = RoundedCornerShape(50),
+                            contentPadding = PaddingValues(horizontal = 14.dp),
+                            modifier = Modifier
+                                .padding(end = 12.dp)
+                                .height(34.dp),
+                        ) {
+                            Icon(OpenDroidIcons.PowerStart, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text("启动", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
+                        }
+                    }
                 },
             )
         },
@@ -365,71 +451,18 @@ internal fun InstanceDetailScreen(
                 .fillMaxSize()
                 .padding(padding),
         ) {
-            // Compact action strip + tabs
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                if (state.isActive) {
-                    Button(
-                        onClick = onOpenDisplay,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("进入画面")
-                    }
-                    OutlinedButton(
-                        onClick = { vm.stopInstance(instanceId) },
-                        shape = RoundedCornerShape(12.dp),
-                    ) {
-                        Icon(Icons.Filled.PowerSettingsNew, contentDescription = null, modifier = Modifier.size(17.dp), tint = MaterialTheme.colorScheme.error)
-                        Spacer(Modifier.width(4.dp))
-                        Text("停止")
-                    }
-                } else if (state.status == InstanceStatus.STOPPING) {
-                    OutlinedButton(
-                        onClick = { vm.stopInstance(instanceId) },
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.weight(1f),
-                    ) { Text("重试停止") }
-                } else {
-                    Button(
-                        onClick = {
-                            vm.startInstance(instanceId)
-                            onOpenDisplay()
-                        },
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("启动虚拟机")
-                    }
-                }
-            }
-
-            SecondaryTabRow(
-                selectedTabIndex = selectedTab,
-                containerColor = MaterialTheme.colorScheme.background,
-            ) {
-                tabs.forEachIndexed { idx, title ->
-                    Tab(
-                        selected = selectedTab == idx,
-                        onClick = { selectedTab = idx },
-                        text = { Text(title, maxLines = 1) },
-                    )
-                }
-            }
+            ExpressiveSegmentedTabs(
+                tabs = tabs,
+                selectedIndex = selectedTab,
+                onSelect = { selectedTab = it },
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+            )
 
             Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .verticalScroll(rememberScrollState())
-                    .padding(16.dp),
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 if (!banner.isNullOrBlank()) {
@@ -442,10 +475,8 @@ internal fun InstanceDetailScreen(
                         instanceId = instanceId,
                         state = state,
                         resolvedEnv = resolvedEnv,
-                        hostSensorCount = hostSensorCount,
                         hasGmsInRootfs = hasGmsInRootfs,
                         onShowGappsPicker = { showGappsPicker = true },
-                        onShowPresetPicker = { showPresetPicker = true },
                         onShowEnvEditor = { showEnvEditor = true },
                         onRegisterGoogle = {
                             vm.copyGsfIdForRegistration(instanceId) { url ->
@@ -454,6 +485,7 @@ internal fun InstanceDetailScreen(
                                 }
                             }
                         },
+                        onStop = { vm.stopInstance(instanceId) },
                         onRestart = { vm.restartInstance(instanceId) { onOpenDisplay() } },
                         onDelete = {
                             vm.loadDeleteEstimate(instanceId)
@@ -476,6 +508,7 @@ internal fun InstanceDetailScreen(
                         vm = vm,
                         instanceId = instanceId,
                         state = state,
+                        hostSensorCount = hostSensorCount,
                         hwMetrics = hwMetrics,
                         onRequestPermission = { ch, perms ->
                             pendingPermissionChannel = ch
@@ -488,18 +521,14 @@ internal fun InstanceDetailScreen(
                         instanceId = instanceId,
                         health = health,
                         incidents = incidents,
-                        sanitizedReport = sanitizedReport,
-                        rawDebugLog = rawDebugLog,
-                        showRawDebug = showRawDebug,
-                        onToggleRawDebug = {
-                            showRawDebug = !showRawDebug
-                            if (showRawDebug) vm.loadRawDebugLog(instanceId)
-                        },
                         onExportBugReport = { exportBugReport.launch("opendroid-bug-report-$instanceId.txt") },
-                        onExportSanitizedReport = {
-                            if (vm.snapshotSanitizedReportForExport()) {
-                                exportReport.launch("opendroid-diagnostic-${vm.capabilities.engineCommitShort}.txt")
-                            }
+                        onOpenSanitized = {
+                            vm.loadSanitizedReport(instanceId)
+                            showSanitizedDialog = true
+                        },
+                        onOpenRawLog = {
+                            vm.loadRawDebugLog(instanceId)
+                            showRawLogDialog = true
                         },
                     )
                 }
@@ -516,171 +545,159 @@ private fun SystemAndEnvTab(
     instanceId: String,
     state: io.opendroid.instance.InstanceState,
     resolvedEnv: io.opendroid.instance.ResolvedDeviceEnvironment,
-    hostSensorCount: Int,
     hasGmsInRootfs: Boolean,
     onShowGappsPicker: () -> Unit,
-    onShowPresetPicker: () -> Unit,
     onShowEnvEditor: () -> Unit,
     onRegisterGoogle: () -> Unit,
+    onStop: () -> Unit,
     onRestart: () -> Unit,
     onDelete: () -> Unit,
 ) {
+    val semantics = OpenDroidSemantics.current
     val addons = state.systemAddons
     val gappsFileName = addons.gappsArchivePath.takeIf { it.isNotBlank() }?.let { File(it).name }
 
     if (state.containerRootPendingRestart || state.environmentProfilePendingRestart || state.systemAddonsPendingRestart) {
-        Card(
-            shape = RoundedCornerShape(14.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer),
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = semantics.warningContainer,
             modifier = Modifier.fillMaxWidth(),
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                modifier = Modifier.padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
-                    "部分系统配置已变更，需重启虚拟机后生效",
+                    "配置变更，重启后生效",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                    color = semantics.onWarningContainer,
                     modifier = Modifier.weight(1f),
                 )
-                FilledTonalButton(onClick = onRestart) { Text("立即重启") }
+                TextButton(onClick = onRestart) {
+                    Text("立即重启", maxLines = 1, softWrap = false)
+                }
             }
         }
     }
 
-    // System toggles group (polished VOS-inspired section)
-    SettingsSectionHeader("系统功能（System）")
-    SettingsGroupCard {
-        SettingsToggleRow(
-            icon = Icons.Filled.AdminPanelSettings,
-            iconTint = OpenDroidColors.Indigo,
-            iconBg = OpenDroidColors.IndigoBg,
-            title = "容器内 Root（su）",
-            subtitle = "仅限本虚拟机内按应用弹窗授权，绝不影响宿主与硬件开关",
-            checked = state.containerRootEnabled,
-            enabled = state.status != InstanceStatus.INCOMPATIBLE,
-            onCheckedChange = { vm.setContainerRoot(instanceId, it) },
-        )
-        SettingsGroupDivider()
-        val gmsSubtitle = when {
-            gappsFileName != null && addons.googleServicesEnabled -> "已挂载 $gappsFileName（Play 商店 & Play 服务）"
-            hasGmsInRootfs && addons.googleServicesEnabled -> "已启用镜像内置 Google Play 商店与 Play 服务"
-            hasGmsInRootfs -> "镜像已内置 GMS（当前已冻结，开启即恢复）"
-            else -> "Play 商店与 Play 服务 · 支持 GAPPS 镜像或挂载 MindTheGapps ZIP"
-        }
-        SettingsToggleRow(
-            icon = Icons.Filled.Shop,
-            iconTint = OpenDroidColors.Emerald,
-            iconBg = OpenDroidColors.EmeraldBg,
-            title = "Google 服务（GMS）",
-            subtitle = gmsSubtitle,
-            checked = addons.googleServicesEnabled,
-            enabled = state.status != InstanceStatus.INCOMPATIBLE,
-            onCheckedChange = { enabled ->
-                if (enabled && !hasGmsInRootfs && addons.gappsArchivePath.isBlank()) {
-                    onShowGappsPicker()
-                } else {
-                    vm.updateSystemAddons(instanceId, addons.copy(googleServicesEnabled = enabled))
-                }
-            },
-        )
-        SettingsGroupDivider()
-        SettingsActionRow(
-            icon = Icons.Filled.Add,
-            iconTint = OpenDroidColors.Emerald,
-            iconBg = OpenDroidColors.EmeraldBg,
-            title = "选择 / 更换 GApps 扩展包",
-            subtitle = gappsFileName ?: if (hasGmsInRootfs) "当前使用镜像内置 GMS" else "未挂载（点击选择本地 MindTheGapps Android 13 ZIP）",
-            trailingText = if (gappsFileName != null) "已挂载" else "配置",
-            onClick = onShowGappsPicker,
-        )
-        if (addons.googleServicesEnabled) {
-            SettingsGroupDivider()
-            SettingsActionRow(
-                icon = Icons.Filled.VerifiedUser,
-                iconTint = OpenDroidColors.Cyan,
-                iconBg = OpenDroidColors.CyanBg,
-                title = "Google 设备认证（复制 GSF ID）",
-                subtitle = "解决 Play 商店“设备未认证”：复制本机 GSF ID 并打开认证页面",
-                onClick = onRegisterGoogle,
+    ExpressiveSectionHeader("系统")
+    ExpressiveTileGroup {
+        tile {
+            ExpressiveToggleRow(
+                icon = OpenDroidIcons.RootHash,
+                title = "Root (su)",
+                subtitle = "仅限本虚拟机",
+                checked = state.containerRootEnabled,
+                enabled = state.status != InstanceStatus.INCOMPATIBLE,
+                onCheckedChange = { vm.setContainerRoot(instanceId, it) },
             )
         }
-        SettingsGroupDivider()
-        SettingsToggleRow(
-            icon = Icons.Filled.NightlightRound,
-            iconTint = OpenDroidColors.Purple,
-            iconBg = OpenDroidColors.PurpleBg,
-            title = "熄屏保活挂机",
-            subtitle = "持有唤醒锁在熄屏后持续运行容器（挂机专用，会增加耗电）",
-            checked = addons.keepAliveScreenOff,
-            onCheckedChange = { vm.updateSystemAddons(instanceId, addons.copy(keepAliveScreenOff = it)) },
-        )
-        SettingsGroupDivider()
-        SettingsActionRow(
-            icon = Icons.Filled.Apps,
-            iconTint = OpenDroidColors.Amber,
-            iconBg = OpenDroidColors.AmberBg,
-            title = "开机自动预装应用",
-            subtitle = if (addons.autoInstallApkPaths.isEmpty()) {
-                "选择本地 APK，在容器启动后自动静默安装"
-            } else {
-                "已勾选 ${addons.autoInstallApkPaths.size} 个 APK（重启/启动后自动安装）"
-            },
-            trailingText = if (addons.autoInstallApkPaths.isEmpty()) "设置" else "${addons.autoInstallApkPaths.size} 个",
-            onClick = onShowPresetPicker,
-        )
+        tile {
+            val gmsSub = when {
+                gappsFileName != null && addons.googleServicesEnabled -> gappsFileName
+                hasGmsInRootfs -> "Play 商店与服务"
+                else -> "Play 商店与服务"
+            }
+            ExpressiveToggleRow(
+                icon = OpenDroidIcons.GooglePlay,
+                title = "Google 服务",
+                subtitle = gmsSub,
+                checked = addons.googleServicesEnabled,
+                enabled = state.status != InstanceStatus.INCOMPATIBLE,
+                onCheckedChange = { enabled ->
+                    if (enabled && !hasGmsInRootfs && addons.gappsArchivePath.isBlank()) {
+                        onShowGappsPicker()
+                    } else {
+                        vm.updateSystemAddons(instanceId, addons.copy(googleServicesEnabled = enabled))
+                    }
+                },
+            )
+        }
+        tile {
+            ExpressiveActionRow(
+                icon = OpenDroidIcons.PackageZip,
+                title = "GApps 扩展包",
+                subtitle = gappsFileName ?: if (hasGmsInRootfs) "镜像内置 GMS" else "未选择",
+                onClick = onShowGappsPicker,
+            )
+        }
+        if (addons.googleServicesEnabled) {
+            tile {
+                ExpressiveActionRow(
+                    icon = OpenDroidIcons.DeviceCertify,
+                    title = "Google 设备认证",
+                    subtitle = "复制 GSF ID 并注册",
+                    onClick = onRegisterGoogle,
+                )
+            }
+        }
+        tile {
+            ExpressiveToggleRow(
+                icon = OpenDroidIcons.ScreenOffKeepAlive,
+                title = "熄屏运行",
+                subtitle = "后台挂机 · 增加耗电",
+                checked = addons.keepAliveScreenOff,
+                onCheckedChange = { vm.updateSystemAddons(instanceId, addons.copy(keepAliveScreenOff = it)) },
+            )
+        }
     }
 
     if (state.activeRootGrants.isNotEmpty()) {
-        SettingsSectionHeader("本次运行已授 Root 应用")
-        SettingsGroupCard {
-            state.activeRootGrants.forEachIndexed { idx, grant ->
-                if (idx > 0) SettingsGroupDivider()
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(grant.packageName, style = MaterialTheme.typography.titleSmall)
-                        Text("UID ${grant.containerUid} · ${grant.scope}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    TextButton(onClick = { vm.revokeRootGrant(instanceId, grant) }) {
-                        Text("撤销", color = MaterialTheme.colorScheme.error)
+        ExpressiveSectionHeader("已授 Root 应用")
+        ExpressiveTileGroup {
+            for (grant in state.activeRootGrants) {
+                tile {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 18.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(grant.packageName, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("UID ${grant.containerUid}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        TextButton(onClick = { vm.revokeRootGrant(instanceId, grant) }) {
+                            Text("撤销", color = semantics.danger)
+                        }
                     }
                 }
             }
         }
     }
 
-    // Device identity & anti-fingerprint group
     val presetLabel = DeviceProfilePresets.all
         .firstOrNull { it.id == state.environmentProfile.presetId }
         ?.label
-        ?: if (state.environmentProfile.mode == DeviceProfileMode.MIRROR_HOST) "与宿主一致" else "自定义机型"
+        ?: if (state.environmentProfile.mode == DeviceProfileMode.MIRROR_HOST) "与宿主一致" else "自定义"
 
-    SettingsSectionHeader("设备环境与防指纹仿真")
-    SettingsGroupCard {
-        SettingsActionRow(
-            icon = Icons.Filled.PhoneAndroid,
-            iconTint = OpenDroidColors.Indigo,
-            iconBg = OpenDroidColors.IndigoBg,
-            title = "${resolvedEnv.brand} ${resolvedEnv.model}（${resolvedEnv.device}）",
-            subtitle = "平台 ${resolvedEnv.board} · ${resolvedEnv.timezone} · ${resolvedEnv.carrierName} · 传感器 $hostSensorCount 类",
-            trailingText = presetLabel,
-            onClick = onShowEnvEditor,
-        )
-        SettingsGroupDivider()
-        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(
-                resolvedEnv.buildFingerprint,
-                style = MaterialTheme.typography.labelSmall,
-                fontFamily = FontFamily.Monospace,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+    val meta = state.metadata
+    val deviceSummary = buildList {
+        add("${resolvedEnv.brand} ${resolvedEnv.model}".trim())
+        if (meta != null) {
+            add("${meta.displayWidth}×${meta.displayHeight}")
+            add("${(meta.ramMb / 1024).coerceAtLeast(1)} GB")
+        }
+    }.joinToString(" · ")
+
+    ExpressiveSectionHeader("设备")
+    ExpressiveTileGroup {
+        tile {
+            ExpressiveActionRow(
+                icon = OpenDroidIcons.DeviceIdentity,
+                title = "机型环境",
+                subtitle = deviceSummary,
+                trailingText = presetLabel,
+                onClick = onShowEnvEditor,
             )
-            if (state.environmentProfile.mode != DeviceProfileMode.MIRROR_HOST) {
-                TextButton(
+        }
+        if (state.environmentProfile.mode != DeviceProfileMode.MIRROR_HOST) {
+            tile {
+                ExpressiveActionRow(
+                    icon = OpenDroidIcons.RestartVm,
+                    title = "恢复默认机型",
+                    subtitle = "与宿主一致",
                     onClick = {
                         vm.updateEnvironmentProfile(
                             instanceId,
@@ -692,39 +709,38 @@ private fun SystemAndEnvTab(
                             ),
                         )
                     },
-                ) { Text("恢复默认（与宿主一致）") }
+                )
             }
         }
     }
 
-    // Maintenance & metadata
-    SettingsSectionHeader("维护与实例信息")
-    SettingsGroupCard {
-        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text("镜像：${state.metadata?.imageDisplayName ?: "-"} · 格式 v${state.metadata?.instanceFormatVersion ?: 1}", style = MaterialTheme.typography.bodySmall)
-            Text("镜像摘要：${state.metadata?.imageSha256?.take(16) ?: "-"} · 引擎 Wayondroid (${vm.capabilities.engineCommitShort})", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
+    ExpressiveSectionHeader("实例")
+    ExpressiveTileGroup {
         if (state.isActive) {
-            SettingsGroupDivider()
-            SettingsActionRow(
-                icon = Icons.Filled.Refresh,
-                iconTint = OpenDroidColors.Amber,
-                iconBg = OpenDroidColors.AmberBg,
-                title = "重启虚拟机",
-                subtitle = "安全停机并重新应用系统覆盖与环境配置",
-                onClick = onRestart,
-            )
+            tile {
+                ExpressiveActionRow(
+                    icon = OpenDroidIcons.RestartVm,
+                    title = "重启虚拟机",
+                    onClick = onRestart,
+                )
+            }
+            tile {
+                ExpressiveActionRow(
+                    icon = OpenDroidIcons.PowerStop,
+                    title = "停止虚拟机",
+                    danger = true,
+                    onClick = onStop,
+                )
+            }
         } else if (state.status != InstanceStatus.STOPPING) {
-            SettingsGroupDivider()
-            SettingsActionRow(
-                icon = Icons.Filled.Delete,
-                iconTint = OpenDroidColors.Crimson,
-                iconBg = OpenDroidColors.CrimsonBg,
-                title = "永久删除此实例",
-                subtitle = "清除容器私有目录与数据，保留外部 .vrom 原始镜像",
-                danger = true,
-                onClick = onDelete,
-            )
+            tile {
+                ExpressiveActionRow(
+                    icon = OpenDroidIcons.TrashDelete,
+                    title = "删除虚拟机",
+                    danger = true,
+                    onClick = onDelete,
+                )
+            }
         }
     }
 }
@@ -740,90 +756,125 @@ private fun AppsManagementTab(
     onShowPresetPicker: () -> Unit,
     onOpenDisplay: () -> Unit,
 ) {
-    SettingsSectionHeader("应用安装与预装管理")
-    SettingsGroupCard {
-        SettingsActionRow(
-            icon = Icons.Filled.Add,
-            iconTint = OpenDroidColors.Indigo,
-            iconBg = OpenDroidColors.IndigoBg,
-            title = if (isInstallingApk) "正在安装 APK 到容器…" else "从文件选择器安装 APK",
-            subtitle = if (state.isActive && state.bootCompleted) "立即安装到运行中的容器" else "请先启动容器并等待系统服务就绪",
-            enabled = state.isActive && state.bootCompleted && !isInstallingApk,
-            onClick = onPickApk,
-        )
-        SettingsGroupDivider()
-        SettingsActionRow(
-            icon = Icons.Filled.Apps,
-            iconTint = OpenDroidColors.Amber,
-            iconBg = OpenDroidColors.AmberBg,
-            title = "管理开机自动预装清单",
-            subtitle = "已勾选 ${state.systemAddons.autoInstallApkPaths.size} 个本地 APK",
-            trailingText = "配置",
-            onClick = onShowPresetPicker,
-        )
+    val semantics = OpenDroidSemantics.current
+    val ready = state.isActive && state.bootCompleted
+
+    ExpressiveSectionHeader("安装")
+    ExpressiveTileGroup {
+        tile {
+            ExpressiveActionRow(
+                icon = OpenDroidIcons.InstallApk,
+                title = if (isInstallingApk) "安装中…" else "安装本地 APK",
+                subtitle = if (ready) "" else "需先启动虚拟机",
+                enabled = ready && !isInstallingApk,
+                onClick = onPickApk,
+            )
+        }
+        tile {
+            val count = state.systemAddons.autoInstallApkPaths.size
+            ExpressiveActionRow(
+                icon = OpenDroidIcons.AutoInstallApps,
+                title = "开机自动预装",
+                trailingText = if (count == 0) "未选" else "已选 $count 项",
+                onClick = onShowPresetPicker,
+            )
+        }
     }
 
-    if (localApks.isNotEmpty() && state.isActive && state.bootCompleted) {
-        SettingsSectionHeader("本地预装库快速安装")
-        SettingsGroupCard {
-            localApks.forEachIndexed { idx, apk ->
-                if (idx > 0) SettingsGroupDivider()
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(apk.name, style = MaterialTheme.typography.titleSmall)
-                        Text(formatBytes(apk.length()), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    if (localApks.isNotEmpty() && ready) {
+        ExpressiveSectionHeader("本地预装库")
+        ExpressiveTileGroup {
+            for (apk in localApks) {
+                tile {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 18.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(apk.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(formatBytes(apk.length()), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        FilledTonalButton(
+                            onClick = { vm.installLocalApk(instanceId, apk, launchAfterInstall = true) { onOpenDisplay() } },
+                            enabled = !isInstallingApk,
+                            shape = RoundedCornerShape(50),
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = semantics.tonalSurface,
+                                contentColor = semantics.onTonalSurface,
+                            ),
+                            contentPadding = PaddingValues(horizontal = 14.dp),
+                            modifier = Modifier.height(32.dp),
+                        ) {
+                            Text("安装", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
+                        }
                     }
-                    FilledTonalButton(
-                        onClick = { vm.installLocalApk(instanceId, apk, launchAfterInstall = true) { onOpenDisplay() } },
-                        enabled = !isInstallingApk,
-                    ) { Text("安装并打开") }
                 }
             }
         }
     }
 
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        SettingsSectionHeader("容器已装第三方应用（${state.installedApps.size}）")
-        if (state.isActive && state.bootCompleted) {
-            TextButton(onClick = { vm.refreshInstalledApps(instanceId) }) { Text("刷新列表") }
-        }
-    }
-    SettingsGroupCard {
-        if (!state.isActive || !state.bootCompleted) {
-            Text(
-                "容器启动完成后将自动列出容器内已安装的第三方应用。",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(16.dp),
-            )
+    ExpressiveSectionHeader(
+        title = "已安装 (${state.installedApps.size})",
+        actionLabel = if (ready) "刷新" else null,
+        onAction = if (ready) ({ vm.refreshInstalledApps(instanceId) }) else null,
+    )
+    ExpressiveTileGroup {
+        if (!ready) {
+            tile {
+                Text(
+                    "启动后显示",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 20.dp),
+                )
+            }
         } else if (state.installedApps.isEmpty()) {
-            Text(
-                "暂无第三方应用，可使用上方按钮安装 APK 或配置预装清单。",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(16.dp),
-            )
+            tile {
+                Text(
+                    "暂无第三方应用",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 20.dp),
+                )
+            }
         } else {
-            state.installedApps.forEachIndexed { idx, appInfo ->
-                if (idx > 0) SettingsGroupDivider()
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(appInfo.label, style = MaterialTheme.typography.titleSmall)
-                        Text(appInfo.packageName, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            for (appInfo in state.installedApps) {
+                tile {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 18.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(appInfo.label, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                appInfo.packageName,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        FilledTonalButton(
+                            onClick = { vm.launchGuestApp(instanceId, appInfo.packageName) { onOpenDisplay() } },
+                            shape = RoundedCornerShape(50),
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = semantics.tonalSurface,
+                                contentColor = semantics.onTonalSurface,
+                            ),
+                            contentPadding = PaddingValues(horizontal = 14.dp),
+                            modifier = Modifier.height(32.dp),
+                        ) {
+                            Icon(OpenDroidIcons.OpenApp, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("打开", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
+                        }
                     }
-                    OutlinedButton(
-                        onClick = { vm.launchGuestApp(instanceId, appInfo.packageName) { onOpenDisplay() } },
-                    ) { Text("打开") }
                 }
             }
         }
@@ -835,100 +886,122 @@ private fun HardwareShareTab(
     vm: OpenDroidViewModel,
     instanceId: String,
     state: io.opendroid.instance.InstanceState,
+    hostSensorCount: Int,
     hwMetrics: Map<BridgeChannel, io.opendroid.engine.api.HardwareChannelMetrics>,
     onRequestPermission: (BridgeChannel, Array<String>) -> Unit,
 ) {
+    val semantics = OpenDroidSemantics.current
+
     if (state.hardwarePausedForBackground) {
-        Card(
-            shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer),
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = semantics.warningContainer,
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Text(
-                    state.hardwarePausedNotice ?: "切回后台已暂停真机硬件采集，返回前台后请手动恢复或保持关闭。",
+                    "后台已暂停硬件桥接",
                     style = MaterialTheme.typography.bodySmall,
+                    color = semantics.onWarningContainer,
+                    modifier = Modifier.weight(1f),
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = { vm.resumeHardwareAfterForeground(instanceId) }) { Text("恢复共享") }
-                    OutlinedButton(onClick = { vm.revokeAllHardwareShares(instanceId) }) { Text("保持关闭") }
-                }
+                TextButton(onClick = { vm.resumeHardwareAfterForeground(instanceId) }) { Text("恢复") }
+                TextButton(onClick = { vm.revokeAllHardwareShares(instanceId) }) { Text("关闭") }
             }
         }
     }
 
-    SettingsSectionHeader("真机硬件直通桥接（容器 Root 无法绕过）")
-    SettingsGroupCard {
-        SettingsToggleRow(
-            icon = Icons.Filled.LocationOn,
-            iconTint = OpenDroidColors.Emerald,
-            iconBg = OpenDroidColors.EmeraldBg,
-            title = "定位与 GPS（原生 IGnss HAL）",
-            subtitle = formatChannelTelemetry(hwMetrics[BridgeChannel.LOCATION]),
-            checked = state.hardwareShares.location,
-            onCheckedChange = { enabled ->
-                if (enabled && !vm.hasAnyLocationPermission()) {
-                    onRequestPermission(
-                        BridgeChannel.LOCATION,
-                        arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION),
-                    )
-                } else {
-                    vm.updateHardwareShares(instanceId, state.hardwareShares.copy(location = enabled))
-                }
-            },
-        )
-        SettingsGroupDivider()
-        SettingsToggleRow(
-            icon = Icons.Filled.Sensors,
-            iconTint = OpenDroidColors.Indigo,
-            iconBg = OpenDroidColors.IndigoBg,
-            title = "全传感器桥接（原生 ISensors HAL）",
-            subtitle = formatChannelTelemetry(hwMetrics[BridgeChannel.MOTION_SENSORS]),
-            checked = state.hardwareShares.motionSensors,
-            onCheckedChange = { enabled ->
-                vm.updateHardwareShares(instanceId, state.hardwareShares.copy(motionSensors = enabled))
-            },
-        )
-        SettingsGroupDivider()
-        SettingsToggleRow(
-            icon = Icons.Filled.CameraAlt,
-            iconTint = OpenDroidColors.Cyan,
-            iconBg = OpenDroidColors.CyanBg,
-            title = "真机相机（Camera2 前后摄直通）",
-            subtitle = formatChannelTelemetry(hwMetrics[BridgeChannel.CAMERA]),
-            checked = state.hardwareShares.camera,
-            onCheckedChange = { enabled ->
-                if (enabled && !vm.hasPermissions(arrayOf(Manifest.permission.CAMERA))) {
-                    onRequestPermission(BridgeChannel.CAMERA, arrayOf(Manifest.permission.CAMERA))
-                } else {
-                    vm.updateHardwareShares(instanceId, state.hardwareShares.copy(camera = enabled))
-                }
-            },
-        )
-        SettingsGroupDivider()
-        SettingsToggleRow(
-            icon = Icons.Filled.Mic,
-            iconTint = OpenDroidColors.Purple,
-            iconBg = OpenDroidColors.PurpleBg,
-            title = "真机麦克风（AudioRecord）",
-            subtitle = formatChannelTelemetry(hwMetrics[BridgeChannel.AUDIO_INPUT]),
-            checked = state.hardwareShares.microphone,
-            onCheckedChange = { enabled ->
-                if (enabled && !vm.hasPermissions(arrayOf(Manifest.permission.RECORD_AUDIO))) {
-                    onRequestPermission(BridgeChannel.AUDIO_INPUT, arrayOf(Manifest.permission.RECORD_AUDIO))
-                } else {
-                    vm.updateHardwareShares(instanceId, state.hardwareShares.copy(microphone = enabled))
-                }
-            },
-        )
+    ExpressiveSectionHeader("硬件桥接")
+    ExpressiveTileGroup {
+        tile {
+            ExpressiveToggleRow(
+                icon = OpenDroidIcons.BridgeLocation,
+                title = "定位",
+                subtitle = formatChannelTelemetry(hwMetrics[BridgeChannel.LOCATION], state.hardwareShares.location),
+                checked = state.hardwareShares.location,
+                onCheckedChange = { enabled ->
+                    if (enabled && !vm.hasAnyLocationPermission()) {
+                        onRequestPermission(
+                            BridgeChannel.LOCATION,
+                            arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION),
+                        )
+                    } else {
+                        vm.updateHardwareShares(instanceId, state.hardwareShares.copy(location = enabled))
+                    }
+                },
+            )
+        }
+        tile {
+            val sensorSub = if (state.hardwareShares.motionSensors) {
+                val m = hwMetrics[BridgeChannel.MOTION_SENSORS]
+                if (m != null && m.deliveredSamples > 0L) "$hostSensorCount 项 · ${m.deliveredSamples} 帧" else "$hostSensorCount 项已桥接"
+            } else {
+                "已关闭"
+            }
+            ExpressiveToggleRow(
+                icon = OpenDroidIcons.BridgeSensors,
+                title = "传感器",
+                subtitle = sensorSub,
+                checked = state.hardwareShares.motionSensors,
+                onCheckedChange = { enabled ->
+                    vm.updateHardwareShares(instanceId, state.hardwareShares.copy(motionSensors = enabled))
+                },
+            )
+        }
+        tile {
+            ExpressiveToggleRow(
+                icon = OpenDroidIcons.BridgeCamera,
+                title = "相机",
+                subtitle = formatChannelTelemetry(hwMetrics[BridgeChannel.CAMERA], state.hardwareShares.camera),
+                checked = state.hardwareShares.camera,
+                onCheckedChange = { enabled ->
+                    if (enabled && !vm.hasPermissions(arrayOf(Manifest.permission.CAMERA))) {
+                        onRequestPermission(BridgeChannel.CAMERA, arrayOf(Manifest.permission.CAMERA))
+                    } else {
+                        vm.updateHardwareShares(instanceId, state.hardwareShares.copy(camera = enabled))
+                    }
+                },
+            )
+        }
+        tile {
+            ExpressiveToggleRow(
+                icon = OpenDroidIcons.BridgeMic,
+                title = "麦克风",
+                subtitle = formatChannelTelemetry(hwMetrics[BridgeChannel.AUDIO_INPUT], state.hardwareShares.microphone),
+                checked = state.hardwareShares.microphone,
+                onCheckedChange = { enabled ->
+                    if (enabled && !vm.hasPermissions(arrayOf(Manifest.permission.RECORD_AUDIO))) {
+                        onRequestPermission(BridgeChannel.AUDIO_INPUT, arrayOf(Manifest.permission.RECORD_AUDIO))
+                    } else {
+                        vm.updateHardwareShares(instanceId, state.hardwareShares.copy(microphone = enabled))
+                    }
+                },
+            )
+        }
     }
 
-    OutlinedButton(
-        onClick = { vm.revokeAllHardwareShares(instanceId) },
-        shape = RoundedCornerShape(12.dp),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Text("一键停止全部真机硬件共享")
+    val anyActive = state.hardwareShares.location ||
+        state.hardwareShares.motionSensors ||
+        state.hardwareShares.camera ||
+        state.hardwareShares.microphone
+
+    if (anyActive) {
+        FilledTonalButton(
+            onClick = { vm.revokeAllHardwareShares(instanceId) },
+            shape = RoundedCornerShape(50),
+            colors = ButtonDefaults.filledTonalButtonColors(
+                containerColor = semantics.dangerContainer,
+                contentColor = semantics.danger,
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(42.dp),
+        ) {
+            Text("全部关闭", maxLines = 1, softWrap = false)
+        }
     }
 }
 
@@ -938,12 +1011,9 @@ private fun MonitoringAndDiagTab(
     instanceId: String,
     health: io.opendroid.instance.health.ContainerHealthSnapshot,
     incidents: List<io.opendroid.instance.health.ContainerIncident>,
-    sanitizedReport: String,
-    rawDebugLog: String,
-    showRawDebug: Boolean,
-    onToggleRawDebug: () -> Unit,
     onExportBugReport: () -> Unit,
-    onExportSanitizedReport: () -> Unit,
+    onOpenSanitized: () -> Unit,
+    onOpenRawLog: () -> Unit,
 ) {
     ContainerHealthMonitorCard(
         health = health,
@@ -953,36 +1023,21 @@ private fun MonitoringAndDiagTab(
         onClearIncidents = { vm.clearIncidents(instanceId) },
     )
 
-    SettingsSectionHeader("脱敏诊断报告（R10）")
-    SettingsGroupCard {
-        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("白名单脱敏诊断摘要", style = MaterialTheme.typography.titleSmall)
-                Row {
-                    TextButton(onClick = { vm.loadSanitizedReport(instanceId) }) { Text("刷新") }
-                    TextButton(onClick = onExportSanitizedReport) { Text("确认导出") }
-                }
-            }
-            Text(
-                sanitizedReport.ifBlank { "正在生成脱敏报告…" },
-                fontFamily = FontFamily.Monospace,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+    ExpressiveSectionHeader("诊断")
+    ExpressiveTileGroup {
+        tile {
+            ExpressiveActionRow(
+                icon = OpenDroidIcons.DiagnosticDoc,
+                title = "脱敏诊断报告",
+                onClick = onOpenSanitized,
             )
-            TextButton(onClick = onToggleRawDebug) {
-                Text(if (showRawDebug) "隐藏本地原始调试日志" else "查看本地原始调试日志（仅本机可见）")
-            }
-            if (showRawDebug) {
-                Text(
-                    rawDebugLog.ifBlank { "暂无引擎调试输出" },
-                    fontFamily = FontFamily.Monospace,
-                    style = MaterialTheme.typography.bodySmall,
-                )
-            }
+        }
+        tile {
+            ExpressiveActionRow(
+                icon = OpenDroidIcons.RawLogTerminal,
+                title = "原始日志",
+                onClick = onOpenRawLog,
+            )
         }
     }
 }

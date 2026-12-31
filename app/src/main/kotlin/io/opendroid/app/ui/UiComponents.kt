@@ -5,24 +5,22 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -30,11 +28,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import io.opendroid.app.ui.theme.OpenDroidColors
+import io.opendroid.app.ui.icons.OpenDroidIcons
+import io.opendroid.app.ui.theme.OpenDroidSemantics
 import io.opendroid.engine.api.BridgeChannel
 import io.opendroid.engine.api.HardwareChannelMetrics
 import io.opendroid.instance.BootStage
@@ -42,77 +44,125 @@ import io.opendroid.instance.InstanceStatus
 import io.opendroid.permission.HardwareSharePolicy
 import java.util.Locale
 
+internal enum class TilePosition { SINGLE, FIRST, MIDDLE, LAST }
+
+internal fun expressiveTileShape(position: TilePosition): Shape = when (position) {
+    TilePosition.SINGLE -> RoundedCornerShape(24.dp)
+    TilePosition.FIRST -> RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp, bottomStart = 6.dp, bottomEnd = 6.dp)
+    TilePosition.MIDDLE -> RoundedCornerShape(6.dp)
+    TilePosition.LAST -> RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp, bottomStart = 24.dp, bottomEnd = 24.dp)
+}
+
+internal class ExpressiveTileListScope {
+    val entries = mutableListOf<@Composable () -> Unit>()
+
+    fun tile(content: @Composable () -> Unit) {
+        entries.add(content)
+    }
+}
+
+/**
+ * Android 16 / Pixel MD3 Expressive segmented tile group:
+ * Each item is a borderless tonal tile separated by a crisp 3dp gap with 24dp outer / 6dp inner corners.
+ */
 @Composable
-internal fun BannerMessageCard(
-    message: String,
-    onDismiss: () -> Unit,
+internal fun ExpressiveTileGroup(
+    modifier: Modifier = Modifier,
+    containerColor: Color = MaterialTheme.colorScheme.surfaceContainer,
+    content: ExpressiveTileListScope.() -> Unit,
 ) {
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.primaryContainer,
-        modifier = Modifier.fillMaxWidth(),
+    val scope = ExpressiveTileListScope().apply(content)
+    val count = scope.entries.size
+    if (count == 0) return
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(3.dp),
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                message,
-                modifier = Modifier.weight(1f),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onPrimaryContainer,
-            )
-            TextButton(onClick = onDismiss) {
-                Text("关闭")
+        scope.entries.forEachIndexed { index, entry ->
+            val pos = when {
+                count == 1 -> TilePosition.SINGLE
+                index == 0 -> TilePosition.FIRST
+                index == count - 1 -> TilePosition.LAST
+                else -> TilePosition.MIDDLE
+            }
+            Surface(
+                shape = expressiveTileShape(pos),
+                color = containerColor,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                entry()
             }
         }
     }
 }
 
 @Composable
-internal fun SettingsSectionHeader(
+internal fun ExpressiveSectionHeader(
     title: String,
     modifier: Modifier = Modifier,
+    actionLabel: String? = null,
+    actionIcon: ImageVector? = null,
+    actionEnabled: Boolean = true,
+    onAction: (() -> Unit)? = null,
 ) {
-    Text(
-        text = title,
-        style = MaterialTheme.typography.labelLarge,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = modifier.padding(start = 6.dp, top = 4.dp, bottom = 2.dp),
-    )
-}
-
-@Composable
-internal fun SettingsGroupCard(
-    modifier: Modifier = Modifier,
-    content: @Composable ColumnScope.() -> Unit,
-) {
-    Card(
-        shape = RoundedCornerShape(18.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-        modifier = modifier.fillMaxWidth(),
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 2.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(modifier = Modifier.fillMaxWidth(), content = content)
+        Text(
+            text = title,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.primary,
+        )
+        if (actionLabel != null && onAction != null) {
+            TextButton(
+                onClick = onAction,
+                enabled = actionEnabled,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                modifier = Modifier.defaultMinSize(minHeight = 30.dp),
+            ) {
+                if (actionIcon != null) {
+                    Icon(actionIcon, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(4.dp))
+                }
+                Text(actionLabel, style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
+            }
+        }
     }
 }
 
 @Composable
-internal fun SettingsGroupDivider() {
-    HorizontalDivider(
-        modifier = Modifier.padding(start = 60.dp, end = 16.dp),
-        thickness = 0.5.dp,
-        color = MaterialTheme.colorScheme.outlineVariant,
+internal fun ExpressiveSwitch(
+    checked: Boolean,
+    enabled: Boolean = true,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Switch(
+        checked = checked,
+        enabled = enabled,
+        onCheckedChange = onCheckedChange,
+        thumbContent = if (checked) {
+            {
+                Icon(
+                    imageVector = OpenDroidIcons.Check,
+                    contentDescription = null,
+                    modifier = Modifier.size(SwitchDefaults.IconSize),
+                )
+            }
+        } else {
+            null
+        },
     )
 }
 
 @Composable
-internal fun SettingsToggleRow(
+internal fun ExpressiveToggleRow(
     icon: ImageVector,
-    iconTint: Color,
-    iconBg: Color,
     title: String,
-    subtitle: String,
+    subtitle: String = "",
     checked: Boolean,
     enabled: Boolean = true,
     onCheckedChange: (Boolean) -> Unit,
@@ -121,42 +171,45 @@ internal fun SettingsToggleRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(enabled = enabled) { onCheckedChange(!checked) }
-            .padding(horizontal = 16.dp, vertical = 13.dp),
+            .padding(horizontal = 18.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
-            modifier = Modifier
-                .size(36.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(iconBg),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(20.dp))
-        }
-        Spacer(Modifier.width(12.dp))
-        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = when {
+                !enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                checked -> MaterialTheme.colorScheme.onSurface
+                else -> MaterialTheme.colorScheme.onSurfaceVariant
+            },
+            modifier = Modifier.size(22.dp),
+        )
+        Spacer(Modifier.width(16.dp))
+        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
             Text(
-                title,
+                text = title,
                 style = MaterialTheme.typography.titleSmall,
                 color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
             if (subtitle.isNotBlank()) {
                 Text(
-                    subtitle,
+                    text = subtitle,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
-        Switch(checked = checked, enabled = enabled, onCheckedChange = onCheckedChange)
+        ExpressiveSwitch(checked = checked, enabled = enabled, onCheckedChange = onCheckedChange)
     }
 }
 
 @Composable
-internal fun SettingsActionRow(
+internal fun ExpressiveActionRow(
     icon: ImageVector,
-    iconTint: Color,
-    iconBg: Color,
     title: String,
     subtitle: String = "",
     trailingText: String = "",
@@ -164,67 +217,192 @@ internal fun SettingsActionRow(
     enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
+    val semantics = OpenDroidSemantics.current
+    val contentTint = when {
+        !enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+        danger -> semantics.danger
+        else -> MaterialTheme.colorScheme.onSurface
+    }
+    val iconTint = when {
+        !enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+        danger -> semantics.danger
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 13.dp),
+            .padding(horizontal = 18.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
-            modifier = Modifier
-                .size(36.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(iconBg),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(20.dp))
-        }
-        Spacer(Modifier.width(12.dp))
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = iconTint,
+            modifier = Modifier.size(22.dp),
+        )
+        Spacer(Modifier.width(16.dp))
         Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
             Text(
-                title,
+                text = title,
                 style = MaterialTheme.typography.titleSmall,
-                color = when {
-                    !enabled -> MaterialTheme.colorScheme.onSurfaceVariant
-                    danger -> MaterialTheme.colorScheme.error
-                    else -> MaterialTheme.colorScheme.onSurface
-                },
+                color = contentTint,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
             if (subtitle.isNotBlank()) {
                 Text(
-                    subtitle,
+                    text = subtitle,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
+                    maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
         }
         if (trailingText.isNotBlank()) {
             Text(
-                trailingText,
+                text = trailingText,
                 style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.primary,
-                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                softWrap = false,
             )
             Spacer(Modifier.width(4.dp))
         }
         Icon(
-            Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            imageVector = OpenDroidIcons.ChevronRight,
             contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(20.dp),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+            modifier = Modifier.size(18.dp),
         )
     }
 }
 
 @Composable
-internal fun StatusPill(
+internal fun ExpressiveKeyValueRow(
+    label: String,
+    value: String,
+    valueColor: Color = MaterialTheme.colorScheme.onSurface,
+    monospace: Boolean = false,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 18.dp, vertical = 14.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            softWrap = false,
+        )
+        Spacer(Modifier.width(16.dp))
+        Text(
+            text = value,
+            style = if (monospace) {
+                MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Medium)
+            } else {
+                MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium)
+            },
+            color = valueColor,
+            textAlign = TextAlign.End,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+@Composable
+internal fun ExpressiveSegmentedTabs(
+    tabs: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        shape = RoundedCornerShape(50),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            tabs.forEachIndexed { index, title ->
+                val selected = index == selectedIndex
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(50))
+                        .background(if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
+                        .clickable { onSelect(index) }
+                        .padding(vertical = 8.dp, horizontal = 4.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (selected) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun BannerMessageCard(
+    message: String,
+    onDismiss: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.primaryContainer,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.padding(start = 16.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = message,
+                modifier = Modifier.weight(1f),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onPrimaryContainer,
+            )
+            IconButton(onClick = onDismiss, modifier = Modifier.size(36.dp)) {
+                Icon(
+                    imageVector = OpenDroidIcons.CloseX,
+                    contentDescription = "关闭",
+                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun ExpressiveStatusPill(
     text: String,
     dotColor: Color,
     containerColor: Color,
-    textColor: Color = dotColor,
+    textColor: Color,
     modifier: Modifier = Modifier,
 ) {
     Surface(
@@ -233,78 +411,67 @@ internal fun StatusPill(
         modifier = modifier,
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Box(
                 modifier = Modifier
-                    .size(7.dp)
+                    .size(6.dp)
                     .clip(CircleShape)
                     .background(dotColor),
             )
             Text(
-                text,
+                text = text,
                 style = MaterialTheme.typography.labelSmall,
                 color = textColor,
                 fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                softWrap = false,
             )
         }
     }
 }
 
 @Composable
-internal fun SpecTag(
+internal fun ExpressivePillTag(
     text: String,
-    highlighted: Boolean = false,
+    modifier: Modifier = Modifier,
 ) {
     Surface(
-        shape = RoundedCornerShape(8.dp),
-        color = if (highlighted) OpenDroidColors.IndigoBg else MaterialTheme.colorScheme.surfaceContainerHigh,
+        shape = RoundedCornerShape(50),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        modifier = modifier,
     ) {
         Text(
             text = text,
             style = MaterialTheme.typography.labelSmall,
-            color = if (highlighted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
             maxLines = 1,
+            softWrap = false,
             overflow = TextOverflow.Ellipsis,
         )
     }
 }
 
 @Composable
-internal fun statusColors(status: InstanceStatus): Pair<Color, Color> = when (status) {
-    InstanceStatus.RUNNING -> OpenDroidColors.Emerald to OpenDroidColors.EmeraldBg
-    InstanceStatus.BOOTING, InstanceStatus.UNPACKING, InstanceStatus.VALIDATING, InstanceStatus.STOPPING ->
-        OpenDroidColors.Amber to OpenDroidColors.AmberBg
-    InstanceStatus.ERROR, InstanceStatus.INCOMPATIBLE -> OpenDroidColors.Crimson to OpenDroidColors.CrimsonBg
-    InstanceStatus.INTERRUPTED, InstanceStatus.PAUSED -> OpenDroidColors.Purple to OpenDroidColors.PurpleBg
-    InstanceStatus.STOPPED -> MaterialTheme.colorScheme.onSurfaceVariant to MaterialTheme.colorScheme.surfaceContainerHigh
-}
-
-@Composable
-internal fun ShareToggleRow(
-    label: String,
-    subtitle: String,
-    checked: Boolean,
-    onChange: (Boolean) -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable { onChange(!checked) }
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-            Text(label, style = MaterialTheme.typography.titleSmall)
-            if (subtitle.isNotBlank()) {
-                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-        Switch(checked = checked, onCheckedChange = onChange)
+internal fun statusBadgeStyle(status: InstanceStatus): Triple<Color, Color, Color> {
+    val semantics = OpenDroidSemantics.current
+    return when (status) {
+        InstanceStatus.RUNNING -> Triple(semantics.runningDot, semantics.runningContainer, semantics.running)
+        InstanceStatus.BOOTING, InstanceStatus.UNPACKING, InstanceStatus.VALIDATING, InstanceStatus.STOPPING ->
+            Triple(semantics.warning, semantics.warningContainer, semantics.onWarningContainer)
+        InstanceStatus.ERROR, InstanceStatus.INCOMPATIBLE ->
+            Triple(semantics.danger, semantics.dangerContainer, semantics.danger)
+        InstanceStatus.INTERRUPTED, InstanceStatus.PAUSED ->
+            Triple(semantics.warning, semantics.warningContainer, semantics.onWarningContainer)
+        InstanceStatus.STOPPED ->
+            Triple(
+                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                MaterialTheme.colorScheme.surfaceContainerHigh,
+                MaterialTheme.colorScheme.onSurfaceVariant,
+            )
     }
 }
 
@@ -327,42 +494,30 @@ internal fun statusLabel(status: InstanceStatus): String = when (status) {
     InstanceStatus.STOPPING -> "停止中"
     InstanceStatus.ERROR -> "异常"
     InstanceStatus.INCOMPATIBLE -> "不兼容"
-    InstanceStatus.INTERRUPTED -> "上次中断"
+    InstanceStatus.INTERRUPTED -> "已中断"
 }
 
 internal fun stageTitle(status: InstanceStatus, stage: BootStage): String = when {
-    status == InstanceStatus.ERROR -> "容器启动或运行失败"
-    status == InstanceStatus.INCOMPATIBLE -> "实例格式不兼容（原数据已保留）"
-    stage == BootStage.VALIDATING -> "1/4 · 校验镜像"
-    stage == BootStage.UNPACKING -> "2/4 · 解包根文件系统"
-    stage == BootStage.STARTING -> "3/4 · 启动 Android 13 系统服务"
-    stage == BootStage.DESKTOP_READY -> "4/4 · 桌面已就绪"
+    status == InstanceStatus.ERROR -> "启动失败"
+    status == InstanceStatus.INCOMPATIBLE -> "格式不兼容"
+    stage == BootStage.VALIDATING -> "校验镜像"
+    stage == BootStage.UNPACKING -> "解包系统"
+    stage == BootStage.STARTING -> "启动中"
+    stage == BootStage.DESKTOP_READY -> "就绪"
     else -> statusLabel(status)
 }
 
-internal fun formatChannelTelemetry(metrics: HardwareChannelMetrics?): String {
-    if (metrics == null) return "未开启"
-    val parts = mutableListOf(metrics.statusMessage)
-    if (metrics.deliveredSamples > 0L || metrics.droppedSamples > 0L) {
-        parts.add("已交付 ${metrics.deliveredSamples} / 丢弃 ${metrics.droppedSamples}")
+internal fun formatChannelTelemetry(metrics: HardwareChannelMetrics?, enabled: Boolean): String {
+    if (!enabled) return "已关闭"
+    if (metrics == null) return "就绪"
+    return when {
+        metrics.deliveredSamples > 0L -> "运行中 · ${metrics.deliveredSamples} 帧"
+        metrics.statusMessage.isNotBlank() -> metrics.statusMessage
+        else -> "运行中"
     }
-    if (metrics.maxReleaseDurationMs > 0L) {
-        parts.add("最大释放 ${metrics.maxReleaseDurationMs} ms")
-    }
-    return parts.joinToString(" · ")
 }
 
-internal fun shareSummary(policy: HardwareSharePolicy): String {
-    val active = policy.activeChannels()
-    if (active.isEmpty()) return "全部关闭"
-    val names = active.mapNotNull { ch ->
-        when (ch) {
-            BridgeChannel.LOCATION -> "定位"
-            BridgeChannel.MOTION_SENSORS -> "运动"
-            BridgeChannel.CAMERA -> "相机"
-            BridgeChannel.AUDIO_INPUT -> "麦克风"
-            BridgeChannel.AUDIO_OUTPUT -> null
-        }
-    }
-    return names.joinToString("/")
+internal fun shareCountLabel(policy: HardwareSharePolicy): String? {
+    val count = policy.activeChannels().count { it != BridgeChannel.AUDIO_OUTPUT }
+    return if (count > 0) "硬件 $count" else null
 }

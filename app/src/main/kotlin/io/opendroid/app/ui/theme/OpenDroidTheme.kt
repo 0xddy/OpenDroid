@@ -9,7 +9,10 @@ import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
@@ -17,110 +20,168 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 
-object OpenDroidColors {
-    val Emerald = Color(0xFF10B981)
-    val EmeraldBg = Color(0x1F10B981)
-    val Amber = Color(0xFFF59E0B)
-    val AmberBg = Color(0x1FF59E0B)
-    val Crimson = Color(0xFFEF4444)
-    val CrimsonBg = Color(0x1FEF4444)
-    val Indigo = Color(0xFF5B74FF)
-    val IndigoBg = Color(0x1F5B74FF)
-    val Cyan = Color(0xFF06B6D4)
-    val CyanBg = Color(0x1F06B6D4)
-    val Purple = Color(0xFFA855F7)
-    val PurpleBg = Color(0x1FA855F7)
+enum class ThemeMode(val key: String, val label: String) {
+    SYSTEM("system", "跟随系统"),
+    LIGHT("light", "浅色"),
+    DARK("dark", "深色"),
+    ;
+
+    companion object {
+        fun fromKey(key: String?): ThemeMode = entries.firstOrNull { it.key == key } ?: SYSTEM
+    }
 }
 
-private val DarkColors = darkColorScheme(
-    primary = Color(0xFF758CFF),
-    onPrimary = Color(0xFF0A143A),
-    primaryContainer = Color(0xFF1E2B5C),
-    onPrimaryContainer = Color(0xFFDDE3FF),
-    secondary = Color(0xFF4FD1C5),
-    onSecondary = Color(0xFF052B28),
-    secondaryContainer = Color(0xFF173836),
-    onSecondaryContainer = Color(0xFFB5F2EC),
-    tertiary = Color(0xFFFBBF24),
-    onTertiary = Color(0xFF3A2500),
-    tertiaryContainer = Color(0xFF473100),
-    onTertiaryContainer = Color(0xFFFFE4A3),
-    error = Color(0xFFFF7B7B),
-    onError = Color(0xFF4A0A0A),
-    errorContainer = Color(0xFF521616),
-    onErrorContainer = Color(0xFFFFDAD6),
-    background = Color(0xFF0C0F14),
-    onBackground = Color(0xFFECEFF4),
-    surface = Color(0xFF0C0F14),
-    onSurface = Color(0xFFECEFF4),
-    surfaceVariant = Color(0xFF171C24),
-    onSurfaceVariant = Color(0xFF9BA4B5),
-    surfaceContainerLowest = Color(0xFF090B0F),
-    surfaceContainerLow = Color(0xFF12161D),
-    surfaceContainer = Color(0xFF161B23),
-    surfaceContainerHigh = Color(0xFF1E2430),
-    surfaceContainerHighest = Color(0xFF262E3D),
-    outline = Color(0xFF313A4A),
-    outlineVariant = Color(0xFF232A37),
+/**
+ * Strictly restrained semantic status tokens (2% of screen area only — never decorative).
+ */
+@Immutable
+data class OpenDroidSemanticColors(
+    val running: Color,
+    val runningDot: Color,
+    val runningContainer: Color,
+    val warning: Color,
+    val warningContainer: Color,
+    val onWarningContainer: Color,
+    val danger: Color,
+    val dangerContainer: Color,
+    val tonalSurface: Color,
+    val onTonalSurface: Color,
 )
 
-private val LightColors = lightColorScheme(
+private val LightSemanticColors = OpenDroidSemanticColors(
+    running = Color(0xFF15803D),
+    runningDot = Color(0xFF16A34A),
+    runningContainer = Color(0xFFDCFCE7),
+    warning = Color(0xFFB45309),
+    warningContainer = Color(0xFFFEF3C7),
+    onWarningContainer = Color(0xFF78350F),
+    danger = Color(0xFFC62828),
+    dangerContainer = Color(0xFFFEE2E2),
+    tonalSurface = Color(0xFFE4E8F5),
+    onTonalSurface = Color(0xFF1F2A4D),
+)
+
+private val DarkSemanticColors = OpenDroidSemanticColors(
+    running = Color(0xFF86EFAC),
+    runningDot = Color(0xFF4ADE80),
+    runningContainer = Color(0xFF163322),
+    warning = Color(0xFFFBBF24),
+    warningContainer = Color(0xFF3B2E0A),
+    onWarningContainer = Color(0xFFFDE68A),
+    danger = Color(0xFFFCA5A5),
+    dangerContainer = Color(0xFF441B1E),
+    tonalSurface = Color(0xFF262E40),
+    onTonalSurface = Color(0xFFDAE2F8),
+)
+
+val LocalOpenDroidSemantics = staticCompositionLocalOf { LightSemanticColors }
+
+object OpenDroidSemantics {
+    val current: OpenDroidSemanticColors
+        @Composable get() = LocalOpenDroidSemantics.current
+}
+
+/**
+ * Android 16 / Pixel MD3 Expressive color palette — pure tonal surfaces, zero borders,
+ * single restrained Indigo-Blue accent (#3B5BDB light / #829BFF dark).
+ */
+private val ExpressiveLightColors = lightColorScheme(
     primary = Color(0xFF3B5BDB),
     onPrimary = Color.White,
-    primaryContainer = Color(0xFFE0E7FF),
-    onPrimaryContainer = Color(0xFF142159),
-    secondary = Color(0xFF0D9488),
+    primaryContainer = Color(0xFFDCE3FF),
+    onPrimaryContainer = Color(0xFF192B75),
+    secondary = Color(0xFF4A5878),
     onSecondary = Color.White,
-    secondaryContainer = Color(0xFFCCFBF1),
-    onSecondaryContainer = Color(0xFF063D38),
-    tertiary = Color(0xFFD97706),
+    secondaryContainer = Color(0xFFE4E8F5),
+    onSecondaryContainer = Color(0xFF1F2A4D),
+    tertiary = Color(0xFFB45309),
     onTertiary = Color.White,
     tertiaryContainer = Color(0xFFFEF3C7),
-    onTertiaryContainer = Color(0xFF451A03),
-    error = Color(0xFFDC2626),
+    onTertiaryContainer = Color(0xFF78350F),
+    error = Color(0xFFC62828),
     onError = Color.White,
     errorContainer = Color(0xFFFEE2E2),
     onErrorContainer = Color(0xFF7F1D1D),
-    background = Color(0xFFF4F6FA),
-    onBackground = Color(0xFF111827),
-    surface = Color(0xFFF4F6FA),
-    onSurface = Color(0xFF111827),
-    surfaceVariant = Color(0xFFE8ECF4),
-    onSurfaceVariant = Color(0xFF4B5563),
+    background = Color(0xFFF1F3F9),
+    onBackground = Color(0xFF151924),
+    surface = Color(0xFFF1F3F9),
+    onSurface = Color(0xFF151924),
+    surfaceVariant = Color(0xFFE6EAF5),
+    onSurfaceVariant = Color(0xFF5B6378),
     surfaceContainerLowest = Color.White,
-    surfaceContainerLow = Color(0xFFFAFBFD),
+    surfaceContainerLow = Color(0xFFF7F8FC),
     surfaceContainer = Color.White,
-    surfaceContainerHigh = Color(0xFFEEF2F8),
-    surfaceContainerHighest = Color(0xFFE3E8F2),
-    outline = Color(0xFFCBD5E1),
-    outlineVariant = Color(0xFFE2E8F0),
+    surfaceContainerHigh = Color(0xFFEAEEF8),
+    surfaceContainerHighest = Color(0xFFE1E6F3),
+    outline = Color(0xFF767E94),
+    outlineVariant = Color(0xFFE0E5F0),
+)
+
+private val ExpressiveDarkColors = darkColorScheme(
+    primary = Color(0xFF829BFF),
+    onPrimary = Color(0xFF0D1A4A),
+    primaryContainer = Color(0xFF263566),
+    onPrimaryContainer = Color(0xFFDCE4FF),
+    secondary = Color(0xFF9BA8C7),
+    onSecondary = Color(0xFF162038),
+    secondaryContainer = Color(0xFF262E40),
+    onSecondaryContainer = Color(0xFFDAE2F8),
+    tertiary = Color(0xFFFBBF24),
+    onTertiary = Color(0xFF3A2500),
+    tertiaryContainer = Color(0xFF3B2E0A),
+    onTertiaryContainer = Color(0xFFFDE68A),
+    error = Color(0xFFFCA5A5),
+    onError = Color(0xFF4D1114),
+    errorContainer = Color(0xFF441B1E),
+    onErrorContainer = Color(0xFFFFDAD6),
+    background = Color(0xFF10131A),
+    onBackground = Color(0xFFE9EEF9),
+    surface = Color(0xFF10131A),
+    onSurface = Color(0xFFE9EEF9),
+    surfaceVariant = Color(0xFF232938),
+    onSurfaceVariant = Color(0xFF9BA4BA),
+    surfaceContainerLowest = Color(0xFF0C0F15),
+    surfaceContainerLow = Color(0xFF161A23),
+    surfaceContainer = Color(0xFF1B202B),
+    surfaceContainerHigh = Color(0xFF232938),
+    surfaceContainerHighest = Color(0xFF2B3345),
+    outline = Color(0xFF8B94AA),
+    outlineVariant = Color(0xFF262D3C),
 )
 
 private val OpenDroidTypography = Typography(
-    headlineSmall = TextStyle(fontSize = 22.sp, lineHeight = 28.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.3).sp),
-    titleLarge = TextStyle(fontSize = 19.sp, lineHeight = 25.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.2).sp),
-    titleMedium = TextStyle(fontSize = 16.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold),
-    titleSmall = TextStyle(fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold),
+    headlineSmall = TextStyle(fontSize = 25.sp, lineHeight = 32.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.4).sp),
+    titleLarge = TextStyle(fontSize = 20.sp, lineHeight = 26.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.25).sp),
+    titleMedium = TextStyle(fontSize = 17.sp, lineHeight = 23.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.15).sp),
+    titleSmall = TextStyle(fontSize = 15.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium),
     bodyLarge = TextStyle(fontSize = 15.sp, lineHeight = 21.sp, fontWeight = FontWeight.Normal),
     bodyMedium = TextStyle(fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Normal),
-    bodySmall = TextStyle(fontSize = 12.sp, lineHeight = 17.sp, fontWeight = FontWeight.Normal),
-    labelLarge = TextStyle(fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium),
-    labelMedium = TextStyle(fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium),
-    labelSmall = TextStyle(fontSize = 11.sp, lineHeight = 14.sp, fontWeight = FontWeight.Medium),
+    bodySmall = TextStyle(fontSize = 12.5.sp, lineHeight = 17.sp, fontWeight = FontWeight.Normal),
+    labelLarge = TextStyle(fontSize = 13.5.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold),
+    labelMedium = TextStyle(fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.SemiBold),
+    labelSmall = TextStyle(fontSize = 11.5.sp, lineHeight = 15.sp, fontWeight = FontWeight.Medium),
 )
 
 @Composable
 fun OpenDroidTheme(
-    darkTheme: Boolean = isSystemInDarkTheme(),
+    themeMode: ThemeMode = ThemeMode.SYSTEM,
     content: @Composable () -> Unit,
 ) {
-    val colorScheme = if (darkTheme) DarkColors else LightColors
+    val darkTheme = when (themeMode) {
+        ThemeMode.SYSTEM -> isSystemInDarkTheme()
+        ThemeMode.LIGHT -> false
+        ThemeMode.DARK -> true
+    }
+    val colorScheme = if (darkTheme) ExpressiveDarkColors else ExpressiveLightColors
+    val semantics = if (darkTheme) DarkSemanticColors else LightSemanticColors
     SystemBarAppearance(lightIcons = darkTheme)
-    MaterialTheme(
-        colorScheme = colorScheme,
-        typography = OpenDroidTypography,
-        content = content,
-    )
+    CompositionLocalProvider(LocalOpenDroidSemantics provides semantics) {
+        MaterialTheme(
+            colorScheme = colorScheme,
+            typography = OpenDroidTypography,
+            content = content,
+        )
+    }
 }
 
 @Composable

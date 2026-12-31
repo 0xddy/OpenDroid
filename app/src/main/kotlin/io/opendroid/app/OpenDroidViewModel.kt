@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Application
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.Context
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
@@ -14,6 +15,7 @@ import android.view.WindowManager
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import io.opendroid.app.ui.theme.ThemeMode
 import io.opendroid.engine.api.BridgeChannel
 import io.opendroid.engine.api.EngineCapabilities
 import io.opendroid.engine.api.HardwareChannelMetrics
@@ -78,6 +80,11 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
     val capabilities: EngineCapabilities = controller.engineCapabilities()
     val pendingRootApproval: StateFlow<PendingRootApproval?> = runtime.pendingRootApproval
 
+    private val prefs = application.getSharedPreferences("opendroid_ui", Context.MODE_PRIVATE)
+
+    private val _themeMode = MutableStateFlow(ThemeMode.fromKey(prefs.getString("theme_mode", null)))
+    val themeMode: StateFlow<ThemeMode> = _themeMode.asStateFlow()
+
     private val _compatibility = MutableStateFlow(runtime.hostCompatibilityReport())
     val compatibility: StateFlow<HostCompatibilityReport> = _compatibility.asStateFlow()
 
@@ -125,6 +132,11 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun createDisplaySession(): DisplaySession = runtime.createDisplaySession()
+
+    fun setThemeMode(mode: ThemeMode) {
+        _themeMode.value = mode
+        prefs.edit().putString("theme_mode", mode.key).apply()
+    }
 
     fun refreshEnvironment() {
         _compatibility.value = runtime.hostCompatibilityReport()

@@ -1,16 +1,22 @@
 package io.opendroid.app.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -20,10 +26,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import io.opendroid.app.ui.icons.OpenDroidIcons
+import io.opendroid.app.ui.theme.OpenDroidSemantics
 import io.opendroid.instance.health.ContainerHealthSnapshot
 import io.opendroid.instance.health.ContainerIncident
 import io.opendroid.instance.health.HealthLevel
@@ -41,157 +50,189 @@ internal fun ContainerHealthMonitorCard(
     onExportReport: () -> Unit,
     onClearIncidents: () -> Unit,
 ) {
+    val semantics = OpenDroidSemantics.current
     var expandedIncidentId by remember { mutableStateOf<String?>(null) }
     var showAll by remember { mutableStateOf(false) }
 
-    val (badgeText, badgeColor) = when (health.level) {
-        HealthLevel.IDLE -> "未运行" to MaterialTheme.colorScheme.onSurfaceVariant
-        HealthLevel.HEALTHY -> "健康" to Color(0xFF2E7D32)
-        HealthLevel.WARNING -> "内存偏低/慢响应" to Color(0xFFEF6C00)
-        HealthLevel.DEGRADED -> "检测到异常" to MaterialTheme.colorScheme.error
-        HealthLevel.UNRESPONSIVE -> "疑似卡死/失联" to MaterialTheme.colorScheme.error
+    val (statusText, statusDot) = when (health.level) {
+        HealthLevel.IDLE -> "未运行" to MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+        HealthLevel.HEALTHY -> "运行健康" to semantics.runningDot
+        HealthLevel.WARNING -> "负载偏高" to semantics.warning
+        HealthLevel.DEGRADED -> "存在异常" to semantics.danger
+        HealthLevel.UNRESPONSIVE -> "疑似卡死" to semantics.danger
     }
 
-    SettingsGroupCard {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    val guestMem = health.guestMemAvailableMb?.let { mb ->
+        if (mb >= 1024L) String.format(Locale.ROOT, "%.1f GB", mb / 1024.0) else "$mb MB"
+    } ?: "—"
+    val hbText = when {
+        health.consecutiveHeartbeatTimeouts > 0 -> "超时 ×${health.consecutiveHeartbeatTimeouts}"
+        health.lastHeartbeatLatencyMs != null -> "${health.lastHeartbeatLatencyMs} ms"
+        else -> "—"
+    }
+    val procText = if (health.criticalServicePids.isNotEmpty()) "${health.criticalServicePids.size} / 7" else "—"
+    val framesText = if (health.lastFrameCount > 0L) health.lastFrameCount.toString() else "—"
+
+    // 24dp MD3 Expressive Telemetry Card with 2x2 metric grid
+    Surface(
+        shape = RoundedCornerShape(24.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("容器健康监控与 BUG 采集", style = MaterialTheme.typography.titleMedium)
-                Text(
-                    badgeText,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = badgeColor,
-                    fontWeight = FontWeight.Bold,
-                )
-            }
-            Text(
-                health.statusSummary,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-
-            // Live telemetry summary (zero guest agent; collected strictly from host)
-            val guestMemText = if (health.guestMemAvailableMb != null) {
-                "${health.guestMemAvailableMb} / ${health.guestMemTotalMb ?: "-"} MB"
-            } else {
-                "-"
-            }
-            val hostMemText = health.hostMemAvailableMb?.let { "${it} MB" } ?: "-"
-            val hbText = when {
-                health.consecutiveHeartbeatTimeouts > 0 -> "连续超时 ${health.consecutiveHeartbeatTimeouts} 次"
-                health.lastHeartbeatLatencyMs != null -> "${health.lastHeartbeatLatencyMs} ms"
-                else -> "-"
-            }
-            Text(
-                "容器可用内存：$guestMemText · 宿主可用：$hostMemText",
-                style = MaterialTheme.typography.bodySmall,
-            )
-            Text(
-                "心跳延迟：$hbText · 帧计数：${health.lastFrameCount} · 核心进程在线：${health.criticalServicePids.size} 个",
-                style = MaterialTheme.typography.bodySmall,
-            )
-
-            if (health.countsByKind.isNotEmpty()) {
-                val summaryChips = health.countsByKind.entries
-                    .sortedByDescending { it.value }
-                    .joinToString(" · ") { "${incidentKindLabel(it.key)} ${it.value}" }
-                Text(
-                    "累计捕获（${incidents.size}）：$summaryChips",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.error,
-                )
-            }
-
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = onProbeNow) {
-                    Text("立即体检")
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(statusDot),
+                    )
+                    Text(statusText, style = MaterialTheme.typography.titleSmall)
                 }
-                OutlinedButton(onClick = onExportReport) {
-                    Text("导出 BUG 报告")
-                }
-                if (incidents.isNotEmpty()) {
-                    TextButton(onClick = onClearIncidents) {
-                        Text("清空", color = MaterialTheme.colorScheme.error)
+                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    TextButton(
+                        onClick = onProbeNow,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    ) {
+                        Icon(OpenDroidIcons.HealthPulse, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("体检", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
+                    }
+                    TextButton(
+                        onClick = onExportReport,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    ) {
+                        Icon(OpenDroidIcons.ExportReport, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("导出", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
                     }
                 }
             }
 
-            if (incidents.isEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    MetricCell("容器内存", guestMem, Modifier.weight(1f))
+                    MetricCell("心跳延迟", hbText, Modifier.weight(1f))
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    MetricCell("核心进程", procText, Modifier.weight(1f))
+                    MetricCell("渲染帧数", framesText, Modifier.weight(1f))
+                }
+            }
+        }
+    }
+
+    // Segmented Incident Log
+    ExpressiveSectionHeader(
+        title = "异常记录 (${incidents.size})",
+        actionLabel = if (incidents.isNotEmpty()) "清空" else null,
+        onAction = if (incidents.isNotEmpty()) onClearIncidents else null,
+    )
+    val timeFmt = remember { SimpleDateFormat("HH:mm:ss", Locale.ROOT) }
+    ExpressiveTileGroup {
+        if (incidents.isEmpty()) {
+            tile {
                 Text(
-                    "暂无 ANR / OOM / Native 崩溃 / Java 崩溃 / 画面卡死记录。运行期间宿主会自动静默监控并落盘保存。",
+                    "无异常记录",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 20.dp),
                 )
-            } else {
-                HorizontalDivider()
-                val visible = if (showAll) incidents else incidents.take(5)
-                val timeFmt = remember { SimpleDateFormat("MM-dd HH:mm:ss", Locale.ROOT) }
-                for (inc in visible) {
+            }
+        } else {
+            val visible = if (showAll) incidents else incidents.take(5)
+            for (inc in visible) {
+                tile {
                     val isExpanded = expandedIncidentId == inc.id
-                    val containerColor = when (inc.severity) {
-                        IncidentSeverity.CRITICAL -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f)
-                        IncidentSeverity.WARNING -> MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.5f)
-                        IncidentSeverity.INFO -> MaterialTheme.colorScheme.surfaceVariant
+                    val (badgeColor, badgeBg) = when (inc.severity) {
+                        IncidentSeverity.CRITICAL -> semantics.danger to semantics.dangerContainer
+                        IncidentSeverity.WARNING -> semantics.warning to semantics.warningContainer
+                        IncidentSeverity.INFO -> MaterialTheme.colorScheme.onSurfaceVariant to MaterialTheme.colorScheme.surfaceContainerHigh
                     }
-                    Card(
-                        colors = CardDefaults.cardColors(containerColor = containerColor),
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { expandedIncidentId = if (isExpanded) null else inc.id },
+                            .clickable { expandedIncidentId = if (isExpanded) null else inc.id }
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Column(
-                            modifier = Modifier.padding(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
+                            Surface(shape = RoundedCornerShape(50), color = badgeBg) {
                                 Text(
-                                    "[${incidentKindLabel(inc.kind)}] ${inc.title}",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                Text(
-                                    timeFmt.format(Date(inc.timestampMs)),
+                                    text = incidentKindLabel(inc.kind),
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    color = badgeColor,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
                                 )
                             }
                             Text(
-                                inc.summary,
-                                style = MaterialTheme.typography.bodySmall,
+                                text = inc.processName,
+                                style = MaterialTheme.typography.titleSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
                             )
                             Text(
-                                "进程：${inc.processName} · 来源：${inc.source}" +
-                                    (inc.guestMemAvailableMb?.let { " · 容器可用 ${it}MB" } ?: ""),
+                                text = timeFmt.format(Date(inc.timestampMs)),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                softWrap = false,
                             )
-                            if (isExpanded && inc.details.isNotBlank()) {
+                        }
+                        Text(
+                            text = inc.summary,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = if (isExpanded) 8 else 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (isExpanded && inc.details.isNotBlank()) {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
                                 Text(
-                                    inc.details.take(1800),
+                                    text = inc.details.take(1800),
                                     style = MaterialTheme.typography.bodySmall,
                                     fontFamily = FontFamily.Monospace,
-                                )
-                            } else if (inc.details.isNotBlank()) {
-                                Text(
-                                    "点击展开堆栈与现场上下文",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(12.dp),
                                 )
                             }
                         }
                     }
                 }
-                if (incidents.size > 5) {
-                    TextButton(onClick = { showAll = !showAll }) {
-                        Text(if (showAll) "收起列表" else "展开全部 ${incidents.size} 条记录")
+            }
+            if (incidents.size > 5) {
+                tile {
+                    TextButton(
+                        onClick = { showAll = !showAll },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(if (showAll) "收起" else "展开全部 ${incidents.size} 条")
                     }
                 }
             }
@@ -199,15 +240,45 @@ internal fun ContainerHealthMonitorCard(
     }
 }
 
+@Composable
+private fun MetricCell(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        modifier = modifier,
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+            )
+            Text(
+                text = value,
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier.padding(top = 2.dp),
+            )
+        }
+    }
+}
+
 internal fun incidentKindLabel(kind: IncidentKind): String = when (kind) {
     IncidentKind.ANR -> "ANR"
-    IncidentKind.OOM -> "OOM/低内存"
-    IncidentKind.NATIVE_CRASH -> "Native崩溃"
-    IncidentKind.JAVA_CRASH -> "Java崩溃"
-    IncidentKind.UI_FREEZE -> "画面卡死"
-    IncidentKind.SYSTEM_HANG -> "系统假死"
-    IncidentKind.BOOT_HANG -> "启动卡死"
-    IncidentKind.HAL_CRASH -> "HAL重启"
+    IncidentKind.OOM -> "OOM"
+    IncidentKind.NATIVE_CRASH -> "Native"
+    IncidentKind.JAVA_CRASH -> "Crash"
+    IncidentKind.UI_FREEZE -> "卡死"
+    IncidentKind.SYSTEM_HANG -> "假死"
+    IncidentKind.BOOT_HANG -> "启动超时"
+    IncidentKind.HAL_CRASH -> "HAL"
     IncidentKind.HOST_LOW_MEMORY -> "宿主低内存"
-    IncidentKind.PROCESS_EXIT -> "异常退出"
+    IncidentKind.PROCESS_EXIT -> "退出"
 }

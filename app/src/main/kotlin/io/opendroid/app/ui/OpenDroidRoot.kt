@@ -6,17 +6,16 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Devices
-import androidx.compose.material.icons.filled.Extension
-import androidx.compose.material.icons.filled.Info
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -24,7 +23,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -32,13 +32,14 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.opendroid.app.OpenDroidViewModel
+import io.opendroid.app.ui.icons.OpenDroidIcons
 import io.opendroid.app.ui.theme.OpenDroidTheme
 import io.opendroid.permission.RootGrantScope
 
-enum class TopTab(val label: String, val icon: ImageVector) {
-    MACHINES("虚拟机", Icons.Filled.Devices),
-    RESOURCES("镜像与扩展", Icons.Filled.Extension),
-    ABOUT("系统与关于", Icons.Filled.Info),
+enum class TopTab(val label: String, val iconProvider: () -> ImageVector) {
+    MACHINES("虚拟机", { OpenDroidIcons.VmStack }),
+    RESOURCES("资源", { OpenDroidIcons.ResourceLibrary }),
+    ABOUT("关于", { OpenDroidIcons.HostInfo }),
 }
 
 sealed interface Screen {
@@ -47,12 +48,36 @@ sealed interface Screen {
     data class Display(val instanceId: String) : Screen
 }
 
+private val ScreenSaver = listSaver<Screen, Any>(
+    save = { screen ->
+        when (screen) {
+            is Screen.Tabs -> listOf("tabs", screen.tab.name)
+            is Screen.Detail -> listOf("detail", screen.instanceId, screen.initialTab)
+            is Screen.Display -> listOf("display", screen.instanceId)
+        }
+    },
+    restore = { saved ->
+        when (saved.firstOrNull() as? String) {
+            "detail" -> Screen.Detail(
+                instanceId = saved.getOrNull(1) as? String ?: "",
+                initialTab = saved.getOrNull(2) as? Int ?: 0,
+            )
+            "display" -> Screen.Display(instanceId = saved.getOrNull(1) as? String ?: "")
+            else -> {
+                val tabName = saved.getOrNull(1) as? String
+                val tab = TopTab.entries.firstOrNull { it.name == tabName } ?: TopTab.MACHINES
+                Screen.Tabs(tab)
+            }
+        }
+    },
+)
+
 @Composable
 fun OpenDroidRoot(
     vm: OpenDroidViewModel,
     initialDisplayInstanceId: String? = null,
 ) {
-    var currentScreen by remember {
+    var currentScreen by rememberSaveable(stateSaver = ScreenSaver) {
         mutableStateOf<Screen>(
             if (initialDisplayInstanceId != null) Screen.Display(initialDisplayInstanceId) else Screen.Tabs(TopTab.MACHINES),
         )
@@ -64,15 +89,18 @@ fun OpenDroidRoot(
         }
     }
 
+    val themeMode by vm.themeMode.collectAsStateWithLifecycle()
     val pendingRoot by vm.pendingRootApproval.collectAsStateWithLifecycle()
 
-    OpenDroidTheme {
+    OpenDroidTheme(themeMode = themeMode) {
         when (val screen = currentScreen) {
             is Screen.Tabs -> {
                 Scaffold(
+                    containerColor = MaterialTheme.colorScheme.background,
                     bottomBar = {
                         NavigationBar(
                             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                            tonalElevation = 0.dp,
                         ) {
                             for (tab in TopTab.entries) {
                                 NavigationBarItem(
@@ -82,8 +110,21 @@ fun OpenDroidRoot(
                                         if (tab == TopTab.RESOURCES) vm.refreshLocalFiles()
                                         currentScreen = Screen.Tabs(tab)
                                     },
-                                    icon = { Icon(tab.icon, contentDescription = tab.label) },
-                                    label = { Text(tab.label) },
+                                    icon = {
+                                        Icon(
+                                            imageVector = tab.iconProvider(),
+                                            contentDescription = tab.label,
+                                            modifier = Modifier.size(22.dp),
+                                        )
+                                    },
+                                    label = { Text(tab.label, maxLines = 1, softWrap = false) },
+                                    colors = NavigationBarItemDefaults.colors(
+                                        selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        selectedTextColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    ),
                                 )
                             }
                         }
@@ -133,46 +174,48 @@ fun OpenDroidRoot(
         pendingRoot?.let { req ->
             AlertDialog(
                 onDismissRequest = { vm.decideRootApproval(req.requestId, RootGrantScope.DENIED) },
-                title = { Text("容器内 Root 授权请求") },
+                shape = RoundedCornerShape(28.dp),
+                icon = {
+                    Icon(
+                        imageVector = OpenDroidIcons.RootHash,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(24.dp),
+                    )
+                },
+                title = { Text("Root 授权请求") },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("${req.packageName}（UID ${req.containerUid}）", style = MaterialTheme.typography.titleSmall)
                         Text(
-                            "容器内应用正在请求执行提权命令，请确认是否授权：",
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                        Text("应用包名：${req.packageName}", style = MaterialTheme.typography.bodySmall)
-                        Text("容器 UID：${req.containerUid}", style = MaterialTheme.typography.bodySmall)
-                        Text(
-                            "签名摘要：${req.signatureSha256.take(16)}…",
+                            req.commandPreview,
                             style = MaterialTheme.typography.bodySmall,
                             fontFamily = FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         Text(
-                            "请求命令：${req.commandPreview}",
+                            "仅限本次容器运行生效，不影响宿主。",
                             style = MaterialTheme.typography.bodySmall,
-                            fontFamily = FontFamily.Monospace,
-                        )
-                        Text(
-                            "说明：授权仅对当前容器运行生效，绝不影响宿主设备，也不能绕过宿主硬件共享开关；容器重启或升级后自动失效。",
-                            style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 },
                 confirmButton = {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        OutlinedButton(
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilledTonalButton(
                             onClick = { vm.decideRootApproval(req.requestId, RootGrantScope.ONCE) },
-                        ) { Text("允许一次") }
+                            shape = RoundedCornerShape(50),
+                        ) { Text("仅本次") }
                         Button(
                             onClick = { vm.decideRootApproval(req.requestId, RootGrantScope.THIS_RUN) },
-                        ) { Text("本次运行允许") }
+                            shape = RoundedCornerShape(50),
+                        ) { Text("允许") }
                     }
                 },
                 dismissButton = {
-                    TextButton(
-                        onClick = { vm.decideRootApproval(req.requestId, RootGrantScope.DENIED) },
-                    ) { Text("拒绝") }
+                    TextButton(onClick = { vm.decideRootApproval(req.requestId, RootGrantScope.DENIED) }) {
+                        Text("拒绝")
+                    }
                 },
             )
         }

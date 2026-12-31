@@ -3,6 +3,7 @@ package io.opendroid.app.ui
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,29 +19,19 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Memory
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.PowerSettingsNew
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Smartphone
-import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -55,11 +46,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.opendroid.app.OpenDroidViewModel
 import io.opendroid.app.VromPreviewState
-import io.opendroid.app.ui.theme.OpenDroidColors
+import io.opendroid.app.ui.icons.OpenDroidIcons
+import io.opendroid.app.ui.theme.OpenDroidSemantics
 import io.opendroid.instance.DeviceProfileMode
 import io.opendroid.instance.DeviceProfilePresets
 import io.opendroid.instance.InstanceState
@@ -91,28 +84,25 @@ internal fun HomeScreen(
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
                 title = {
-                    Column {
-                        Text("OpenDroid", style = MaterialTheme.typography.titleLarge)
-                        Text(
-                            "免 Root 本地 Android 虚拟机",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
+                    Text("OpenDroid", style = MaterialTheme.typography.headlineSmall)
                 },
                 actions = {
-                    IconButton(onClick = { vm.refreshEnvironment() }) {
-                        Icon(Icons.Filled.Refresh, contentDescription = "刷新环境")
-                    }
                     FilledTonalButton(
                         onClick = { pickVrom.launch(arrayOf("*/*")) },
                         enabled = compat.isCompatible,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                        modifier = Modifier.padding(end = 10.dp),
+                        shape = RoundedCornerShape(50),
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = MaterialTheme.colorScheme.primaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        ),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .padding(end = 12.dp)
+                            .height(34.dp),
                     ) {
-                        Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(OpenDroidIcons.Plus, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("新建", style = MaterialTheme.typography.labelLarge)
+                        Text("新建", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
                     }
                 },
             )
@@ -123,14 +113,14 @@ internal fun HomeScreen(
                 .fillMaxSize()
                 .padding(padding)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 8.dp),
+                .padding(horizontal = 16.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             if (!banner.isNullOrBlank()) {
                 BannerMessageCard(banner.orEmpty(), onDismiss = { vm.clearBanner() })
             }
 
-            HostStatusRibbon(compat = compat, engineCommitShort = vm.capabilities.engineCommitShort)
+            HostStatusPillBar(compat = compat)
 
             vromPreview?.let { preview ->
                 VromPreviewCard(
@@ -148,22 +138,6 @@ internal fun HomeScreen(
                 )
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    "我的虚拟机（${instances.size}）",
-                    style = MaterialTheme.typography.titleMedium,
-                )
-                if (localVroms.isNotEmpty()) {
-                    TextButton(onClick = onOpenResources) {
-                        Text("本地镜像 ${localVroms.size} 个")
-                    }
-                }
-            }
-
             if (instances.isEmpty()) {
                 EmptyInstancesCard(
                     compatOk = compat.isCompatible,
@@ -174,7 +148,7 @@ internal fun HomeScreen(
             } else {
                 for (inst in instances) {
                     val health by remember(inst.instanceId) { vm.observeHealth(inst.instanceId) }.collectAsStateWithLifecycle()
-                    InstanceDashboardCard(
+                    InstanceExpressiveCard(
                         state = inst,
                         healthLevel = health.level,
                         incidentCount = health.totalIncidentCount,
@@ -196,67 +170,60 @@ internal fun HomeScreen(
 }
 
 @Composable
-private fun HostStatusRibbon(
-    compat: HostCompatibilityReport,
-    engineCommitShort: String,
-) {
+private fun HostStatusPillBar(compat: HostCompatibilityReport) {
+    val semantics = OpenDroidSemantics.current
     Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = if (compat.isCompatible) {
-            MaterialTheme.colorScheme.surfaceContainer
-        } else {
-            MaterialTheme.colorScheme.errorContainer
-        },
+        shape = RoundedCornerShape(if (compat.isCompatible) 50 else 20),
+        color = if (compat.isCompatible) MaterialTheme.colorScheme.surfaceContainer else semantics.dangerContainer,
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 11.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                StatusPill(
-                    text = if (compat.isCompatible) "宿主环境就绪" else "兼容性受限",
-                    dotColor = if (compat.isCompatible) OpenDroidColors.Emerald else OpenDroidColors.Crimson,
-                    containerColor = if (compat.isCompatible) OpenDroidColors.EmeraldBg else OpenDroidColors.CrimsonBg,
-                )
-                Text(
-                    "Wayondroid · $engineCommitShort",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontFamily = FontFamily.Monospace,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Icon(Icons.Filled.Memory, contentDescription = null, modifier = Modifier.size(15.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(if (compat.isCompatible) semantics.runningDot else semantics.danger),
+                    )
                     Text(
-                        "ARM64 · ${compat.pageSizeBytes / 1024}KB 页 · API ${compat.apiLevel}",
+                        text = if (compat.isCompatible) "环境就绪" else "环境受限",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (compat.isCompatible) MaterialTheme.colorScheme.onSurface else semantics.danger,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                    Text(
+                        text = "· ARM64 · ${compat.pageSizeBytes / 1024}KB",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        softWrap = false,
                     )
                 }
-                Spacer(Modifier.weight(1f))
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Icon(Icons.Filled.Storage, contentDescription = null, modifier = Modifier.size(15.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(
-                        "可用 ${formatBytes(compat.freeStorageBytes)}",
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.Medium,
-                    )
-                }
+                Text(
+                    text = "可用 ${formatBytes(compat.freeStorageBytes)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    softWrap = false,
+                )
             }
             if (!compat.isCompatible) {
                 val err = buildList {
-                    if (compat.pageSizeBytes != 4096) add("内存页非 4KB")
-                    if (compat.missingBinaries.isNotEmpty()) add("缺少原生组件 ${compat.missingBinaries.joinToString()}")
-                    if (!compat.nativeLoaded) add("libvine_runtime.so 未加载")
-                }.joinToString("；")
+                    if (compat.pageSizeBytes != 4096) add("非 4KB 页")
+                    if (compat.missingBinaries.isNotEmpty()) add("缺 ${compat.missingBinaries.joinToString()}")
+                    if (!compat.nativeLoaded) add("引擎未加载")
+                }.joinToString(" · ")
                 if (err.isNotBlank()) {
-                    Text(err, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    Text(err, style = MaterialTheme.typography.bodySmall, color = semantics.danger)
                 }
             }
         }
@@ -270,36 +237,59 @@ private fun EmptyInstancesCard(
     onPickVrom: () -> Unit,
     onOpenResources: () -> Unit,
 ) {
-    SettingsGroupCard {
+    Surface(
+        shape = RoundedCornerShape(24.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
         Column(
-            modifier = Modifier.fillMaxWidth().padding(24.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp, vertical = 32.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Box(
                 modifier = Modifier
-                    .size(56.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(OpenDroidColors.IndigoBg),
+                    .size(52.dp)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Filled.Smartphone, contentDescription = null, tint = OpenDroidColors.Indigo, modifier = Modifier.size(28.dp))
+                Icon(
+                    imageVector = OpenDroidIcons.VmStack,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(26.dp),
+                )
             }
-            Text("还没有 Android 虚拟机", style = MaterialTheme.typography.titleMedium)
+            Text("暂无虚拟机", style = MaterialTheme.typography.titleMedium)
             Text(
-                "导入本地 Android 13 (.vrom) 镜像即可一键创建零指纹免 Root 虚拟机，支持 Google 服务扩展、硬件桥接与全自动健康监控。",
+                "导入 .vrom 镜像即可创建",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Button(onClick = onPickVrom, enabled = compatOk) {
-                    Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("选择 .vrom 镜像")
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.padding(top = 6.dp),
+            ) {
+                Button(
+                    onClick = onPickVrom,
+                    enabled = compatOk,
+                    shape = RoundedCornerShape(50),
+                    modifier = Modifier.height(40.dp),
+                ) {
+                    Icon(OpenDroidIcons.Plus, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("导入镜像", maxLines = 1, softWrap = false)
                 }
                 if (localVromCount > 0) {
-                    OutlinedButton(onClick = onOpenResources) {
-                        Text("查看本地镜像 ($localVromCount)")
+                    FilledTonalButton(
+                        onClick = onOpenResources,
+                        shape = RoundedCornerShape(50),
+                        modifier = Modifier.height(40.dp),
+                    ) {
+                        Text("资源库 ($localVromCount)", maxLines = 1, softWrap = false)
                     }
                 }
             }
@@ -309,7 +299,7 @@ private fun EmptyInstancesCard(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun InstanceDashboardCard(
+private fun InstanceExpressiveCard(
     state: InstanceState,
     healthLevel: HealthLevel,
     incidentCount: Int,
@@ -319,116 +309,126 @@ private fun InstanceDashboardCard(
     onStop: () -> Unit,
     onOpenDetail: (initialTab: Int) -> Unit,
 ) {
-    val (dotColor, pillBg) = statusColors(state.status)
+    val semantics = OpenDroidSemantics.current
+    val (dotColor, pillBg, pillText) = statusBadgeStyle(state.status)
     val presetLabel = DeviceProfilePresets.all
         .firstOrNull { it.id == state.environmentProfile.presetId }
         ?.label
         ?: if (state.environmentProfile.mode == DeviceProfileMode.MIRROR_HOST) "与宿主一致" else "自定义机型"
 
-    Card(
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+    val meta = state.metadata
+    val specLine = buildList {
+        add("Android ${meta?.androidVersion ?: "13"}")
+        if (meta != null) {
+            add("${meta.displayWidth}×${meta.displayHeight}")
+            add("${(meta.ramMb / 1024).coerceAtLeast(1)} GB")
+        } else {
+            add(presetLabel)
+        }
+    }.joinToString(" · ")
+
+    val featureTags = buildList {
+        if (state.containerRootEnabled) add("Root")
+        if (state.systemAddons.googleServicesEnabled) {
+            add(if (hasGmsPresent || state.systemAddons.gappsArchivePath.isNotBlank()) "GMS" else "GMS 待选")
+        }
+        if (state.systemAddons.keepAliveScreenOff) add("熄屏运行")
+        shareCountLabel(state.hardwareShares)?.let { add(it) }
+        if (state.systemAddons.autoInstallApkPaths.isNotEmpty()) {
+            add("预装 ${state.systemAddons.autoInstallApkPaths.size}")
+        }
+    }
+
+    Surface(
+        shape = RoundedCornerShape(24.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(RoundedCornerShape(13.dp))
-                        .background(pillBg),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        Icons.Filled.Smartphone,
-                        contentDescription = null,
-                        tint = dotColor,
-                        modifier = Modifier.size(24.dp),
-                    )
-                }
-                Column(modifier = Modifier.weight(1f)) {
+                Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
                     Text(
-                        state.metadata?.name ?: state.instanceId,
+                        text = meta?.name ?: state.instanceId,
                         style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        "Android ${state.metadata?.androidVersion ?: "13"} · $presetLabel",
+                        text = specLine,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 2.dp),
                     )
                 }
-                StatusPill(
+                ExpressiveStatusPill(
                     text = statusLabel(state.status),
                     dotColor = dotColor,
                     containerColor = pillBg,
+                    textColor = pillText,
                 )
             }
 
-            // Feature & status chips row
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                val meta = state.metadata
-                if (meta != null) {
-                    SpecTag("${meta.displayWidth}×${meta.displayHeight} · ${meta.ramMb / 1024}GB")
-                }
-                if (state.systemAddons.googleServicesEnabled) {
-                    SpecTag(
-                        if (hasGmsPresent || state.systemAddons.gappsArchivePath.isNotBlank()) "Google 服务" else "GMS 待挂载",
-                        highlighted = true,
-                    )
-                }
-                if (state.containerRootEnabled) {
-                    SpecTag("Root", highlighted = true)
-                }
-                if (state.systemAddons.keepAliveScreenOff) {
-                    SpecTag("熄屏保活", highlighted = true)
-                }
-                if (state.systemAddons.autoInstallApkPaths.isNotEmpty()) {
-                    SpecTag("预装 ${state.systemAddons.autoInstallApkPaths.size} 应用")
-                }
-                if (state.hardwareShares.activeChannels().isNotEmpty()) {
-                    SpecTag("硬件：${shareSummary(state.hardwareShares)}", highlighted = true)
-                }
-                if (healthLevel == HealthLevel.UNRESPONSIVE || healthLevel == HealthLevel.DEGRADED || incidentCount > 0) {
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = OpenDroidColors.CrimsonBg,
-                        onClick = { onOpenDetail(3) },
-                    ) {
-                        Text(
-                            if (healthLevel == HealthLevel.UNRESPONSIVE) "疑似卡死" else "异常 $incidentCount",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = OpenDroidColors.Crimson,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                        )
+            if (featureTags.isNotEmpty() || healthLevel == HealthLevel.UNRESPONSIVE || healthLevel == HealthLevel.DEGRADED || incidentCount > 0) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically,
+                ) {
+                    for (tag in featureTags.take(4)) {
+                        ExpressivePillTag(tag)
+                    }
+                    if (healthLevel == HealthLevel.UNRESPONSIVE || healthLevel == HealthLevel.DEGRADED || incidentCount > 0) {
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = semantics.dangerContainer,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .clickable { onOpenDetail(3) },
+                        ) {
+                            Text(
+                                text = if (healthLevel == HealthLevel.UNRESPONSIVE) "疑似卡死" else "异常 $incidentCount",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = semantics.danger,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            )
+                        }
                     }
                 }
             }
 
             if (state.status == InstanceStatus.UNPACKING || state.status == InstanceStatus.BOOTING) {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
-                        state.stageMessage.ifBlank { stageTitle(state.status, state.bootStage) },
+                        text = state.stageMessage.ifBlank { stageTitle(state.status, state.bootStage) },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                     LinearProgressIndicator(
                         progress = { state.progress.coerceIn(0.08f, 1f) },
-                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(50)),
                     )
                 }
             } else if (!state.errorMessage.isNullOrBlank()) {
                 Text(
-                    state.errorMessage.orEmpty(),
+                    text = state.errorMessage.orEmpty(),
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
+                    color = semantics.danger,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
 
@@ -440,45 +440,93 @@ private fun InstanceDashboardCard(
                 if (state.isActive) {
                     Button(
                         onClick = onEnterDisplay,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(50),
+                        contentPadding = PaddingValues(horizontal = 16.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(40.dp),
                     ) {
-                        Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("进入画面")
+                        Icon(OpenDroidIcons.EnterDisplay, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("进入画面", maxLines = 1, softWrap = false)
                     }
-                    FilledTonalIconButton(onClick = onStop) {
-                        Icon(
-                            Icons.Filled.PowerSettingsNew,
-                            contentDescription = "停止容器",
-                            tint = MaterialTheme.colorScheme.error,
-                        )
+                    FilledTonalButton(
+                        onClick = { onOpenDetail(0) },
+                        shape = RoundedCornerShape(50),
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = semantics.tonalSurface,
+                            contentColor = semantics.onTonalSurface,
+                        ),
+                        contentPadding = PaddingValues(horizontal = 16.dp),
+                        modifier = Modifier.height(40.dp),
+                    ) {
+                        Icon(OpenDroidIcons.TuneSliders, contentDescription = null, modifier = Modifier.size(17.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("管理", maxLines = 1, softWrap = false)
+                    }
+                    FilledTonalIconButton(
+                        onClick = onStop,
+                        shape = CircleShape,
+                        colors = IconButtonDefaults.filledTonalIconButtonColors(
+                            containerColor = semantics.dangerContainer,
+                            contentColor = semantics.danger,
+                        ),
+                        modifier = Modifier.size(40.dp),
+                    ) {
+                        Icon(OpenDroidIcons.PowerStop, contentDescription = "停止", modifier = Modifier.size(18.dp))
                     }
                 } else if (state.status == InstanceStatus.STOPPING) {
-                    OutlinedButton(
+                    FilledTonalButton(
                         onClick = onStop,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.weight(1f),
-                    ) { Text("重试停止") }
+                        shape = RoundedCornerShape(50),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(40.dp),
+                    ) {
+                        Text("重试停止", maxLines = 1, softWrap = false)
+                    }
+                    FilledTonalButton(
+                        onClick = { onOpenDetail(0) },
+                        shape = RoundedCornerShape(50),
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = semantics.tonalSurface,
+                            contentColor = semantics.onTonalSurface,
+                        ),
+                        contentPadding = PaddingValues(horizontal = 16.dp),
+                        modifier = Modifier.height(40.dp),
+                    ) {
+                        Icon(OpenDroidIcons.TuneSliders, contentDescription = null, modifier = Modifier.size(17.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("管理", maxLines = 1, softWrap = false)
+                    }
                 } else {
                     Button(
                         onClick = onStart,
                         enabled = state.status != InstanceStatus.VALIDATING && state.status != InstanceStatus.UNPACKING,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(50),
+                        contentPadding = PaddingValues(horizontal = 16.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(40.dp),
                     ) {
-                        Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("启动虚拟机")
+                        Icon(OpenDroidIcons.PowerStart, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("启动", maxLines = 1, softWrap = false)
                     }
-                }
-                OutlinedButton(
-                    onClick = { onOpenDetail(0) },
-                    shape = RoundedCornerShape(12.dp),
-                ) {
-                    Icon(Icons.Filled.Settings, contentDescription = null, modifier = Modifier.size(17.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("管理")
+                    FilledTonalButton(
+                        onClick = { onOpenDetail(0) },
+                        shape = RoundedCornerShape(50),
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = semantics.tonalSurface,
+                            contentColor = semantics.onTonalSurface,
+                        ),
+                        contentPadding = PaddingValues(horizontal = 16.dp),
+                        modifier = Modifier.height(40.dp),
+                    ) {
+                        Icon(OpenDroidIcons.TuneSliders, contentDescription = null, modifier = Modifier.size(17.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("管理", maxLines = 1, softWrap = false)
+                    }
                 }
             }
         }
@@ -492,22 +540,29 @@ internal fun VromPreviewCard(
     onReselect: () -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val semantics = OpenDroidSemantics.current
     when (preview) {
         is VromPreviewState.Inspecting -> {
-            Card(
-                shape = RoundedCornerShape(18.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Row(
-                    modifier = Modifier.padding(16.dp),
+                    modifier = Modifier.padding(18.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.5.dp)
+                    CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.5.dp)
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("正在校验镜像与 SHA-256…", style = MaterialTheme.typography.titleSmall)
-                        Text(preview.displayLabel, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("校验镜像中", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            preview.displayLabel,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
             }
@@ -515,20 +570,42 @@ internal fun VromPreviewCard(
 
         is VromPreviewState.Valid -> {
             val ins = preview.inspection
-            Card(
-                shape = RoundedCornerShape(18.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = MaterialTheme.colorScheme.primaryContainer,
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("镜像校验通过 · 准备创建虚拟机", style = MaterialTheme.typography.titleMedium)
-                    Text("${ins.manifest.displayName} · Android ${ins.manifest.androidVersion} (API ${ins.manifest.apiLevel}) · ${ins.manifest.kind}", style = MaterialTheme.typography.bodySmall)
-                    Text("架构：${ins.manifest.supportedAbis.joinToString()} · 体积 ${formatBytes(ins.fileSizeBytes)} · 需可用空间 ≥ ${formatBytes(ins.requiredFreeBytes)}", style = MaterialTheme.typography.bodySmall)
-                    Text("来源：${preview.sourceLabel}", style = MaterialTheme.typography.bodySmall)
-                    Text("SHA-256：${ins.archiveSha256.take(24)}…", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.labelSmall)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 4.dp)) {
-                        Button(onClick = { onConfirmCreate(true) }) { Text("创建并启动") }
-                        OutlinedButton(onClick = { onConfirmCreate(false) }) { Text("仅创建") }
+                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        ins.manifest.displayName,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    )
+                    Text(
+                        "Android ${ins.manifest.androidVersion} · ${formatBytes(ins.fileSizeBytes)} · 需 ${formatBytes(ins.requiredFreeBytes)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f),
+                    )
+                    Text(
+                        "SHA-256 ${ins.archiveSha256.take(16)}…",
+                        fontFamily = FontFamily.Monospace,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.72f),
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(top = 6.dp),
+                    ) {
+                        Button(
+                            onClick = { onConfirmCreate(true) },
+                            shape = RoundedCornerShape(50),
+                            modifier = Modifier.height(38.dp),
+                        ) { Text("创建并启动", maxLines = 1, softWrap = false) }
+                        FilledTonalButton(
+                            onClick = { onConfirmCreate(false) },
+                            shape = RoundedCornerShape(50),
+                            modifier = Modifier.height(38.dp),
+                        ) { Text("仅创建", maxLines = 1, softWrap = false) }
                         TextButton(onClick = onDismiss) { Text("取消") }
                     }
                 }
@@ -536,17 +613,21 @@ internal fun VromPreviewCard(
         }
 
         is VromPreviewState.Invalid -> {
-            Card(
-                shape = RoundedCornerShape(18.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = semantics.dangerContainer,
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("镜像校验未通过（原始文件已保留）", style = MaterialTheme.typography.titleSmall)
-                    Text("文件：${preview.displayLabel}", style = MaterialTheme.typography.bodySmall)
-                    Text(preview.reason, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = onReselect) { Text("重新选择") }
+                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("镜像校验失败", style = MaterialTheme.typography.titleSmall, color = semantics.danger)
+                    Text(preview.displayLabel, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(preview.reason, style = MaterialTheme.typography.bodySmall, color = semantics.danger)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 4.dp)) {
+                        Button(
+                            onClick = onReselect,
+                            shape = RoundedCornerShape(50),
+                            modifier = Modifier.height(36.dp),
+                        ) { Text("重新选择", maxLines = 1, softWrap = false) }
                         TextButton(onClick = onDismiss) { Text("关闭") }
                     }
                 }

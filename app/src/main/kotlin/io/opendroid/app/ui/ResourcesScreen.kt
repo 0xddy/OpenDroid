@@ -4,25 +4,24 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Android
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Shop
-import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -32,10 +31,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.opendroid.app.OpenDroidViewModel
-import io.opendroid.app.ui.theme.OpenDroidColors
+import io.opendroid.app.ui.icons.OpenDroidIcons
+import io.opendroid.app.ui.theme.OpenDroidSemantics
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -50,6 +51,7 @@ internal fun ResourcesScreen(
     val vromPreview by vm.vromPreview.collectAsStateWithLifecycle()
     val isImportingAddon by vm.isImportingAddon.collectAsStateWithLifecycle()
     val banner by vm.bannerMessage.collectAsStateWithLifecycle()
+    val semantics = OpenDroidSemantics.current
 
     val pickVrom = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) vm.inspectDocumentUri(uri)
@@ -66,19 +68,15 @@ internal fun ResourcesScreen(
         topBar = {
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
-                title = {
-                    Column {
-                        Text("镜像与扩展库", style = MaterialTheme.typography.titleLarge)
-                        Text(
-                            "管理 .vrom 镜像、Google 服务包与预装 APK",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                },
+                title = { Text("资源", style = MaterialTheme.typography.headlineSmall) },
                 actions = {
                     IconButton(onClick = { vm.refreshEnvironment() }) {
-                        Icon(Icons.Filled.Refresh, contentDescription = "重新扫描")
+                        Icon(
+                            imageVector = OpenDroidIcons.ScanRefresh,
+                            contentDescription = "重新扫描",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(21.dp),
+                        )
                     }
                 },
             )
@@ -89,7 +87,7 @@ internal fun ResourcesScreen(
                 .fillMaxSize()
                 .padding(padding)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 8.dp),
+                .padding(horizontal = 16.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             if (!banner.isNullOrBlank()) {
@@ -112,152 +110,203 @@ internal fun ResourcesScreen(
                 )
             }
 
-            // Section 1: System ROM images (.vrom)
-            SettingsSectionHeader("系统镜像库（.vrom）")
-            SettingsGroupCard {
-                SettingsActionRow(
-                    icon = Icons.Filled.Add,
-                    iconTint = OpenDroidColors.Indigo,
-                    iconBg = OpenDroidColors.IndigoBg,
-                    title = "导入本地 .vrom 镜像",
-                    subtitle = "支持 Waydroid Android 13（VANILLA / GAPPS）或 repacked 国产/第三方镜像",
-                    enabled = compat.isCompatible,
-                    onClick = { pickVrom.launch(arrayOf("*/*")) },
-                )
-                for (file in localVroms) {
-                    SettingsGroupDivider()
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(file.name, style = MaterialTheme.typography.titleSmall)
-                            Text(
-                                "${formatBytes(file.length())} · 目录 ${file.parentFile?.name.orEmpty()}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        OutlinedButton(
-                            onClick = { vm.inspectLocalVrom(file) },
+            // Section 1: System ROMs (.vrom)
+            ExpressiveSectionHeader(
+                title = "系统镜像",
+                actionLabel = "导入",
+                actionIcon = OpenDroidIcons.Plus,
+                actionEnabled = compat.isCompatible,
+                onAction = { pickVrom.launch(arrayOf("*/*")) },
+            )
+            ExpressiveTileGroup {
+                if (localVroms.isEmpty()) {
+                    tile {
+                        ExpressiveActionRow(
+                            icon = OpenDroidIcons.RomDisc,
+                            title = "导入 .vrom 镜像",
+                            subtitle = "Android 13 ARM64",
                             enabled = compat.isCompatible,
-                        ) { Text("预览创建") }
+                            onClick = { pickVrom.launch(arrayOf("*/*")) },
+                        )
+                    }
+                } else {
+                    for (file in localVroms) {
+                        tile {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 18.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                            ) {
+                                Icon(
+                                    imageVector = OpenDroidIcons.RomDisc,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(22.dp),
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        file.name,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        formatBytes(file.length()),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                FilledTonalButton(
+                                    onClick = { vm.inspectLocalVrom(file) },
+                                    enabled = compat.isCompatible,
+                                    shape = RoundedCornerShape(50),
+                                    colors = ButtonDefaults.filledTonalButtonColors(
+                                        containerColor = semantics.tonalSurface,
+                                        contentColor = semantics.onTonalSurface,
+                                    ),
+                                    contentPadding = PaddingValues(horizontal = 14.dp),
+                                    modifier = Modifier.height(32.dp),
+                                ) {
+                                    Text("创建", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
+                                }
+                            }
+                        }
                     }
                 }
             }
 
-            // Section 2: Google Services / MindTheGapps ZIP add-ons
-            SettingsSectionHeader("Google 服务扩展包（Play 商店 & Play 服务）")
-            SettingsGroupCard {
-                SettingsActionRow(
-                    icon = Icons.Filled.Shop,
-                    iconTint = OpenDroidColors.Emerald,
-                    iconBg = OpenDroidColors.EmeraldBg,
-                    title = if (isImportingAddon) "正在校验并导入…" else "导入 MindTheGapps / GApps ZIP",
-                    subtitle = "选择 Android 13 arm64 GApps 压缩包；启用后启动前自动特权注入到 /system/product/priv-app，无需重做镜像",
-                    enabled = !isImportingAddon,
-                    onClick = { pickGapps.launch(arrayOf("application/zip", "*/*")) },
-                )
+            // Section 2: Google Services / GApps ZIP
+            ExpressiveSectionHeader(
+                title = "Google 扩展包",
+                actionLabel = if (isImportingAddon) "导入中" else "导入",
+                actionIcon = OpenDroidIcons.Plus,
+                actionEnabled = !isImportingAddon,
+                onAction = { pickGapps.launch(arrayOf("application/zip", "*/*")) },
+            )
+            ExpressiveTileGroup {
                 if (localGapps.isEmpty()) {
-                    SettingsGroupDivider()
-                    Text(
-                        "尚未导入 GApps 扩展包。若你的 .vrom 镜像本身是 GAPPS 版，则无需额外导入，直接在实例「管理 → 系统」开启 Google 服务即可。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(16.dp),
-                    )
+                    tile {
+                        ExpressiveActionRow(
+                            icon = OpenDroidIcons.PackageZip,
+                            title = "导入 GApps 扩展包",
+                            subtitle = "MindTheGapps Android 13 .zip",
+                            enabled = !isImportingAddon,
+                            onClick = { pickGapps.launch(arrayOf("application/zip", "*/*")) },
+                        )
+                    }
                 } else {
                     for (entry in localGapps) {
-                        SettingsGroupDivider()
-                        Column(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
+                        tile {
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 18.dp, vertical = 14.dp),
                                 verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(14.dp),
                             ) {
-                                Text(entry.file.name, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-                                StatusPill(
-                                    text = if (entry.summary.valid) "可用" else "格式不符",
-                                    dotColor = if (entry.summary.valid) OpenDroidColors.Emerald else OpenDroidColors.Crimson,
-                                    containerColor = if (entry.summary.valid) OpenDroidColors.EmeraldBg else OpenDroidColors.CrimsonBg,
+                                Icon(
+                                    imageVector = OpenDroidIcons.PackageZip,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(22.dp),
                                 )
-                            }
-                            if (entry.summary.valid) {
-                                val tags = buildList {
-                                    if (entry.summary.hasPlayStore) add("Play 商店")
-                                    if (entry.summary.hasPlayServices) add("Play 服务")
-                                    if (entry.summary.hasGsf) add("GSF 框架")
-                                }.joinToString(" · ").ifBlank { "系统扩展" }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        entry.file.name,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    if (entry.summary.valid) {
+                                        val tags = buildList {
+                                            if (entry.summary.hasPlayStore) add("Play 商店")
+                                            if (entry.summary.hasPlayServices) add("Play 服务")
+                                        }.joinToString(" · ").ifBlank { "${entry.summary.apkCount} APK" }
+                                        Text(
+                                            "${formatBytes(entry.file.length())} · $tags",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    } else {
+                                        Text(
+                                            entry.summary.reason,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = semantics.danger,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
                                 Text(
-                                    "${formatBytes(entry.file.length())} · ${entry.summary.apkCount} 个系统 APK · ${entry.summary.permissionXmlCount} 项权限配置（$tags）",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    text = if (entry.summary.valid) "可用" else "无效",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (entry.summary.valid) semantics.running else semantics.danger,
+                                    maxLines = 1,
+                                    softWrap = false,
                                 )
-                            } else {
-                                Text(entry.summary.reason, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                             }
                         }
                     }
                 }
             }
 
-            // Section 3: Reusable Preset APK Library
-            SettingsSectionHeader("预装应用库（开机自动安装）")
-            SettingsGroupCard {
-                SettingsActionRow(
-                    icon = Icons.Filled.Android,
-                    iconTint = OpenDroidColors.Cyan,
-                    iconBg = OpenDroidColors.CyanBg,
-                    title = "添加 APK 到预装应用库",
-                    subtitle = "放入此库的 APK 可在任意虚拟机实例中勾选，容器启动完成后自动静默安装",
-                    enabled = !isImportingAddon,
-                    onClick = { pickPresetApk.launch(arrayOf("application/vnd.android.package-archive", "*/*")) },
-                )
+            // Section 3: Preset APKs
+            ExpressiveSectionHeader(
+                title = "预装应用",
+                actionLabel = "添加",
+                actionIcon = OpenDroidIcons.Plus,
+                actionEnabled = !isImportingAddon,
+                onAction = { pickPresetApk.launch(arrayOf("application/vnd.android.package-archive", "*/*")) },
+            )
+            ExpressiveTileGroup {
                 if (localApks.isEmpty()) {
-                    SettingsGroupDivider()
-                    Text(
-                        "预装应用库为空，点击上方导入常用工具、商店或测试 APK。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(16.dp),
-                    )
+                    tile {
+                        ExpressiveActionRow(
+                            icon = OpenDroidIcons.AutoInstallApps,
+                            title = "添加预装 APK",
+                            subtitle = "开机自动安装",
+                            enabled = !isImportingAddon,
+                            onClick = { pickPresetApk.launch(arrayOf("application/vnd.android.package-archive", "*/*")) },
+                        )
+                    }
                 } else {
                     for (apk in localApks) {
-                        SettingsGroupDivider()
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(apk.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
-                                Text(
-                                    "${formatBytes(apk.length())} · ${apk.parentFile?.name.orEmpty()}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        tile {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 18.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                            ) {
+                                Icon(
+                                    imageVector = OpenDroidIcons.InstallApk,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(22.dp),
                                 )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        apk.name,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        formatBytes(apk.length()),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                ExpressivePillTag("可预装")
                             }
-                            SpecTag("可预装")
                         }
                     }
-                }
-            }
-
-            SettingsGroupCard {
-                Row(
-                    modifier = Modifier.padding(14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Icon(Icons.Filled.Storage, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(
-                        "提示：也可以直接通过文件管理器或 ADB 将 .vrom / GApps .zip / .apk 放入外部存储 Download 或应用私有目录，点右上角刷新即可识别。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
                 }
             }
 

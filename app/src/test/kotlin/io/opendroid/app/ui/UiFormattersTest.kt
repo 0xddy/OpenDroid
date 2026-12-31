@@ -1,22 +1,74 @@
 package io.opendroid.app.ui
 
+import io.opendroid.app.ui.icons.OpenDroidIcons
 import io.opendroid.instance.BootStage
 import io.opendroid.instance.InstanceStatus
 import io.opendroid.permission.HardwareSharePolicy
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class UiFormattersTest {
 
     @Test
-    fun formatsBytesStatusesAndShareSummariesCleanly() {
+    fun formatsBytesStatusesAndShareCountsCleanly() {
         assertEquals("512 B", formatBytes(512L))
         assertEquals("1.5 KB", formatBytes(1536L))
         assertEquals("2.0 MB", formatBytes(2L * 1024 * 1024))
         assertEquals("1.50 GB", formatBytes(1536L * 1024 * 1024))
         assertEquals("运行中", statusLabel(InstanceStatus.RUNNING))
-        assertEquals("3/4 · 启动 Android 13 系统服务", stageTitle(InstanceStatus.BOOTING, BootStage.STARTING))
-        assertEquals("全部关闭", shareSummary(HardwareSharePolicy()))
-        assertEquals("定位/相机", shareSummary(HardwareSharePolicy(location = true, camera = true)))
+        assertEquals("启动中", stageTitle(InstanceStatus.BOOTING, BootStage.STARTING))
+        assertNull(shareCountLabel(HardwareSharePolicy()))
+        assertEquals("硬件 2", shareCountLabel(HardwareSharePolicy(location = true, camera = true)))
+    }
+
+    @Test
+    fun allSemanticVectorIconsBuildCleanly() {
+        val icons = listOf(
+            OpenDroidIcons.VmStack,
+            OpenDroidIcons.ResourceLibrary,
+            OpenDroidIcons.HostInfo,
+            OpenDroidIcons.Plus,
+            OpenDroidIcons.CloseX,
+            OpenDroidIcons.ArrowBack,
+            OpenDroidIcons.ChevronRight,
+            OpenDroidIcons.Check,
+            OpenDroidIcons.PowerStart,
+            OpenDroidIcons.EnterDisplay,
+            OpenDroidIcons.PowerStop,
+            OpenDroidIcons.TuneSliders,
+            OpenDroidIcons.RootHash,
+            OpenDroidIcons.GooglePlay,
+            OpenDroidIcons.PackageZip,
+            OpenDroidIcons.DeviceCertify,
+            OpenDroidIcons.ScreenOffKeepAlive,
+            OpenDroidIcons.DeviceIdentity,
+            OpenDroidIcons.InstallApk,
+            OpenDroidIcons.AutoInstallApps,
+            OpenDroidIcons.OpenApp,
+            OpenDroidIcons.BridgeLocation,
+            OpenDroidIcons.BridgeSensors,
+            OpenDroidIcons.BridgeCamera,
+            OpenDroidIcons.BridgeMic,
+            OpenDroidIcons.HardwareBridge,
+            OpenDroidIcons.RestartVm,
+            OpenDroidIcons.TrashDelete,
+            OpenDroidIcons.HealthPulse,
+            OpenDroidIcons.DiagnosticDoc,
+            OpenDroidIcons.RawLogTerminal,
+            OpenDroidIcons.ExportReport,
+            OpenDroidIcons.RomDisc,
+            OpenDroidIcons.ScanRefresh,
+            OpenDroidIcons.AppearanceTheme,
+            OpenDroidIcons.NavHome,
+            OpenDroidIcons.ExitToHost,
+        )
+        assertEquals(37, icons.size)
+        for (vec in icons) {
+            assertEquals(24f, vec.viewportWidth)
+            assertEquals(24f, vec.viewportHeight)
+            assertTrue("Icon ${vec.name} should contain vector nodes", vec.root.size > 0)
+        }
     }
 }
