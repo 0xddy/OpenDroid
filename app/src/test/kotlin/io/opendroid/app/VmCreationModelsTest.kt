@@ -5,8 +5,6 @@ import io.opendroid.image.VromManifest
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -23,7 +21,7 @@ class VmCreationModelsTest {
     )
 
     @Test
-    fun versionCatalogExposesAndroid16And13WithAccuratePageSizeAndBundledGmsFlags() {
+    fun versionCatalogFiltersRomsByVersionAndDeduplicatesGappsAndPresetVariants() {
         val local16 = LocalVromEntry(
             file = File("/tmp/od16-lineage23-4k16k.vrom"),
             manifest = manifest(36, listOf(4096, 16384), "LineageOS 23.0"),
@@ -43,45 +41,59 @@ class VmCreationModelsTest {
         assertTrue(a16.isCompatibleWithHost(4096))
         assertTrue(a16.isCompatibleWithHost(16384))
         assertTrue(a16.hasReadyRomForHost(16384))
+        assertEquals(1, a16.readyLocalRoms.size)
 
         assertTrue(a13.bundledGmsAvailable)
         assertTrue(a13.isCompatibleWithHost(4096))
         assertFalse(a13.isCompatibleWithHost(16384))
+        // GApps-bundled ROM and ColorOS preset duplicate are excluded; only the clean Android 13 base ROM remains.
+        assertEquals(listOf(BuiltInRomCatalog.ID_ANDROID13_VANILLA), a13.builtInRoms.map { it.spec.id })
     }
 
     @Test
-    fun quickCreatePrefersLocalDualPageRomOn16KbHostAndBlocks4KbOnlyRom() {
+    fun versionCatalogOmitsCatalogRomWhenSameLocalFileIsAlreadyScanned() {
+        val localFile = File("/tmp/od13.vrom")
+        val local13 = LocalVromEntry(
+            file = localFile,
+            manifest = manifest(33, listOf(4096), "OpenDroid13"),
+        )
+        val builtIn = BuiltInRomCatalog.entries.map { spec ->
+            BuiltInRomStatus(spec, if (spec.id == BuiltInRomCatalog.ID_ANDROID13_VANILLA) localFile else null)
+        }
+
+        val a13 = VmVersionCatalog.buildChoices(
+            localVroms = listOf(local13),
+            builtInRoms = builtIn,
+            bundledGmsApiLevels = setOf(33, 36),
+        ).first { it.apiLevel == 33 }
+
+        assertEquals(1, a13.readyLocalRoms.size)
+        assertTrue(a13.builtInRoms.isEmpty())
+    }
+
+    @Test
+    fun preferredApiLevelPrefersReadyThenSelectableOverEmptyVersion() {
+        val builtIn = BuiltInRomCatalog.entries.map { BuiltInRomStatus(it, null) }
+        val choicesNoLocal = VmVersionCatalog.buildChoices(
+            localVroms = emptyList(),
+            builtInRoms = builtIn,
+            bundledGmsApiLevels = setOf(33, 36),
+        )
+        // On a 4 KB host without local .vrom files, Android 13 has a selectable built-in ROM while Android 16 does not.
+        assertEquals(33, VmVersionCatalog.preferredApiLevel(choicesNoLocal, 4096))
+        // On a 16 KB host without local .vrom files, only Android 16 is compatible.
+        assertEquals(36, VmVersionCatalog.preferredApiLevel(choicesNoLocal, 16384))
+
         val local16 = LocalVromEntry(
             file = File("/tmp/od16-lineage23-4k16k.vrom"),
             manifest = manifest(36, listOf(4096, 16384), "LineageOS 23.0"),
         )
-        val builtIn = BuiltInRomCatalog.entries.map { BuiltInRomStatus(it, null) }
-        val choices = VmVersionCatalog.buildChoices(
+        val choicesWithLocal16 = VmVersionCatalog.buildChoices(
             localVroms = listOf(local16),
             builtInRoms = builtIn,
             bundledGmsApiLevels = setOf(33, 36),
         )
-        val a16 = choices.first { it.apiLevel == 36 }
-        val a13 = choices.first { it.apiLevel == 33 }
-        val devTemplate = VmQuickTemplates.all.first { it.id == VmQuickTemplates.ID_DEV_XPOSED }
-
-        val resolved16 = VmVersionCatalog.resolveQuickRom(a16, devTemplate, hostPageSize = 16384)
-        assertTrue(resolved16 is SelectedRomSource.LocalFile)
-        assertEquals(local16.file, (resolved16 as SelectedRomSource.LocalFile).entry.file)
-
-        // Android 13 built-in ROMs are 4K-only -> must not resolve on a 16 KB host.
-        assertNull(VmVersionCatalog.resolveQuickRom(a13, devTemplate, hostPageSize = 16384))
-
-        // On 4K host, Google template with bundled offline GMS resolves a ready vanilla ROM without forcing GApps ROM download.
-        val cachedVanilla = BuiltInRomCatalog.entries.map { spec ->
-            BuiltInRomStatus(spec, if (spec.id == BuiltInRomCatalog.ID_ANDROID13_VANILLA) File("/tmp/vanilla.vrom") else null)
-        }
-        val a13WithCache = VmVersionCatalog.buildChoices(emptyList(), cachedVanilla, setOf(33, 36)).first { it.apiLevel == 33 }
-        val googleTemplate = VmQuickTemplates.all.first { it.id == VmQuickTemplates.ID_GOOGLE }
-        val resolved13 = VmVersionCatalog.resolveQuickRom(a13WithCache, googleTemplate, hostPageSize = 4096)
-        assertNotNull(resolved13)
-        assertTrue(resolved13 is SelectedRomSource.BuiltInCatalogRom)
-        assertEquals(BuiltInRomCatalog.ID_ANDROID13_VANILLA, (resolved13 as SelectedRomSource.BuiltInCatalogRom).status.spec.id)
+        assertEquals(36, VmVersionCatalog.preferredApiLevel(choicesWithLocal16, 4096))
     }
 
     @Test
