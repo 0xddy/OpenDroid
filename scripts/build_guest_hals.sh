@@ -119,6 +119,15 @@ echo "[guest-hals] Building gralloc.sw_ext.so (R07 software gralloc)..."
     "$ROOT_DIR/guest/hals/gralloc/opendroid_gralloc_sw.c" -ldl
 "$BIN/llvm-strip" "$OUT_DIR/gralloc.sw_ext.so"
 
+# 2f. LSPosed / Vector Zygote native bridge (ARM64 16 KB aligned, zero fingerprints, no libc++_shared dep)
+echo "[guest-hals] Building libzygote_bridge.so (LSPosed/Vector Zygote bridge)..."
+"$BIN/aarch64-linux-android33-clang++" \
+    -std=c++17 -O2 -Wall -Wextra -fno-exceptions -fno-rtti -nostdlib++ \
+    -fPIC -fvisibility=hidden -shared -Wl,-z,max-page-size=16384 \
+    -o "$OUT_DIR/libzygote_bridge.so" \
+    "$ROOT_DIR/guest/lsposed/zygote_bridge.cpp" -ldl -llog
+"$BIN/llvm-strip" "$OUT_DIR/libzygote_bridge.so"
+
 # 3. R07: opendroid-camera (AIDL ICameraProvider/internal/0, ARM64 PIE, API 33)
 echo "[guest-hals] Preparing Android 13 Apache-2.0 Camera AIDL interfaces..."
 if [ ! -f "$CAM_WORK/done" ]; then
@@ -246,6 +255,7 @@ cp "$OUT_DIR/android.hardware.health-service" "$ASSETS_DIR/"
 cp "$OUT_DIR/android.hardware.vibrator-service" "$ASSETS_DIR/"
 cp "$OUT_DIR/android.hardware.camera.provider-service" "$ASSETS_DIR/"
 cp "$OUT_DIR/gralloc.sw_ext.so" "$ASSETS_DIR/"
+cp "$OUT_DIR/libzygote_bridge.so" "$ASSETS_DIR/"
 cp "$ROOT_DIR/guest/hals/sensors/android.hardware.sensors@1.0-service.waydroid.rc" "$ASSETS_DIR/"
 cp "$ROOT_DIR/guest/hals/sensors/opendroid-sensors.xml" "$ASSETS_DIR/android.hardware.sensors-service.xml"
 cp "$ROOT_DIR/guest/hals/gnss/android.hardware.gnss-service.rc" "$ASSETS_DIR/"

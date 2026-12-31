@@ -24,6 +24,7 @@ import io.opendroid.engine.api.TouchAction
 import io.opendroid.engine.api.TouchContact
 import io.opendroid.image.BuiltInRomCatalog
 import io.opendroid.image.BuiltInRomSpec
+import io.opendroid.image.DefaultImageManager
 import io.opendroid.image.ImageCheckResult
 import io.opendroid.image.ImageCompatibility
 import io.opendroid.image.RomDownloadProgress
@@ -40,6 +41,7 @@ import io.opendroid.instance.health.ContainerIncident
 import io.opendroid.permission.HardwareSharePolicy
 import io.opendroid.permission.RootGrantRecord
 import io.opendroid.permission.RootGrantScope
+import io.opendroid.runtime.BundledAddonsInfo
 import io.opendroid.runtime.DisplaySession
 import io.opendroid.runtime.GappsPackageSummary
 import io.opendroid.runtime.HostCompatibilityReport
@@ -107,9 +109,12 @@ data class CreateInstanceOptions(
     val resolution: DisplayResolutionPreset = DisplayResolutionPreset.AUTO,
     val ramMb: Int = 2048,
     val containerRootEnabled: Boolean = false,
+    val lsposedEnabled: Boolean = false,
     val googleServicesEnabled: Boolean = false,
     val gappsArchivePath: String = "",
+    val installAuroraStore: Boolean = false,
     val keepAliveScreenOff: Boolean = false,
+    val extraAutoInstallApkPaths: List<String> = emptyList(),
     val autoStart: Boolean = true,
 )
 
@@ -121,6 +126,7 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
     val instances: StateFlow<List<InstanceState>> = controller.observeAll()
     val capabilities: EngineCapabilities = controller.engineCapabilities()
     val pendingRootApproval: StateFlow<PendingRootApproval?> = runtime.pendingRootApproval
+    val bundledAddons: BundledAddonsInfo get() = runtime.bundledAddons
 
     private val prefs = application.getSharedPreferences("opendroid_ui", Context.MODE_PRIVATE)
 
@@ -132,6 +138,9 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
 
     private val _localVroms = MutableStateFlow<List<File>>(emptyList())
     val localVroms: StateFlow<List<File>> = _localVroms.asStateFlow()
+
+    private val _localVromEntries = MutableStateFlow<List<LocalVromEntry>>(emptyList())
+    val localVromEntries: StateFlow<List<LocalVromEntry>> = _localVromEntries.asStateFlow()
 
     private val _localApks = MutableStateFlow<List<File>>(emptyList())
     val localApks: StateFlow<List<File>> = _localApks.asStateFlow()
@@ -244,7 +253,11 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
                     .orEmpty()
                     .forEach { foundGapps.add(it) }
             }
-            _localVroms.value = foundVroms.sortedBy { it.name }
+            val sortedVroms = foundVroms.sortedBy { it.name }
+            _localVroms.value = sortedVroms
+            _localVromEntries.value = sortedVroms.map { file ->
+                LocalVromEntry(file = file, manifest = DefaultImageManager.peekManifest(file))
+            }
             _localApks.value = foundApks.sortedBy { it.name }
             _localGapps.value = foundGapps.sortedBy { it.name }.map { file ->
                 LocalGappsEntry(file = file, summary = runtime.inspectGappsArchive(file))
@@ -396,18 +409,36 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
         onCreated: (String) -> Unit = {},
     ) {
         val preview = _vromPreview.value as? VromPreviewState.Valid ?: return
-        fun create(resolved: CreateInstanceOptions) {
-            if (_vromPreview.value !== preview) return
-            _vromPreview.value = null
-            createInstanceFromVromFile(preview.stagedFile, preview.deleteStagedAfterUse, resolved, onCreated)
+        val resolved = resolveOfflineGappsOption(
+            options = options,
+            apiLevel = preview.inspection.manifest.apiLevel,
+            romIncludesGapps = preview.includesGapps,
+        ) ?: return
+        if (_vromPreview.value !== preview) return
+        _vromPreview.value = null
+        createInstanceFromVromFile(preview.stagedFile, preview.deleteStagedAfterUse, resolved, onCreated)
+    }
+
+    fun createFromLocalVrom(
+        entry: LocalVromEntry,
+        options: CreateInstanceOptions,
+        onCreated: (String) -> Unit = {},
+    ) {
+        val manifest = entry.manifest
+        if (manifest == null) {
+            _bannerMessage.value = "无法解析本地镜像清单：${entry.file.name}"
+            return
         }
-        if (options.googleServicesEnabled && !preview.includesGapps && options.gappsArchivePath.isBlank()) {
-            withMatchingGapps(preview.inspection.manifest.apiLevel) { file ->
-                create(options.copy(gappsArchivePath = file.absolutePath))
-            }
-        } else {
-            create(options)
+        ImageCompatibility.pageSizeError(manifest.pageSizes, compatibility.value.pageSizeBytes)?.let {
+            _bannerMessage.value = it
+            return
         }
+        val resolved = resolveOfflineGappsOption(
+            options = options,
+            apiLevel = manifest.apiLevel,
+            romIncludesGapps = entry.includesGapps,
+        ) ?: return
+        createInstanceFromVromFile(entry.file, false, resolved, onCreated)
     }
 
     fun createFromBuiltInRom(
@@ -420,7 +451,10 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
             _bannerMessage.value = it
             return
         }
-        val variant = if (options.googleServicesEnabled && !status.spec.includesGoogleServices) {
+        // When offline bundled GMS exists for this API level, prefer an already-ready ROM directly
+        // instead of forcing a separate GApps-ROM download.
+        val hasBundled = bundledAddons.gappsFor(status.spec.apiLevel) != null
+        val variant = if (options.googleServicesEnabled && !status.spec.includesGoogleServices && !hasBundled) {
             _builtInRoms.value.firstOrNull {
                 it.spec.includesGoogleServices && it.spec.apiLevel == status.spec.apiLevel &&
                     compatibility.value.pageSizeBytes in it.spec.pageSizes && (it.isReadyLocally || !status.isReadyLocally)
@@ -430,28 +464,41 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
         }
         val selected = variant ?: status
         fun create(rom: File) {
-            if (options.googleServicesEnabled && !selected.spec.includesGoogleServices) {
-                withMatchingGapps(selected.spec.apiLevel) { file ->
-                    createInstanceFromVromFile(rom, false, options.copy(gappsArchivePath = file.absolutePath), onCreated)
-                }
-            } else {
-                createInstanceFromVromFile(rom, false, options, onCreated)
-            }
+            val resolved = resolveOfflineGappsOption(
+                options = options,
+                apiLevel = selected.spec.apiLevel,
+                romIncludesGapps = selected.spec.includesGoogleServices,
+            ) ?: return
+            createInstanceFromVromFile(rom, false, resolved, onCreated)
         }
         val cached = selected.cachedFile
         if (cached != null && cached.isFile) create(cached) else downloadBuiltInRom(selected.spec.id, ::create)
     }
 
-    private fun withMatchingGapps(apiLevel: Int, onReady: (File) -> Unit) {
+    /**
+     * Resolves Google Services strictly from offline sources (built-in ROM GMS, APK-bundled
+     * offline GApps core for API 33/36, or locally imported GApps ZIP). Never downloads remotely.
+     */
+    private fun resolveOfflineGappsOption(
+        options: CreateInstanceOptions,
+        apiLevel: Int,
+        romIncludesGapps: Boolean,
+    ): CreateInstanceOptions? {
+        if (!options.googleServicesEnabled || romIncludesGapps || options.gappsArchivePath.isNotBlank()) {
+            return options
+        }
+        val bundled = bundledAddons.gappsFor(apiLevel)
+        if (bundled != null) {
+            return options.copy(gappsArchivePath = bundled.assetUri)
+        }
         val cached = _localGapps.value.firstOrNull {
             it.summary.valid && it.summary.apiLevel == apiLevel && it.file.isFile
         }
-        val core = BuiltInRomCatalog.coreGappsFor(apiLevel)
-        when {
-            cached != null -> onReady(cached.file)
-            core != null -> downloadBuiltInGapps(core.id, onReady)
-            else -> _bannerMessage.value = "暂无匹配 API $apiLevel 的 Google 服务包，请导入同版本 ARM64 包。"
+        if (cached != null) {
+            return options.copy(gappsArchivePath = cached.file.absolutePath)
         }
+        _bannerMessage.value = "APK 暂未内置 Android ${apiLevel - 20}（API $apiLevel）Google 服务包，请在「资源」页导入同版本本地 ZIP。"
+        return null
     }
 
     fun downloadBuiltInGapps(
@@ -543,25 +590,92 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     /**
-     * Enables Google Services without forcing manual external file selection:
-     * uses built-in GMS or a package matching the guest API level.
+     * Enables Google Services completely offline: prefers built-in ROM GMS, then APK-bundled
+     * offline GApps core for the guest API level, then any locally imported matching ZIP.
      */
     fun enableGoogleServicesSmart(instanceId: String) {
         val current = controller.observe(instanceId).value
         val addons = current.systemAddons
-        if (hasGmsPresent(instanceId) || (addons.gappsArchivePath.isNotBlank() && File(addons.gappsArchivePath).isFile)) {
+        val apiLevel = current.metadata?.apiLevel ?: return
+        if (hasGmsPresent(instanceId) ||
+            (addons.gappsArchivePath.startsWith("asset://") && runtime.isValidBundledGappsUri(addons.gappsArchivePath, apiLevel)) ||
+            (addons.gappsArchivePath.isNotBlank() && !addons.gappsArchivePath.startsWith("asset://") && File(addons.gappsArchivePath).isFile)
+        ) {
             updateSystemAddons(instanceId, addons.copy(googleServicesEnabled = true))
             return
         }
-        withMatchingGapps(current.metadata?.apiLevel ?: return) { downloaded ->
-            val latest = controller.observe(instanceId).value.systemAddons
+        val bundled = bundledAddons.gappsFor(apiLevel)
+        if (bundled != null) {
             updateSystemAddons(
                 instanceId,
-                latest.copy(
+                addons.copy(
                     googleServicesEnabled = true,
-                    gappsArchivePath = downloaded.absolutePath,
+                    gappsArchivePath = bundled.assetUri,
                 ),
             )
+            return
+        }
+        val cached = _localGapps.value.firstOrNull {
+            it.summary.valid && it.summary.apiLevel == apiLevel && it.file.isFile
+        }
+        if (cached != null) {
+            updateSystemAddons(
+                instanceId,
+                addons.copy(
+                    googleServicesEnabled = true,
+                    gappsArchivePath = cached.file.absolutePath,
+                ),
+            )
+        } else {
+            _bannerMessage.value = "APK 暂未内置 Android ${apiLevel - 20}（API $apiLevel）Google 服务包，请先从本地导入同版本 ZIP。"
+        }
+    }
+
+    fun installBundledAuroraStore(instanceId: String, launchAfterInstall: Boolean = false, onLaunched: () -> Unit = {}) {
+        if (!bundledAddons.auroraStoreBundled) {
+            _bannerMessage.value = "当前构建未内置 Aurora Store"
+            return
+        }
+        runtime.scope.launch(Dispatchers.IO) {
+            _isInstallingApk.value = true
+            _bannerMessage.value = "正在从离线内置包安装 Aurora Store…"
+            val staged = File(app.cacheDir, "aurora-${System.nanoTime()}.apk")
+            try {
+                app.assets.open(io.opendroid.runtime.OpenDroidRuntime.AURORA_ASSET_PATH).use { input ->
+                    staged.outputStream().buffered(256 * 1024).use { output ->
+                        input.copyTo(output, bufferSize = 256 * 1024)
+                    }
+                }
+                val expectedRunId = controller.observe(instanceId).value.activeRunId
+                val expectedPkg = parseApkPackageName(staged)
+                val receipt = controller.submit(
+                    InstanceCommand.InstallApk(
+                        operationId = "install-aurora-${System.nanoTime()}",
+                        instanceId = instanceId,
+                        apkPath = staged.absolutePath,
+                        expectedPackageName = expectedPkg,
+                    ),
+                )
+                _bannerMessage.value = receipt.message
+                if (receipt.accepted && launchAfterInstall && !expectedPkg.isNullOrBlank()) {
+                    val launchReceipt = controller.submit(
+                        InstanceCommand.LaunchApp(
+                            operationId = "launch-aurora-${System.nanoTime()}",
+                            instanceId = instanceId,
+                            packageName = expectedPkg,
+                            expectedRunId = expectedRunId,
+                        ),
+                    )
+                    if (launchReceipt.accepted) {
+                        withContext(Dispatchers.Main) { onLaunched() }
+                    }
+                }
+            } catch (e: Exception) {
+                _bannerMessage.value = "安装 Aurora Store 失败：${e.message}"
+            } finally {
+                staged.delete()
+                _isInstallingApk.value = false
+            }
         }
     }
 
@@ -631,10 +745,18 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
                     .firstOrNull { it.id == options.presetId }
                     ?.profile
                     ?: DeviceEnvironmentProfile()
+                val autoInstallPaths = buildList {
+                    if (options.installAuroraStore && bundledAddons.auroraStoreBundled) {
+                        add(bundledAddons.auroraStoreAssetUri)
+                    }
+                    addAll(options.extraAutoInstallApkPaths)
+                }.distinct()
                 val addons = SystemAddonsConfig(
                     googleServicesEnabled = options.googleServicesEnabled,
                     gappsArchivePath = options.gappsArchivePath,
+                    lsposedEnabled = options.lsposedEnabled && bundledAddons.lsposedBundled,
                     keepAliveScreenOff = options.keepAliveScreenOff,
+                    autoInstallApkPaths = autoInstallPaths,
                 )
                 val receipt = controller.submit(
                     InstanceCommand.ImportAndCreate(
@@ -1082,11 +1204,20 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
     fun updateSystemAddons(instanceId: String, addons: SystemAddonsConfig) {
         runtime.scope.launch(Dispatchers.IO) {
             val prev = controller.observe(instanceId).value
+            val apiLevel = prev.metadata?.apiLevel
             if (addons.googleServicesEnabled && addons.gappsArchivePath.isNotBlank()) {
-                val info = runtime.inspectGappsArchive(File(addons.gappsArchivePath))
-                if (!info.valid || info.apiLevel != prev.metadata?.apiLevel) {
-                    _bannerMessage.value = info.reason.ifBlank { "Google 服务包与当前 Android 版本不匹配，请重新选择。" }
-                    return@launch
+                val path = addons.gappsArchivePath
+                if (path.startsWith("asset://")) {
+                    if (apiLevel == null || !runtime.isValidBundledGappsUri(path, apiLevel)) {
+                        _bannerMessage.value = "内置 Google 服务包与当前 Android 版本不匹配。"
+                        return@launch
+                    }
+                } else {
+                    val info = runtime.inspectGappsArchive(File(path))
+                    if (!info.valid || info.apiLevel != apiLevel) {
+                        _bannerMessage.value = info.reason.ifBlank { "Google 服务包与当前 Android 版本不匹配，请重新选择。" }
+                        return@launch
+                    }
                 }
             }
             val receipt = controller.submit(

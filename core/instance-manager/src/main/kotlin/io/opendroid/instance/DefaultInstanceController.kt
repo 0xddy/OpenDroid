@@ -1292,7 +1292,9 @@ class DefaultInstanceController(
             val gappsOverlayChanged = current.systemAddons.gappsArchivePath != cleanedAddons.gappsArchivePath ||
                 (cleanedAddons.gappsArchivePath.isNotBlank() &&
                     current.systemAddons.googleServicesEnabled != cleanedAddons.googleServicesEnabled)
-            val pendingRestart = current.isActive && (current.systemAddonsPendingRestart || gappsOverlayChanged)
+            val lsposedChanged = current.systemAddons.lsposedEnabled != cleanedAddons.lsposedEnabled
+            val pendingRestart = current.isActive &&
+                (current.systemAddonsPendingRestart || gappsOverlayChanged || lsposedChanged)
             updateState(cmd.instanceId) {
                 it.copy(
                     systemAddons = cleanedAddons,
@@ -1301,7 +1303,7 @@ class DefaultInstanceController(
                 )
             }
             val msg = when {
-                pendingRestart -> "系统组件配置已保存，重启容器后将应用 Google 服务覆盖变更"
+                pendingRestart -> "系统组件配置已保存，重启容器后生效"
                 current.isActive -> "系统组件配置已更新并生效"
                 else -> "系统组件配置已保存（下次启动生效）"
             }

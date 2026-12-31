@@ -4,9 +4,22 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
+val generatedBundledAddonsDir = layout.buildDirectory.dir("generated/bundledAddons")
+
 android {
     namespace = "io.opendroid.app"
     compileSdk = 36
+
+    sourceSets {
+        getByName("main") {
+            assets.srcDir(generatedBundledAddonsDir)
+        }
+    }
+
+    androidResources {
+        // Bundled GApps ZIPs, LSPosed APKs/DEX/SO, and Aurora Store are already compressed/native.
+        noCompress += listOf("zip", "apk", "dex", "so")
+    }
 
     defaultConfig {
         applicationId = "io.opendroid.app"
@@ -64,6 +77,34 @@ android {
             isReturnDefaultValues = true
         }
     }
+}
+
+val prepareBundledAddons = tasks.register<Exec>("prepareBundledAddons") {
+    description = "Stages offline-bundled GMS (A13/A16), Vector/LSPosed, and Aurora Store into APK assets."
+    val scriptFile = rootProject.file("scripts/prepare_bundled_addons.py")
+    inputs.file(scriptFile)
+    outputs.dir(generatedBundledAddonsDir)
+
+    doFirst {
+        val outDir = generatedBundledAddonsDir.get().asFile
+        outDir.mkdirs()
+        commandLine(
+            "python3",
+            scriptFile.absolutePath,
+            "--out-dir",
+            outDir.absolutePath,
+        )
+    }
+}
+
+tasks.configureEach {
+    if ((name.startsWith("merge") || name.startsWith("compress") || name.startsWith("package")) && name.endsWith("Assets")) {
+        dependsOn(prepareBundledAddons)
+    }
+}
+
+tasks.named("preBuild") {
+    dependsOn(prepareBundledAddons)
 }
 
 dependencies {

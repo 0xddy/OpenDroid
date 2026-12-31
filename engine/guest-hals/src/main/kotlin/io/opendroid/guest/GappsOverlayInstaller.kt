@@ -3,10 +3,13 @@ package io.opendroid.guest
 import io.opendroid.image.GappsVersion
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.util.Locale
+import java.util.Properties
 import java.util.zip.ZipFile
+import java.util.zip.ZipInputStream
 
 data class GappsArchiveInfo(
     val valid: Boolean,
@@ -31,7 +34,9 @@ data class GappsArchiveInfo(
  */
 class GappsOverlayInstaller(
     private val chmodFn: (File, Int) -> Unit,
+    private val openAsset: ((String) -> InputStream)?,
 ) {
+    constructor(chmodFn: (File, Int) -> Unit) : this(chmodFn, null)
     fun apply(
         instanceDir: File,
         rootfs: File,
@@ -40,13 +45,49 @@ class GappsOverlayInstaller(
         apiLevel: Int = 33,
     ) {
         val manifestFile = File(instanceDir, MANIFEST_REL_PATH)
-        val zipFile = gappsArchivePath.trim().takeIf { it.isNotEmpty() }?.let(::File)
+        val trimmedPath = gappsArchivePath.trim()
 
-        if (!enabled || zipFile == null || !zipFile.isFile) {
+        if (!enabled) {
             rollbackInjectedFiles(rootfs, manifestFile)
             return
         }
 
+        // 1. Explicit local GApps ZIP file on disk (custom/user-imported override).
+        val localZip = trimmedPath.takeIf { it.isNotEmpty() && !it.startsWith(ASSET_URI_PREFIX) }?.let(::File)
+        if (localZip != null && localZip.isFile) {
+            applyFromZipFile(rootfs, manifestFile, localZip, apiLevel)
+            return
+        }
+
+        // 2. Offline APK-bundled GApps Core asset (`addons/gapps/gapps-api<apiLevel>.zip`).
+        val assetPath = if (trimmedPath.startsWith(ASSET_URI_PREFIX)) {
+            trimmedPath.removePrefix(ASSET_URI_PREFIX)
+        } else {
+            bundledAssetPathFor(apiLevel)
+        }
+        val opener = openAsset
+        if (opener != null && hasAsset(opener, assetPath)) {
+            applyFromBundledAsset(rootfs, manifestFile, opener, assetPath, apiLevel)
+            return
+        }
+
+        // 3. If the ROM already contains built-in GMS (no overlay needed), keep it intact.
+        if (hasGmsInRootfs(instanceDir)) {
+            return
+        }
+
+        rollbackInjectedFiles(rootfs, manifestFile)
+    }
+
+    private fun hasAsset(opener: (String) -> InputStream, assetPath: String): Boolean =
+        runCatching { opener(assetPath).use { true } }.getOrDefault(false)
+
+    private fun applyFromZipFile(
+        rootfs: File,
+        manifestFile: File,
+        zipFile: File,
+        apiLevel: Int,
+    ) {
         if (GappsVersion.apiLevel(zipFile) != apiLevel) {
             throw IOException("Google 服务包与当前系统（API $apiLevel）不匹配，请重新选择同版本 ARM64 包。")
         }
@@ -66,37 +107,139 @@ class GappsOverlayInstaller(
                     val entry = entries.nextElement()
                     if (entry.isDirectory) continue
                     val mappedRel = mapEntryToRootfsRelPath(entry.name) ?: continue
-                    val targetPath = rootfsCanon.resolve(mappedRel).normalize()
-                    if (!targetPath.startsWith(rootfsCanon)) {
-                        throw IOException("拒绝越界 GApps 条目：${entry.name}")
-                    }
-                    val targetFile = targetPath.toFile()
-                    ensureDirWithMode(targetFile.parentFile, rootfs, GuestOverlayProvisioner.MODE_EXEC)
-                    val tmp = File(targetFile.parentFile, ".${targetFile.name}.tmp.${System.nanoTime()}")
-                    try {
-                        zip.getInputStream(entry).use { input ->
-                            tmp.outputStream().buffered(128 * 1024).use { output ->
-                                input.copyTo(output, bufferSize = 128 * 1024)
-                            }
-                        }
-                        chmodFn(tmp, GuestOverlayProvisioner.MODE_FILE)
-                        moveReplacing(tmp, targetFile)
-                        chmodFn(targetFile, GuestOverlayProvisioner.MODE_FILE)
-                        extractedRelPaths.add(mappedRel)
-                    } catch (e: Exception) {
-                        runCatching { Files.deleteIfExists(tmp.toPath()) }
-                        throw e
-                    }
+                    extractStreamEntry(rootfs, rootfsCanon, mappedRel, zip.getInputStream(entry), extractedRelPaths)
                 }
             }
             if (extractedRelPaths.isNotEmpty()) {
                 writeManifestAtomically(manifestFile, sourceSig, extractedRelPaths)
             }
         } catch (e: Exception) {
-            // Roll back partial extraction on any I/O failure so rootfs remains consistent.
             for (rel in extractedRelPaths.asReversed()) {
                 runCatching { Files.deleteIfExists(rootfsCanon.resolve(rel)) }
             }
+            throw e
+        }
+    }
+
+    private fun applyFromBundledAsset(
+        rootfs: File,
+        manifestFile: File,
+        opener: (String) -> InputStream,
+        assetPath: String,
+        apiLevel: Int,
+    ) {
+        val sourceSig = "asset=$assetPath|api=$apiLevel"
+        if (isAlreadyApplied(rootfs, manifestFile, sourceSig)) {
+            return
+        }
+
+        rollbackInjectedFiles(rootfs, manifestFile)
+
+        val rootfsCanon = rootfs.toPath().toAbsolutePath().normalize()
+        val extractedRelPaths = mutableListOf<String>()
+        var declaredApi: Int? = null
+        try {
+            opener(assetPath).buffered(128 * 1024).use { raw ->
+                ZipInputStream(raw).use { zis ->
+                    while (true) {
+                        val entry = zis.nextEntry ?: break
+                        if (entry.isDirectory) {
+                            zis.closeEntry()
+                            continue
+                        }
+                        if (entry.name == "build.prop") {
+                            val propBytes = zis.readBytes()
+                            val props = Properties().apply { load(propBytes.inputStream()) }
+                            if (props.getProperty("arch") == "arm64") {
+                                declaredApi = props.getProperty("version")?.toIntOrNull()
+                            }
+                            if (declaredApi != null && declaredApi != apiLevel) {
+                                throw IOException("内置 Google 服务包（API $declaredApi）与当前系统（API $apiLevel）不匹配")
+                            }
+                            zis.closeEntry()
+                            continue
+                        }
+                        val mappedRel = mapEntryToRootfsRelPath(entry.name)
+                        if (mappedRel != null) {
+                            extractZipInputEntry(rootfs, rootfsCanon, mappedRel, zis, extractedRelPaths)
+                        }
+                        zis.closeEntry()
+                    }
+                }
+            }
+            if (declaredApi != null && declaredApi != apiLevel) {
+                throw IOException("内置 Google 服务包（API $declaredApi）与当前系统（API $apiLevel）不匹配")
+            }
+            if (extractedRelPaths.isNotEmpty()) {
+                writeManifestAtomically(manifestFile, sourceSig, extractedRelPaths)
+            }
+        } catch (e: Exception) {
+            for (rel in extractedRelPaths.asReversed()) {
+                runCatching { Files.deleteIfExists(rootfsCanon.resolve(rel)) }
+            }
+            throw e
+        }
+    }
+
+    private fun extractStreamEntry(
+        rootfs: File,
+        rootfsCanon: java.nio.file.Path,
+        mappedRel: String,
+        input: InputStream,
+        extractedRelPaths: MutableList<String>,
+    ) {
+        val targetPath = rootfsCanon.resolve(mappedRel).normalize()
+        if (!targetPath.startsWith(rootfsCanon)) {
+            throw IOException("拒绝越界 GApps 条目：$mappedRel")
+        }
+        val targetFile = targetPath.toFile()
+        ensureDirWithMode(targetFile.parentFile, rootfs, GuestOverlayProvisioner.MODE_EXEC)
+        val tmp = File(targetFile.parentFile, ".${targetFile.name}.tmp.${System.nanoTime()}")
+        try {
+            input.use { src ->
+                tmp.outputStream().buffered(128 * 1024).use { output ->
+                    src.copyTo(output, bufferSize = 128 * 1024)
+                }
+            }
+            chmodFn(tmp, GuestOverlayProvisioner.MODE_FILE)
+            moveReplacing(tmp, targetFile)
+            chmodFn(targetFile, GuestOverlayProvisioner.MODE_FILE)
+            extractedRelPaths.add(mappedRel)
+        } catch (e: Exception) {
+            runCatching { Files.deleteIfExists(tmp.toPath()) }
+            throw e
+        }
+    }
+
+    private fun extractZipInputEntry(
+        rootfs: File,
+        rootfsCanon: java.nio.file.Path,
+        mappedRel: String,
+        zis: ZipInputStream,
+        extractedRelPaths: MutableList<String>,
+    ) {
+        val targetPath = rootfsCanon.resolve(mappedRel).normalize()
+        if (!targetPath.startsWith(rootfsCanon)) {
+            throw IOException("拒绝越界 GApps 条目：$mappedRel")
+        }
+        val targetFile = targetPath.toFile()
+        ensureDirWithMode(targetFile.parentFile, rootfs, GuestOverlayProvisioner.MODE_EXEC)
+        val tmp = File(targetFile.parentFile, ".${targetFile.name}.tmp.${System.nanoTime()}")
+        try {
+            tmp.outputStream().buffered(128 * 1024).use { output ->
+                val buf = ByteArray(128 * 1024)
+                while (true) {
+                    val n = zis.read(buf)
+                    if (n < 0) break
+                    if (n > 0) output.write(buf, 0, n)
+                }
+            }
+            chmodFn(tmp, GuestOverlayProvisioner.MODE_FILE)
+            moveReplacing(tmp, targetFile)
+            chmodFn(targetFile, GuestOverlayProvisioner.MODE_FILE)
+            extractedRelPaths.add(mappedRel)
+        } catch (e: Exception) {
+            runCatching { Files.deleteIfExists(tmp.toPath()) }
             throw e
         }
     }
@@ -190,7 +333,10 @@ class GappsOverlayInstaller(
     }
 
     companion object {
+        const val ASSET_URI_PREFIX = "asset://"
         private const val MANIFEST_REL_PATH = "rootless/.gapps_overlay_manifest"
+
+        fun bundledAssetPathFor(apiLevel: Int): String = "addons/gapps/gapps-api$apiLevel.zip"
 
         private val ALLOWED_SUBTREES = listOf(
             "system/product/priv-app/",

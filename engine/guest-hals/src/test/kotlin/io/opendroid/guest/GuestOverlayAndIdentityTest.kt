@@ -492,4 +492,130 @@ class GuestOverlayAndIdentityTest {
         assertFalse(out.contains("waydroid", ignoreCase = true))
         assertFalse(out.contains("lineage", ignoreCase = true))
     }
+
+    @Test
+    fun bundledAssetGappsInstallerExtractsFromAssetStreamAndRollsBack() {
+        val tempRoot = Files.createTempDirectory("od-gapps-asset-test").toFile()
+        try {
+            val instanceDir = File(tempRoot, "inst").apply { mkdirs() }
+            val rootfs = File(instanceDir, "rootless/rootfs").apply { mkdirs() }
+
+            val baos = java.io.ByteArrayOutputStream()
+            ZipOutputStream(baos).use { zos ->
+                fun put(name: String, content: String) {
+                    zos.putNextEntry(ZipEntry(name))
+                    zos.write(content.toByteArray(Charsets.UTF_8))
+                    zos.closeEntry()
+                }
+                put("build.prop", "arch=arm64\nversion=36\nversion_nice=16.0.0\n")
+                put("system/product/priv-app/Phonesky/Phonesky.apk", "play-store-a16")
+                put("system/product/priv-app/GmsCore/GmsCore.apk", "gms-a16")
+                put("system/product/etc/permissions/privapp-permissions-google.xml", "<permissions/>")
+            }
+            val bundledBytes = baos.toByteArray()
+
+            val installer = GappsOverlayInstaller(
+                chmodFn = { _, _ -> },
+                openAsset = { path ->
+                    if (path == "addons/gapps/gapps-api36.zip") ByteArrayInputStream(bundledBytes)
+                    else throw java.io.FileNotFoundException(path)
+                },
+            )
+
+            // API mismatch against bundled asset must fail cleanly without leaving files.
+            org.junit.Assert.assertThrows(java.io.IOException::class.java) {
+                installer.apply(
+                    instanceDir = instanceDir,
+                    rootfs = rootfs,
+                    enabled = true,
+                    gappsArchivePath = "asset://addons/gapps/gapps-api36.zip",
+                    apiLevel = 33,
+                )
+            }
+            assertTrue(rootfs.listFiles()!!.isEmpty())
+
+            // Matching API 36 extracts offline from asset stream.
+            installer.apply(
+                instanceDir = instanceDir,
+                rootfs = rootfs,
+                enabled = true,
+                gappsArchivePath = "asset://addons/gapps/gapps-api36.zip",
+                apiLevel = 36,
+            )
+            assertTrue(File(rootfs, "system/product/priv-app/Phonesky/Phonesky.apk").isFile)
+            assertTrue(File(rootfs, "system/product/priv-app/GmsCore/GmsCore.apk").isFile)
+            assertTrue(GappsOverlayInstaller.hasGmsInRootfs(instanceDir))
+
+            // Disabling rolls back every file & manifest cleanly.
+            installer.apply(
+                instanceDir = instanceDir,
+                rootfs = rootfs,
+                enabled = false,
+                gappsArchivePath = "asset://addons/gapps/gapps-api36.zip",
+                apiLevel = 36,
+            )
+            assertFalse(File(rootfs, "system/product/priv-app/Phonesky/Phonesky.apk").exists())
+            assertFalse(GappsOverlayInstaller.hasGmsInRootfs(instanceDir))
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun lsposedOverlayInstallerPatchesPrimaryZygoteOnlyAndRollsBackLosslessly() {
+        val instanceDir = Files.createTempDirectory("od-lsposed-test").toFile()
+        try {
+            val rootfs = File(instanceDir, "rootless/rootfs").apply { mkdirs() }
+            val zygoteRc = File(rootfs, "system/etc/init/hw/init.zygote64.rc").apply {
+                parentFile?.mkdirs()
+                writeText(
+                    """
+                    service zygote /system/bin/app_process64 -Xzygote /system/bin --zygote --start-system-server
+                        class main
+                        user root
+
+                    service zygote_secondary /system/bin/app_process32 -Xzygote /system/bin --zygote
+                        class main
+                        user root
+                    """.trimIndent() + "\n",
+                )
+            }
+            val originalRc = zygoteRc.readText()
+
+            val installer = LSPosedOverlayInstaller(
+                openAsset = { path -> ByteArrayInputStream("asset:$path".toByteArray()) },
+                chmodFn = { _, _ -> },
+            )
+
+            installer.apply(instanceDir, rootfs, enabled = true)
+            assertTrue(File(rootfs, "system/lib64/libzygote_bridge.so").isFile)
+            assertTrue(File(rootfs, "system/lib64/libvector_zygisk.so").isFile)
+            assertTrue(File(rootfs, "system/lib64/libdaemon.so").isFile)
+            assertTrue(File(rootfs, "system/lib64/libdobby.so").isFile)
+            assertTrue(File(rootfs, "system/etc/xposed/daemon.apk").isFile)
+            assertTrue(File(rootfs, "system/etc/xposed/manager.apk").isFile)
+            assertTrue(File(rootfs, "system/etc/xposed/framework/vector.dex").isFile)
+            assertTrue(File(rootfs, "system/etc/xposed/start_daemon.sh").isFile)
+            assertTrue(File(rootfs, "system/etc/init/init.xposed.rc").isFile)
+
+            val patchedRc = zygoteRc.readText()
+            assertEquals(1, Regex("setenv LD_PRELOAD /system/lib64/libzygote_bridge\\.so").findAll(patchedRc).count())
+            assertTrue(patchedRc.indexOf("LD_PRELOAD") < patchedRc.indexOf("zygote_secondary"))
+            assertFalse(patchedRc.contains("opendroid", ignoreCase = true))
+
+            // Idempotent re-apply must not duplicate LD_PRELOAD line.
+            installer.apply(instanceDir, rootfs, enabled = true)
+            assertEquals(1, Regex("setenv LD_PRELOAD /system/lib64/libzygote_bridge\\.so").findAll(zygoteRc.readText()).count())
+
+            // Disable restores exact original init.zygote64.rc and deletes all staged payloads.
+            installer.apply(instanceDir, rootfs, enabled = false)
+            assertEquals(originalRc, zygoteRc.readText())
+            assertFalse(File(rootfs, "system/lib64/libzygote_bridge.so").exists())
+            assertFalse(File(rootfs, "system/lib64/libvector_zygisk.so").exists())
+            assertFalse(File(rootfs, "system/etc/init/init.xposed.rc").exists())
+            assertFalse(File(rootfs, "system/etc/xposed").exists())
+        } finally {
+            instanceDir.deleteRecursively()
+        }
+    }
 }

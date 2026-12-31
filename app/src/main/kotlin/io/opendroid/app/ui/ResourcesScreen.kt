@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -21,19 +20,16 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -41,7 +37,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.opendroid.app.OpenDroidViewModel
 import io.opendroid.app.ui.icons.OpenDroidIcons
 import io.opendroid.app.ui.theme.OpenDroidSemantics
-import io.opendroid.image.BuiltInRomCatalog
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -50,14 +45,12 @@ internal fun ResourcesScreen(
     onOpenCreateWithVrom: (vromPath: String?) -> Unit,
 ) {
     val compat by vm.compatibility.collectAsStateWithLifecycle()
-    val localVroms by vm.localVroms.collectAsStateWithLifecycle()
+    val localVromEntries by vm.localVromEntries.collectAsStateWithLifecycle()
     val localGapps by vm.localGapps.collectAsStateWithLifecycle()
     val localApks by vm.localApks.collectAsStateWithLifecycle()
-    val builtInGapps by vm.builtInGapps.collectAsStateWithLifecycle()
-    val builtInApps by vm.builtInApps.collectAsStateWithLifecycle()
-    val romDownload by vm.romDownload.collectAsStateWithLifecycle()
     val isImportingAddon by vm.isImportingAddon.collectAsStateWithLifecycle()
     val banner by vm.bannerMessage.collectAsStateWithLifecycle()
+    val bundled = vm.bundledAddons
     val semantics = OpenDroidSemantics.current
 
     val pickGapps = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -107,19 +100,22 @@ internal fun ResourcesScreen(
                 onAction = { onOpenCreateWithVrom(null) },
             )
             ExpressiveTileGroup {
-                if (localVroms.isEmpty()) {
+                if (localVromEntries.isEmpty()) {
                     tile {
                         ExpressiveActionRow(
                             icon = OpenDroidIcons.RomDisc,
-                            title = "下载或导入系统镜像",
+                            title = "导入本地系统镜像",
                             subtitle = "ARM64 · 本机 ${compat.pageSizeBytes / 1024} KB 页",
                             enabled = compat.isCompatible,
                             onClick = { onOpenCreateWithVrom(null) },
                         )
                     }
                 } else {
-                    for (file in localVroms) {
+                    for (entry in localVromEntries) {
                         tile {
+                            val pageTag = entry.pageSizes.sorted().joinToString("·") { "${it / 1024}K" }
+                            val verTag = entry.androidVersion?.let { "Android $it" } ?: "未知版本"
+                            val compatible = entry.supportsPageSize(compat.pageSizeBytes)
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -135,20 +131,22 @@ internal fun ResourcesScreen(
                                 )
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        file.name,
+                                        entry.displayName,
                                         style = MaterialTheme.typography.titleSmall,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                     Text(
-                                        formatBytes(file.length()),
+                                        "$verTag · $pageTag · ${formatBytes(entry.file.length())}",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                 }
                                 FilledTonalButton(
-                                    onClick = { onOpenCreateWithVrom(file.absolutePath) },
-                                    enabled = compat.isCompatible,
+                                    onClick = { onOpenCreateWithVrom(entry.file.absolutePath) },
+                                    enabled = compat.isCompatible && compatible,
                                     shape = RoundedCornerShape(50),
                                     colors = ButtonDefaults.filledTonalButtonColors(
                                         containerColor = semantics.tonalSurface,
@@ -157,7 +155,12 @@ internal fun ResourcesScreen(
                                     contentPadding = PaddingValues(horizontal = 14.dp),
                                     modifier = Modifier.height(32.dp),
                                 ) {
-                                    Text("创建", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
+                                    Text(
+                                        if (compatible) "创建" else "不兼容",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
                                 }
                             }
                         }
@@ -165,275 +168,170 @@ internal fun ResourcesScreen(
                 }
             }
 
-            // Section 2: Built-in + Local Google Services / GApps packages
-            val activeAddonDl = romDownload?.takeIf {
-                builtInGapps.any { entry -> entry.spec.id == it.romId } ||
-                    it.romId == BuiltInRomCatalog.ID_APP_AURORA_STORE
-            }
-            if (activeAddonDl != null) {
-                val dlTitle = BuiltInRomCatalog.findById(activeAddonDl.romId)?.title ?: "扩展包"
-                Surface(
-                    shape = RoundedCornerShape(24.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text("下载 $dlTitle", style = MaterialTheme.typography.titleSmall)
-                            TextButton(onClick = { vm.cancelRomDownload() }) {
-                                Text("取消", color = semantics.danger)
-                            }
-                        }
-                        LinearProgressIndicator(
-                            progress = { activeAddonDl.fraction.coerceIn(0.02f, 1f) },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(5.dp)
-                                .clip(RoundedCornerShape(50)),
+            // Section 2: APK-Bundled Offline Add-ons (Zero Remote Download)
+            ExpressiveSectionHeader("APK 内置离线组件")
+            ExpressiveTileGroup {
+                tile {
+                    BundledOfflineRow(
+                        icon = OpenDroidIcons.RootHash,
+                        title = "容器 Root (su)",
+                        subtitle = "按应用授权 · 仅限容器内生效",
+                    )
+                }
+                if (bundled.lsposedBundled) {
+                    tile {
+                        BundledOfflineRow(
+                            icon = OpenDroidIcons.LSPosedHook,
+                            title = "LSPosed (${bundled.lsposedVersion})",
+                            subtitle = "免 Magisk Zygote 注入 · 支持 Android 13–17",
                         )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text(
-                                "${formatBytes(activeAddonDl.downloadedBytes)} / ${formatBytes(activeAddonDl.totalBytes)}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            if (activeAddonDl.bytesPerSecond > 0L) {
-                                Text(
-                                    "${formatBytes(activeAddonDl.bytesPerSecond)}/s",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
+                    }
+                }
+                for (gapps in bundled.gappsByApi.values.sortedByDescending { it.apiLevel }) {
+                    tile {
+                        BundledOfflineRow(
+                            icon = OpenDroidIcons.GooglePlay,
+                            title = gapps.title,
+                            subtitle = "${formatBytes(gapps.sizeBytes)} · Play 商店 · Play 服务 · GSF",
+                        )
+                    }
+                }
+                if (bundled.auroraStoreBundled) {
+                    tile {
+                        BundledOfflineRow(
+                            icon = OpenDroidIcons.InstallApk,
+                            title = "Aurora Store (v${bundled.auroraStoreVersion})",
+                            subtitle = "${formatBytes(bundled.auroraStoreSizeBytes)} · 免登录开源应用市场",
+                        )
                     }
                 }
             }
 
+            // Section 3: Optional Local Custom GApps ZIPs
             ExpressiveSectionHeader(
-                title = "Google 扩展包",
+                title = "自定义 GApps 包",
                 actionLabel = if (isImportingAddon) "导入中" else "导入本地",
                 actionIcon = OpenDroidIcons.Plus,
-                actionEnabled = !isImportingAddon && activeAddonDl == null,
+                actionEnabled = !isImportingAddon,
                 onAction = { pickGapps.launch(arrayOf("application/zip", "*/*")) },
             )
-            val builtInGappsNames = builtInGapps.map { it.spec.fileName }.toSet()
-            val customLocalGapps = localGapps.filter { it.file.name !in builtInGappsNames }
             ExpressiveTileGroup {
-                for (entry in builtInGapps) {
+                if (localGapps.isEmpty()) {
                     tile {
-                        val readyLocal = entry.isReadyLocally
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 18.dp, vertical = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(14.dp),
-                        ) {
-                            Icon(
-                                imageVector = if (entry.spec.coreGappsRangeTrim) OpenDroidIcons.GooglePlay else OpenDroidIcons.PackageZip,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(22.dp),
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    entry.spec.title,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+                        ExpressiveActionRow(
+                            icon = OpenDroidIcons.PackageZip,
+                            title = "导入自定义 GApps ZIP",
+                            subtitle = "Android 13 / 16 已内置，其他版本可在此导入",
+                            enabled = !isImportingAddon,
+                            onClick = { pickGapps.launch(arrayOf("application/zip", "*/*")) },
+                        )
+                    }
+                } else {
+                    for (entry in localGapps) {
+                        tile {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 18.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                            ) {
+                                Icon(
+                                    imageVector = OpenDroidIcons.PackageZip,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(22.dp),
                                 )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        entry.file.name,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    if (entry.summary.valid) {
+                                        val ver = entry.summary.apiLevel?.let { "Android ${it - 20}" } ?: "ARM64"
+                                        Text(
+                                            "$ver · ${formatBytes(entry.file.length())} · ${entry.summary.apkCount} APK",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    } else {
+                                        Text(
+                                            entry.summary.reason,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = semantics.danger,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
                                 Text(
-                                    "${formatBytes(entry.spec.expectedBytes)} · ${entry.spec.subtitle}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            if (readyLocal) {
-                                Text(
-                                    text = "已就绪",
+                                    text = if (entry.summary.valid) "可用" else "无效",
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = semantics.running,
+                                    color = if (entry.summary.valid) semantics.running else semantics.danger,
                                     maxLines = 1,
                                     softWrap = false,
                                 )
-                            } else {
-                                FilledTonalButton(
-                                    onClick = { vm.downloadBuiltInGapps(entry.spec.id) },
-                                    enabled = !isImportingAddon && activeAddonDl == null,
-                                    shape = RoundedCornerShape(50),
-                                    colors = ButtonDefaults.filledTonalButtonColors(
-                                        containerColor = semantics.tonalSurface,
-                                        contentColor = semantics.onTonalSurface,
-                                    ),
-                                    contentPadding = PaddingValues(horizontal = 14.dp),
-                                    modifier = Modifier.height(32.dp),
-                                ) {
-                                    Text("下载", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
-                                }
                             }
-                        }
-                    }
-                }
-                for (entry in customLocalGapps) {
-                    tile {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 18.dp, vertical = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(14.dp),
-                        ) {
-                            Icon(
-                                imageVector = OpenDroidIcons.PackageZip,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(22.dp),
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    entry.file.name,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                if (entry.summary.valid) {
-                                    val tags = buildList {
-                                        if (entry.summary.hasPlayStore) add("Play 商店")
-                                        if (entry.summary.hasPlayServices) add("Play 服务")
-                                    }.joinToString(" · ").ifBlank { "${entry.summary.apkCount} APK" }
-                                    Text(
-                                        "${formatBytes(entry.file.length())} · $tags",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                } else {
-                                    Text(
-                                        entry.summary.reason,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = semantics.danger,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            }
-                            Text(
-                                text = if (entry.summary.valid) "可用" else "无效",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (entry.summary.valid) semantics.running else semantics.danger,
-                                maxLines = 1,
-                                softWrap = false,
-                            )
                         }
                     }
                 }
             }
 
-            // Section 3: Built-in Market + Local Preset APKs
+            // Section 4: Local Preset APKs
             ExpressiveSectionHeader(
-                title = "预装应用",
+                title = "本地预装应用",
                 actionLabel = "添加",
                 actionIcon = OpenDroidIcons.Plus,
-                actionEnabled = !isImportingAddon && activeAddonDl == null,
+                actionEnabled = !isImportingAddon,
                 onAction = { pickPresetApk.launch(arrayOf("application/vnd.android.package-archive", "*/*")) },
             )
-            val builtInAppNames = builtInApps.map { it.spec.fileName }.toSet()
-            val extraLocalApks = localApks.filter { it.name !in builtInAppNames }
             ExpressiveTileGroup {
-                for (entry in builtInApps) {
+                if (localApks.isEmpty()) {
                     tile {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 18.dp, vertical = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(14.dp),
-                        ) {
-                            Icon(
-                                imageVector = OpenDroidIcons.GooglePlay,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(22.dp),
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    entry.spec.title,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    "${formatBytes(entry.spec.expectedBytes)} · ${entry.spec.subtitle}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            if (entry.isReadyLocally) {
-                                ExpressivePillTag("可预装")
-                            } else {
-                                FilledTonalButton(
-                                    onClick = { vm.downloadBuiltInPresetApp(entry.spec.id) },
-                                    enabled = !isImportingAddon && activeAddonDl == null,
-                                    shape = RoundedCornerShape(50),
-                                    colors = ButtonDefaults.filledTonalButtonColors(
-                                        containerColor = semantics.tonalSurface,
-                                        contentColor = semantics.onTonalSurface,
-                                    ),
-                                    contentPadding = PaddingValues(horizontal = 14.dp),
-                                    modifier = Modifier.height(32.dp),
-                                ) {
-                                    Text("下载", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
-                                }
-                            }
-                        }
+                        ExpressiveActionRow(
+                            icon = OpenDroidIcons.InstallApk,
+                            title = "添加本地 APK 到预装库",
+                            subtitle = "开机后可自动静默安装进虚拟机",
+                            enabled = !isImportingAddon,
+                            onClick = { pickPresetApk.launch(arrayOf("application/vnd.android.package-archive", "*/*")) },
+                        )
                     }
-                }
-                for (apk in extraLocalApks) {
-                    tile {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 18.dp, vertical = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(14.dp),
-                        ) {
-                            Icon(
-                                imageVector = OpenDroidIcons.InstallApk,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(22.dp),
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    apk.name,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+                } else {
+                    for (apk in localApks) {
+                        tile {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 18.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                            ) {
+                                Icon(
+                                    imageVector = OpenDroidIcons.InstallApk,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(22.dp),
                                 )
-                                Text(
-                                    formatBytes(apk.length()),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        apk.name,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        formatBytes(apk.length()),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                ExpressivePillTag("可预装")
                             }
-                            ExpressivePillTag("可预装")
                         }
                     }
                 }
@@ -441,5 +339,51 @@ internal fun ResourcesScreen(
 
             Spacer(Modifier.height(12.dp))
         }
+    }
+}
+
+@Composable
+private fun BundledOfflineRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+) {
+    val semantics = OpenDroidSemantics.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 18.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(22.dp),
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                title,
+                style = MaterialTheme.typography.titleSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Text(
+            text = "已内置",
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = semantics.running,
+            maxLines = 1,
+            softWrap = false,
+        )
     }
 }

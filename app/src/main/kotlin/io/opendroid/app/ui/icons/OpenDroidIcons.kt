@@ -913,4 +913,66 @@ object OpenDroidIcons {
             }
         }
     }
+
+    /** Interlocking module / hook emblem -> LSPosed (Vector) Xposed Framework */
+    val LSPosedHook: ImageVector by lazy {
+        icon("LSPosedHook") {
+            stroke(1.9f) {
+                // Rounded hexagonal framework frame
+                moveTo(12f, 3f)
+                lineTo(19.5f, 7.3f)
+                verticalLineTo(16.7f)
+                lineTo(12f, 21f)
+                lineTo(4.5f, 16.7f)
+                verticalLineTo(7.3f)
+                close()
+                // Crisp X hook intersection inside
+                moveTo(8.8f, 9f)
+                lineTo(15.2f, 15.4f)
+                moveTo(15.2f, 9f)
+                lineTo(8.8f, 15.4f)
+            }
+        }
+    }
+
+    /** Crisp lightning bolt -> Quick Create from templates */
+    val QuickBolt: ImageVector by lazy {
+        icon("QuickBolt") {
+            stroke(1.9f) {
+                moveTo(13.2f, 3f)
+                lineTo(5.8f, 13.2f)
+                horizontalLineTo(11.6f)
+                lineTo(10.8f, 21f)
+                lineTo(18.2f, 10.8f)
+                horizontalLineTo(12.4f)
+                close()
+            }
+        }
+    }
+
+    /** Minimal Android head silhouette -> Android OS Version selector */
+    val AndroidVersion: ImageVector by lazy {
+        icon("AndroidVersion") {
+            stroke(1.9f) {
+                // Dome arc
+                moveTo(4.5f, 17.5f)
+                horizontalLineTo(19.5f)
+                moveTo(5.2f, 17.5f)
+                arcTo(6.8f, 6.8f, 0f, false, true, 18.8f, 17.5f)
+                // Antennae
+                moveTo(8.4f, 11.4f)
+                lineTo(6.6f, 7.6f)
+                moveTo(15.6f, 11.4f)
+                lineTo(17.4f, 7.6f)
+            }
+            fill {
+                moveTo(10.1f, 14.3f)
+                arcTo(0.95f, 0.95f, 0f, true, true, 8.2f, 14.3f)
+                arcTo(0.95f, 0.95f, 0f, true, true, 10.1f, 14.3f)
+                moveTo(15.8f, 14.3f)
+                arcTo(0.95f, 0.95f, 0f, true, true, 13.9f, 14.3f)
+                arcTo(0.95f, 0.95f, 0f, true, true, 15.8f, 14.3f)
+            }
+        }
+    }
 }

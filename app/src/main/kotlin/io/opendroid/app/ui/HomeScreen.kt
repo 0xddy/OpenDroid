@@ -304,8 +304,9 @@ private fun InstanceExpressiveCard(
 
     val featureTags = buildList {
         if (state.containerRootEnabled) add("Root")
+        if (state.systemAddons.lsposedEnabled) add("LSPosed")
         if (state.systemAddons.googleServicesEnabled) {
-            add(if (hasGmsPresent || state.systemAddons.gappsArchivePath.isNotBlank()) "GMS" else "GMS 待选")
+            add("GMS")
         }
         if (state.systemAddons.keepAliveScreenOff) add("熄屏运行")
         shareCountLabel(state.hardwareShares)?.let { add(it) }

@@ -353,7 +353,7 @@ class DefaultImageManager : ImageManager {
         private fun decodeManifest(text: String) = json.decodeFromString(VromManifest.serializer(), text)
 
         // Catalog lookup must not hash gigabytes of payload just to identify a cached ROM.
-        internal fun peekManifest(file: File): VromManifest? = runCatching {
+        fun peekManifest(file: File): VromManifest? = runCatching {
             ZipFile(file).use { decodeManifest(readManifestText(it)) }
         }.getOrNull()
 

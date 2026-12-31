@@ -87,6 +87,21 @@ REQUIRED_GUEST_BINARIES=(
   "assets/guest/android.hardware.vibrator-service"
   "assets/guest/android.hardware.camera.provider-service"
   "assets/guest/gralloc.sw_ext.so"
+  "assets/guest/libzygote_bridge.so"
+)
+
+REQUIRED_BUNDLED_ADDONS=(
+  "assets/addons/manifest.json"
+  "assets/addons/gapps/gapps-api33.zip"
+  "assets/addons/gapps/gapps-api36.zip"
+  "assets/addons/lsposed/libvector_zygisk.so"
+  "assets/addons/lsposed/libdaemon.so"
+  "assets/addons/lsposed/libdobby.so"
+  "assets/addons/lsposed/daemon.apk"
+  "assets/addons/lsposed/manager.apk"
+  "assets/addons/lsposed/framework/vector.dex"
+  "assets/addons/lsposed/module.prop"
+  "assets/addons/apps/AuroraStore.apk"
 )
 
 REQUIRED_GUEST_ASSETS=(
@@ -110,9 +125,9 @@ for lib in "${REQUIRED_LIBS[@]}"; do
     exit 1
   fi
 done
-for asset in "${REQUIRED_GUEST_ASSETS[@]}"; do
+for asset in "${REQUIRED_GUEST_ASSETS[@]}" "${REQUIRED_BUNDLED_ADDONS[@]}"; do
   if ! grep -Fxq "$asset" <<< "$APK_LISTING"; then
-    echo "ERROR: Required guest overlay asset missing from APK: $asset" >&2
+    echo "ERROR: Required guest/addon asset missing from APK: $asset" >&2
     exit 1
   fi
 done

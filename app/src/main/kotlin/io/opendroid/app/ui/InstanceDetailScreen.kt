@@ -188,9 +188,8 @@ internal fun InstanceDetailScreen(
 
     if (showGappsPicker) {
         val apiLevel = state.metadata?.apiLevel
-        val matchingGapps = builtInGapps.filter { it.spec.apiLevel == apiLevel }
-        val builtInFileNames = builtInGapps.map { it.spec.fileName }.toSet()
-        val extraLocalPackages = localGapps.filter { it.summary.valid && it.summary.apiLevel == apiLevel && it.file.name !in builtInFileNames }
+        val bundledGms = apiLevel?.let { vm.bundledAddons.gappsFor(it) }
+        val extraLocalPackages = localGapps.filter { it.summary.valid && it.summary.apiLevel == apiLevel }
         AlertDialog(
             onDismissRequest = { showGappsPicker = false },
             shape = RoundedCornerShape(28.dp),
@@ -200,64 +199,43 @@ internal fun InstanceDetailScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         if (hasGmsInRootfs) {
-                            "已检测到 Google 服务，可切换同版本扩展包。"
+                            "已检测到 Google 服务，可切换内置离线包或本地扩展包。"
                         } else {
                             "仅可使用与本机镜像（API $apiLevel）匹配的 ARM64 扩展包。"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    for (entry in matchingGapps) {
-                        val cached = entry.cachedFile
-                        val selected = cached != null && state.systemAddons.gappsArchivePath == cached.absolutePath
-                        val isRecommended = entry.spec.coreGappsRangeTrim
+                    if (bundledGms != null) {
+                        val selected = state.systemAddons.gappsArchivePath == bundledGms.assetUri ||
+                            (state.systemAddons.googleServicesEnabled && state.systemAddons.gappsArchivePath.isBlank() && !hasGmsInRootfs)
                         FilledTonalButton(
                             onClick = {
                                 showGappsPicker = false
-                                if (cached != null) {
-                                    vm.updateSystemAddons(
-                                        instanceId,
-                                        state.systemAddons.copy(
-                                            googleServicesEnabled = true,
-                                            gappsArchivePath = cached.absolutePath,
-                                        ),
-                                    )
-                                } else {
-                                    vm.downloadBuiltInGapps(entry.spec.id) { downloaded ->
-                                        vm.updateSystemAddons(
-                                            instanceId,
-                                            state.systemAddons.copy(
-                                                googleServicesEnabled = true,
-                                                gappsArchivePath = downloaded.absolutePath,
-                                            ),
-                                        )
-                                    }
-                                }
+                                vm.updateSystemAddons(
+                                    instanceId,
+                                    state.systemAddons.copy(
+                                        googleServicesEnabled = true,
+                                        gappsArchivePath = bundledGms.assetUri,
+                                    ),
+                                )
                             },
                             shape = RoundedCornerShape(16.dp),
-                            colors = if (selected || isRecommended) {
-                                ButtonDefaults.filledTonalButtonColors(
-                                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                )
-                            } else {
-                                ButtonDefaults.filledTonalButtonColors(
-                                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                    contentColor = MaterialTheme.colorScheme.onSurface,
-                                )
-                            },
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                            ),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Column(modifier = Modifier.fillMaxWidth()) {
                                 val prefix = if (selected) "✓ " else ""
-                                val statusTag = if (cached != null) "已就绪" else formatBytes(entry.spec.expectedBytes)
                                 Text(
-                                    "$prefix${entry.spec.title} · $statusTag",
+                                    "$prefix${bundledGms.title} · 已内置",
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
-                                    entry.spec.subtitle,
+                                    "APK 离线内置（${formatBytes(bundledGms.sizeBytes)}）· 免下载",
                                     style = MaterialTheme.typography.bodySmall,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -628,7 +606,13 @@ private fun SystemAndEnvTab(
 ) {
     val semantics = OpenDroidSemantics.current
     val addons = state.systemAddons
-    val gappsFileName = addons.gappsArchivePath.takeIf { it.isNotBlank() }?.let { File(it).name }
+    val apiLevel = state.metadata?.apiLevel
+    val bundledGms = apiLevel?.let { vm.bundledAddons.gappsFor(it) }
+    val gappsLabel = when {
+        addons.gappsArchivePath.startsWith("asset://") -> bundledGms?.title ?: "APK 内置离线包"
+        addons.gappsArchivePath.isNotBlank() -> File(addons.gappsArchivePath).name
+        else -> null
+    }
 
     if (state.containerRootPendingRestart || state.environmentProfilePendingRestart || state.systemAddonsPendingRestart) {
         Surface(
@@ -707,27 +691,41 @@ private fun SystemAndEnvTab(
         tile {
             ExpressiveToggleRow(
                 icon = OpenDroidIcons.RootHash,
-                title = "Root (su)",
-                subtitle = "仅限本虚拟机",
+                title = "容器 Root (su)",
+                subtitle = "已内置离线 · 仅限本虚拟机",
                 checked = state.containerRootEnabled,
                 enabled = state.status != InstanceStatus.INCOMPATIBLE,
                 onCheckedChange = { vm.setContainerRoot(instanceId, it) },
             )
         }
         tile {
+            val lspSub = if (vm.bundledAddons.lsposedBundled) {
+                "已内置离线（${vm.bundledAddons.lsposedVersion}）· Zygote 注入"
+            } else {
+                "当前构建未包含 LSPosed 资产"
+            }
+            ExpressiveToggleRow(
+                icon = OpenDroidIcons.LSPosedHook,
+                title = "LSPosed (Vector)",
+                subtitle = lspSub,
+                checked = addons.lsposedEnabled && vm.bundledAddons.lsposedBundled,
+                enabled = state.status != InstanceStatus.INCOMPATIBLE && vm.bundledAddons.lsposedBundled,
+                onCheckedChange = { vm.updateSystemAddons(instanceId, addons.copy(lsposedEnabled = it)) },
+            )
+        }
+        tile {
             val gmsSub = when {
-                gappsDownload != null -> "正在下载内置包（${(gappsDownload.fraction * 100).toInt()}%）"
-                gappsFileName != null && addons.googleServicesEnabled -> gappsFileName
+                gappsLabel != null && addons.googleServicesEnabled -> "$gappsLabel · 免下载"
                 hasGmsInRootfs -> "镜像内置 · Play 商店与服务"
-                addons.googleServicesEnabled -> "待下载扩展包 · 点下方一键获取"
-                else -> "开启自动获取 Play 商店与服务"
+                bundledGms != null -> "APK 已内置离线（${formatBytes(bundledGms.sizeBytes)}）"
+                else -> "请从本地导入匹配版本的 GApps ZIP"
             }
             ExpressiveToggleRow(
                 icon = OpenDroidIcons.GooglePlay,
-                title = "Google 服务",
+                title = "Google 服务 (GMS)",
                 subtitle = gmsSub,
                 checked = addons.googleServicesEnabled,
-                enabled = state.status != InstanceStatus.INCOMPATIBLE && gappsDownload == null,
+                enabled = state.status != InstanceStatus.INCOMPATIBLE && (hasGmsInRootfs || bundledGms != null || addons.gappsArchivePath.isNotBlank()),
                 onCheckedChange = { enabled ->
                     if (enabled) {
                         vm.enableGoogleServicesSmart(instanceId)
@@ -741,7 +739,7 @@ private fun SystemAndEnvTab(
             ExpressiveActionRow(
                 icon = OpenDroidIcons.PackageZip,
                 title = "GApps 扩展包",
-                subtitle = gappsFileName ?: if (hasGmsInRootfs) "镜像内置 GMS" else "点击下载内置包或导入本地 ZIP",
+                subtitle = gappsLabel ?: if (hasGmsInRootfs) "镜像内置 GMS" else if (bundledGms != null) "已内置离线核心包，也可导入其他 ZIP" else "导入本地匹配 ZIP",
                 onClick = onShowGappsPicker,
             )
         }
@@ -884,12 +882,12 @@ private fun AppsManagementTab(
     val semantics = OpenDroidSemantics.current
     val ready = state.isActive && state.bootCompleted
 
-    ExpressiveSectionHeader("内置应用市场")
+    ExpressiveSectionHeader("离线内置应用")
     ExpressiveTileGroup {
-        for (entry in builtInApps) {
+        if (vm.bundledAddons.auroraStoreBundled) {
             tile {
-                val cached = entry.cachedFile
-                val downloading = appDownload?.romId == entry.spec.id
+                val auroraUri = vm.bundledAddons.auroraStoreAssetUri
+                val alreadyQueued = auroraUri in state.systemAddons.autoInstallApkPaths
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -904,13 +902,9 @@ private fun AppsManagementTab(
                         modifier = Modifier.size(22.dp),
                     )
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(entry.spec.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("Aurora Store（免登录谷歌市场）", style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(
-                            if (downloading) {
-                                "下载中 ${(appDownload!!.fraction * 100).toInt()}%"
-                            } else {
-                                entry.spec.subtitle
-                            },
+                            "APK 已内置离线（v${vm.bundledAddons.auroraStoreVersion}）· 无需远程下载",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -919,29 +913,18 @@ private fun AppsManagementTab(
                     }
                     FilledTonalButton(
                         onClick = {
-                            if (cached != null && ready) {
-                                vm.installLocalApk(instanceId, cached, launchAfterInstall = true) { onOpenDisplay() }
-                            } else if (cached != null) {
-                                val cur = state.systemAddons.autoInstallApkPaths
-                                if (cached.absolutePath !in cur) {
-                                    vm.updateSystemAddons(instanceId, state.systemAddons.copy(autoInstallApkPaths = cur + cached.absolutePath))
-                                } else {
-                                    vm.showBanner("已加入开机自动预装，启动后生效")
-                                }
+                            if (ready) {
+                                vm.installBundledAuroraStore(instanceId, launchAfterInstall = true) { onOpenDisplay() }
+                            } else if (!alreadyQueued) {
+                                vm.updateSystemAddons(
+                                    instanceId,
+                                    state.systemAddons.copy(autoInstallApkPaths = state.systemAddons.autoInstallApkPaths + auroraUri),
+                                )
                             } else {
-                                vm.downloadBuiltInPresetApp(entry.spec.id) { downloaded ->
-                                    if (ready) {
-                                        vm.installLocalApk(instanceId, downloaded, launchAfterInstall = true) { onOpenDisplay() }
-                                    } else {
-                                        val cur = state.systemAddons.autoInstallApkPaths
-                                        if (downloaded.absolutePath !in cur) {
-                                            vm.updateSystemAddons(instanceId, state.systemAddons.copy(autoInstallApkPaths = cur + downloaded.absolutePath))
-                                        }
-                                    }
-                                }
+                                vm.showBanner("已加入开机自动预装，启动后自动安装")
                             }
                         },
-                        enabled = !isInstallingApk && !downloading,
+                        enabled = !isInstallingApk,
                         shape = RoundedCornerShape(50),
                         colors = ButtonDefaults.filledTonalButtonColors(
                             containerColor = semantics.tonalSurface,
@@ -950,13 +933,10 @@ private fun AppsManagementTab(
                         contentPadding = PaddingValues(horizontal = 14.dp),
                         modifier = Modifier.height(32.dp),
                     ) {
-                        val alreadyQueued = cached != null && cached.absolutePath in state.systemAddons.autoInstallApkPaths
                         val btnLabel = when {
-                            downloading -> "下载中"
-                            cached != null && ready -> "安装"
+                            ready -> "安装"
                             alreadyQueued -> "已预装"
-                            cached != null -> "加入预装"
-                            else -> "获取"
+                            else -> "加入预装"
                         }
                         Text(btnLabel, style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
                     }

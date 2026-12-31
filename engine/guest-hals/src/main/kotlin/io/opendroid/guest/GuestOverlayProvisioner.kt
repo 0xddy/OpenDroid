@@ -48,6 +48,7 @@ class GuestOverlayProvisioner(
         environment: ResolvedDeviceEnvironment? = null,
         googleServicesEnabled: Boolean = false,
         gappsArchivePath: String = "",
+        lsposedEnabled: Boolean = false,
         apiLevel: Int = 33,
     ) {
         // Clear any stale bridge descriptor & framebuffer from interrupted runs.
@@ -62,12 +63,17 @@ class GuestOverlayProvisioner(
         ensureDefaultLegacyHalBindings(rootfs)
         if (apiLevel == 33) patchAndroid13LibvintfGkiCompat(rootfs)
         applyRootOverlay(rootfs, containerRootEnabled)
-        GappsOverlayInstaller(chmodFn).apply(
+        GappsOverlayInstaller(chmodFn, openAsset).apply(
             instanceDir = instanceDir,
             rootfs = rootfs,
             enabled = googleServicesEnabled,
             gappsArchivePath = gappsArchivePath,
             apiLevel = apiLevel,
+        )
+        LSPosedOverlayInstaller(openAsset, chmodFn).apply(
+            instanceDir = instanceDir,
+            rootfs = rootfs,
+            enabled = lsposedEnabled,
         )
         applySensorsHalOverlay(rootfs, hostSensors)
         applyGnssHalOverlay(rootfs)

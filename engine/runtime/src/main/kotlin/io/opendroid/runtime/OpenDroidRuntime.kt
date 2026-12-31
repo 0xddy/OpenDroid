@@ -102,6 +102,29 @@ data class GappsPackageSummary(
     val apiLevel: Int? = null,
 )
 
+data class BundledGappsInfo(
+    val apiLevel: Int,
+    val androidVersion: String,
+    val title: String,
+    val assetPath: String,
+    val sizeBytes: Long,
+) {
+    val assetUri: String get() = "${GappsOverlayInstaller.ASSET_URI_PREFIX}$assetPath"
+}
+
+data class BundledAddonsInfo(
+    val gappsByApi: Map<Int, BundledGappsInfo> = emptyMap(),
+    val lsposedBundled: Boolean = false,
+    val lsposedVersion: String = "",
+    val lsposedSizeBytes: Long = 0L,
+    val auroraStoreBundled: Boolean = false,
+    val auroraStoreVersion: String = "",
+    val auroraStoreAssetUri: String = "",
+    val auroraStoreSizeBytes: Long = 0L,
+) {
+    fun gappsFor(apiLevel: Int): BundledGappsInfo? = gappsByApi[apiLevel]
+}
+
 /**
  * Single orchestration facade encapsulating the concrete container engine (`:engine:wayondroid`),
  * zero-fingerprint guest HAL provisioner (`:engine:guest-hals`), Android host hardware drivers &
@@ -156,6 +179,7 @@ class OpenDroidRuntime(
                     environment = hostProfileReader.resolveFor(instState.environmentProfile),
                     googleServicesEnabled = instState.systemAddons.googleServicesEnabled,
                     gappsArchivePath = instState.systemAddons.gappsArchivePath,
+                    lsposedEnabled = instState.systemAddons.lsposedEnabled,
                 )
             },
         )
@@ -316,6 +340,121 @@ class OpenDroidRuntime(
     fun hasGmsPresent(instanceId: String): Boolean =
         GappsOverlayInstaller.hasGmsInRootfs(File(instancesDir, instanceId))
 
+    val bundledAddons: BundledAddonsInfo by lazy { loadBundledAddonsInfo() }
+
+    fun hasBundledGapps(apiLevel: Int): Boolean = bundledAddons.gappsFor(apiLevel) != null
+
+    fun isValidBundledGappsUri(uri: String, apiLevel: Int): Boolean {
+        val expected = bundledAddons.gappsFor(apiLevel)?.assetUri ?: return false
+        return uri == expected
+    }
+
+    private fun loadBundledAddonsInfo(): BundledAddonsInfo {
+        val gappsMap = linkedMapOf<Int, BundledGappsInfo>()
+        var lsposedBundled = false
+        var lsposedVersion = "Vector v2.2"
+        var lsposedSize = 0L
+        var auroraBundled = false
+        var auroraVersion = "4.8.6"
+        var auroraUri = ""
+        var auroraSize = 0L
+
+        val manifestText = runCatching {
+            appContext.assets.open("addons/manifest.json").bufferedReader(Charsets.UTF_8).use { it.readText() }
+        }.getOrNull()
+        if (!manifestText.isNullOrBlank()) {
+            runCatching {
+                val root = org.json.JSONObject(manifestText)
+                val gappsArr = root.optJSONArray("gapps")
+                if (gappsArr != null) {
+                    for (i in 0 until gappsArr.length()) {
+                        val obj = gappsArr.getJSONObject(i)
+                        val api = obj.optInt("apiLevel", -1)
+                        val path = obj.optString("assetPath", "")
+                        if (api > 0 && path.isNotBlank() && assetExists(path)) {
+                            gappsMap[api] = BundledGappsInfo(
+                                apiLevel = api,
+                                androidVersion = obj.optString("androidVersion", (api - 20).toString()),
+                                title = obj.optString("title", "Google Play 核心包 · Android ${api - 20}"),
+                                assetPath = path,
+                                sizeBytes = obj.optLong("sizeBytes", 0L),
+                            )
+                        }
+                    }
+                }
+                val lsp = root.optJSONObject("lsposed")
+                if (lsp != null && assetExists(LSPOSED_DAEMON_ASSET) && assetExists(LSPOSED_ZYGISK_ASSET)) {
+                    lsposedBundled = true
+                    val rawVer = lsp.optString("version", "v2.2").substringBefore(" (").trim()
+                    lsposedVersion = if (rawVer.startsWith("Vector", ignoreCase = true)) rawVer else "Vector $rawVer"
+                    lsposedSize = lsp.optLong("totalBytes", 0L)
+                }
+                val appsArr = root.optJSONArray("apps")
+                if (appsArr != null) {
+                    for (i in 0 until appsArr.length()) {
+                        val obj = appsArr.getJSONObject(i)
+                        if (obj.optString("id") == "app_aurora_store") {
+                            val path = obj.optString("assetPath", AURORA_ASSET_PATH)
+                            if (assetExists(path)) {
+                                auroraBundled = true
+                                auroraVersion = obj.optString("version", "4.8.6")
+                                auroraUri = "${GappsOverlayInstaller.ASSET_URI_PREFIX}$path"
+                                auroraSize = obj.optLong("sizeBytes", 0L)
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            // Direct asset probing fallback if manifest.json is absent.
+            for (api in listOf(33, 36)) {
+                val path = GappsOverlayInstaller.bundledAssetPathFor(api)
+                if (assetExists(path)) {
+                    gappsMap[api] = BundledGappsInfo(
+                        apiLevel = api,
+                        androidVersion = (api - 20).toString(),
+                        title = "Google Play 核心包 · Android ${api - 20}",
+                        assetPath = path,
+                        sizeBytes = 0L,
+                    )
+                }
+            }
+            lsposedBundled = assetExists(LSPOSED_DAEMON_ASSET) && assetExists(LSPOSED_ZYGISK_ASSET)
+            if (assetExists(AURORA_ASSET_PATH)) {
+                auroraBundled = true
+                auroraUri = "${GappsOverlayInstaller.ASSET_URI_PREFIX}$AURORA_ASSET_PATH"
+            }
+        }
+        return BundledAddonsInfo(
+            gappsByApi = gappsMap,
+            lsposedBundled = lsposedBundled,
+            lsposedVersion = lsposedVersion,
+            lsposedSizeBytes = lsposedSize,
+            auroraStoreBundled = auroraBundled,
+            auroraStoreVersion = auroraVersion,
+            auroraStoreAssetUri = auroraUri,
+            auroraStoreSizeBytes = auroraSize,
+        )
+    }
+
+    private fun assetExists(assetPath: String): Boolean =
+        runCatching { appContext.assets.open(assetPath).use { true } }.getOrDefault(false)
+
+    private fun stageAssetToTempFile(assetPath: String, prefix: String): File? {
+        val tmp = File(appContext.cacheDir, "$prefix-${System.nanoTime()}.apk")
+        return try {
+            appContext.assets.open(assetPath).use { input ->
+                tmp.outputStream().buffered(256 * 1024).use { output ->
+                    input.copyTo(output, bufferSize = 256 * 1024)
+                }
+            }
+            tmp
+        } catch (_: Exception) {
+            tmp.delete()
+            null
+        }
+    }
+
     suspend fun syncGoogleServicesLive(instanceId: String, enabled: Boolean): Result<String> {
         val state = controller.observe(instanceId).value
         if (!state.isActive || !state.bootCompleted) {
@@ -377,8 +516,14 @@ class OpenDroidRuntime(
         if (hasGmsPresent(instanceId)) {
             runCatching { syncGoogleServicesLive(instanceId, addons.googleServicesEnabled) }
         }
-        val presetPaths = addons.autoInstallApkPaths
-        if (presetPaths.isEmpty()) return
+
+        val pendingPaths = buildList {
+            if (addons.lsposedEnabled && assetExists(LSPOSED_MANAGER_ASSET)) {
+                add("${GappsOverlayInstaller.ASSET_URI_PREFIX}$LSPOSED_MANAGER_ASSET")
+            }
+            addAll(addons.autoInstallApkPaths)
+        }
+        if (pendingPaths.isEmpty()) return
 
         val installed = runCatching {
             val res = controller.execInGuest(instanceId, listOf("pm", "list", "packages", "-3"), timeoutMs = 15_000L)
@@ -389,19 +534,28 @@ class OpenDroidRuntime(
                 .toSet()
         }.getOrDefault(emptySet())
 
-        for (path in presetPaths) {
-            val apk = File(path)
-            if (!apk.isFile || !apk.canRead()) continue
-            val pkg = parseHostApkPackageName(apk)
-            if (pkg != null && pkg in installed) continue
-            controller.submit(
-                InstanceCommand.InstallApk(
-                    operationId = "autoinstall-${System.nanoTime()}",
-                    instanceId = instanceId,
-                    apkPath = apk.absolutePath,
-                    expectedPackageName = pkg,
-                ),
-            )
+        for (rawPath in pendingPaths) {
+            var tempStaged: File? = null
+            try {
+                val apk = if (rawPath.startsWith(GappsOverlayInstaller.ASSET_URI_PREFIX)) {
+                    val assetRel = rawPath.removePrefix(GappsOverlayInstaller.ASSET_URI_PREFIX)
+                    stageAssetToTempFile(assetRel, "bundled-apk")?.also { tempStaged = it } ?: continue
+                } else {
+                    File(rawPath).takeIf { it.isFile && it.canRead() } ?: continue
+                }
+                val pkg = parseHostApkPackageName(apk)
+                if (pkg != null && pkg in installed) continue
+                controller.submit(
+                    InstanceCommand.InstallApk(
+                        operationId = "autoinstall-${System.nanoTime()}",
+                        instanceId = instanceId,
+                        apkPath = apk.absolutePath,
+                        expectedPackageName = pkg,
+                    ),
+                )
+            } finally {
+                tempStaged?.delete()
+            }
         }
     }
 
@@ -417,6 +571,11 @@ class OpenDroidRuntime(
     }.getOrNull()
 
     companion object {
+        const val LSPOSED_DAEMON_ASSET = "addons/lsposed/daemon.apk"
+        const val LSPOSED_MANAGER_ASSET = "addons/lsposed/manager.apk"
+        const val LSPOSED_ZYGISK_ASSET = "addons/lsposed/libvector_zygisk.so"
+        const val AURORA_ASSET_PATH = "addons/apps/AuroraStore.apk"
+
         private val GMS_PACKAGES = listOf(
             "com.google.android.gsf",
             "com.google.android.gsf.login",

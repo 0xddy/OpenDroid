@@ -45,6 +45,7 @@ data class BootTimings(
 data class SystemAddonsConfig(
     val googleServicesEnabled: Boolean = false,
     val gappsArchivePath: String = "",
+    val lsposedEnabled: Boolean = false,
     val keepAliveScreenOff: Boolean = false,
     val autoInstallApkPaths: List<String> = emptyList(),
 )
