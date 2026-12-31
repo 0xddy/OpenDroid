@@ -168,14 +168,14 @@ internal fun ResourcesScreen(
                 }
             }
 
-            // Section 2: APK-Bundled Offline Add-ons (Zero Remote Download)
-            ExpressiveSectionHeader("APK 内置离线组件")
+            // Section 2: System Components
+            ExpressiveSectionHeader("系统组件")
             ExpressiveTileGroup {
                 tile {
                     BundledOfflineRow(
                         icon = OpenDroidIcons.RootHash,
-                        title = "容器 Root (su)",
-                        subtitle = "按应用授权 · 仅限容器内生效",
+                        title = "Root (su)",
+                        subtitle = "按应用授权 · 仅限虚拟机内",
                     )
                 }
                 if (bundled.lsposedBundled) {
@@ -183,7 +183,7 @@ internal fun ResourcesScreen(
                         BundledOfflineRow(
                             icon = OpenDroidIcons.LSPosedHook,
                             title = "LSPosed (${bundled.lsposedVersion})",
-                            subtitle = "免 Magisk Zygote 注入 · 支持 Android 13–17",
+                            subtitle = "Xposed 框架 · Android 13–17",
                         )
                     }
                 }
@@ -192,7 +192,7 @@ internal fun ResourcesScreen(
                         BundledOfflineRow(
                             icon = OpenDroidIcons.GooglePlay,
                             title = gapps.title,
-                            subtitle = "${formatBytes(gapps.sizeBytes)} · Play 商店 · Play 服务 · GSF",
+                            subtitle = "Play 商店 · Play 服务 · GSF",
                         )
                     }
                 }
@@ -201,7 +201,7 @@ internal fun ResourcesScreen(
                         BundledOfflineRow(
                             icon = OpenDroidIcons.InstallApk,
                             title = "Aurora Store (v${bundled.auroraStoreVersion})",
-                            subtitle = "${formatBytes(bundled.auroraStoreSizeBytes)} · 免登录开源应用市场",
+                            subtitle = "免登录开源应用市场",
                         )
                     }
                 }
@@ -221,7 +221,7 @@ internal fun ResourcesScreen(
                         ExpressiveActionRow(
                             icon = OpenDroidIcons.PackageZip,
                             title = "导入自定义 GApps ZIP",
-                            subtitle = "Android 13 / 16 已内置，其他版本可在此导入",
+                            subtitle = "按需覆盖默认 Google 服务包",
                             enabled = !isImportingAddon,
                             onClick = { pickGapps.launch(arrayOf("application/zip", "*/*")) },
                         )
@@ -378,7 +378,7 @@ private fun BundledOfflineRow(
             )
         }
         Text(
-            text = "已内置",
+            text = "已就绪",
             style = MaterialTheme.typography.labelMedium,
             fontWeight = FontWeight.SemiBold,
             color = semantics.running,

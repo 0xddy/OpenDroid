@@ -681,11 +681,9 @@ private fun QuickCreateContent(
     // Show matched ROM status or inline local .vrom import when no ROM is cached for the selected version.
     if (resolvedRom != null) {
         val activeServices = buildList {
-            if (selectedTemplate.gmsEnabled) {
-                add(if (bundledAddons.gappsFor(selectedApiLevel) != null) "GMS 离线内置" else "GMS")
-            }
-            if (selectedTemplate.rootEnabled) add("Root 内置")
-            if (selectedTemplate.lsposedEnabled && bundledAddons.lsposedBundled) add("LSPosed 离线内置")
+            if (selectedTemplate.gmsEnabled) add("GMS")
+            if (selectedTemplate.rootEnabled) add("Root")
+            if (selectedTemplate.lsposedEnabled && bundledAddons.lsposedBundled) add("LSPosed")
         }
         Surface(
             shape = RoundedCornerShape(20.dp),
@@ -1043,18 +1041,17 @@ private fun StandardStepInitialServices(
         }
     }
 
-    ExpressiveSectionHeader("初始功能服务（APK 内置离线）")
+    ExpressiveSectionHeader("初始服务")
     ExpressiveTileGroup {
         tile {
             val gmsSub = when {
-                romIncludesGms -> "镜像已内置 · Play 商店与服务"
-                bundledGms != null -> "已内置离线包（${formatBytes(bundledGms.sizeBytes)}）· 免下载"
-                hasLocalGapps -> "已匹配本地扩展包 · 启动时自动注入"
-                else -> "暂未内置 API $apiLevel 包，可在资源页导入本地 ZIP"
+                romIncludesGms || bundledGms != null -> "Play 商店与服务"
+                hasLocalGapps -> "使用本地 GApps 包"
+                else -> "需导入 API $apiLevel 本地 GApps 包"
             }
             ExpressiveToggleRow(
                 icon = OpenDroidIcons.GooglePlay,
-                title = "Google 服务 (GMS)",
+                title = "Google 服务",
                 subtitle = gmsSub,
                 checked = gmsEnabled && gmsAvailable,
                 enabled = gmsAvailable,
@@ -1064,21 +1061,21 @@ private fun StandardStepInitialServices(
         tile {
             ExpressiveToggleRow(
                 icon = OpenDroidIcons.RootHash,
-                title = "容器 Root (su)",
-                subtitle = "已内置离线 · 按应用授权，仅限本虚拟机",
+                title = "Root (su)",
+                subtitle = "仅限本虚拟机",
                 checked = rootEnabled,
                 onCheckedChange = onRootChange,
             )
         }
         tile {
             val lspSub = if (bundledAddons.lsposedBundled) {
-                "已内置离线（${bundledAddons.lsposedVersion}）· 免 Magisk 注入"
+                "${bundledAddons.lsposedVersion} · Xposed 模块"
             } else {
-                "当前构建未包含 LSPosed 资产"
+                "当前版本不可用"
             }
             ExpressiveToggleRow(
                 icon = OpenDroidIcons.LSPosedHook,
-                title = "LSPosed (Vector)",
+                title = "LSPosed",
                 subtitle = lspSub,
                 checked = lsposedEnabled && bundledAddons.lsposedBundled,
                 enabled = bundledAddons.lsposedBundled,
@@ -1087,13 +1084,13 @@ private fun StandardStepInitialServices(
         }
         tile {
             val auroraSub = if (bundledAddons.auroraStoreBundled) {
-                "已内置离线（v${bundledAddons.auroraStoreVersion}）· 免登录应用市场"
+                "免登录开源应用市场"
             } else {
-                "当前构建未包含 Aurora Store"
+                "当前版本不可用"
             }
             ExpressiveToggleRow(
                 icon = OpenDroidIcons.InstallApk,
-                title = "预装 Aurora Store",
+                title = "Aurora Store",
                 subtitle = auroraSub,
                 checked = auroraStoreEnabled && bundledAddons.auroraStoreBundled,
                 enabled = bundledAddons.auroraStoreBundled,
@@ -1154,9 +1151,8 @@ private fun AndroidVersionRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            val gmsTag = if (choice.bundledGmsAvailable) " · 内置 GMS" else ""
             Text(
-                text = "${choice.subtitle}$gmsTag",
+                text = choice.subtitle,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,

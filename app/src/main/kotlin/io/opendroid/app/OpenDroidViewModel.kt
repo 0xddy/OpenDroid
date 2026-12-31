@@ -638,7 +638,7 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
         }
         runtime.scope.launch(Dispatchers.IO) {
             _isInstallingApk.value = true
-            _bannerMessage.value = "正在从离线内置包安装 Aurora Store…"
+            _bannerMessage.value = "正在安装 Aurora Store…"
             val staged = File(app.cacheDir, "aurora-${System.nanoTime()}.apk")
             try {
                 app.assets.open(io.opendroid.runtime.OpenDroidRuntime.AURORA_ASSET_PATH).use { input ->

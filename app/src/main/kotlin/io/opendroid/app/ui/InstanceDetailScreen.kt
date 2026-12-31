@@ -199,9 +199,9 @@ internal fun InstanceDetailScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         if (hasGmsInRootfs) {
-                            "已检测到 Google 服务，可切换内置离线包或本地扩展包。"
+                            "已启用 Google 服务，可切换扩展包。"
                         } else {
-                            "仅可使用与本机镜像（API $apiLevel）匹配的 ARM64 扩展包。"
+                            "仅支持匹配 API $apiLevel 的 ARM64 扩展包。"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -230,12 +230,12 @@ internal fun InstanceDetailScreen(
                             Column(modifier = Modifier.fillMaxWidth()) {
                                 val prefix = if (selected) "✓ " else ""
                                 Text(
-                                    "$prefix${bundledGms.title} · 已内置",
+                                    "$prefix${bundledGms.title}",
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
-                                    "APK 离线内置（${formatBytes(bundledGms.sizeBytes)}）· 免下载",
+                                    "Play 商店 · Play 服务 · GSF",
                                     style = MaterialTheme.typography.bodySmall,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -609,7 +609,7 @@ private fun SystemAndEnvTab(
     val apiLevel = state.metadata?.apiLevel
     val bundledGms = apiLevel?.let { vm.bundledAddons.gappsFor(it) }
     val gappsLabel = when {
-        addons.gappsArchivePath.startsWith("asset://") -> bundledGms?.title ?: "APK 内置离线包"
+        addons.gappsArchivePath.startsWith("asset://") -> "Google Play 核心包"
         addons.gappsArchivePath.isNotBlank() -> File(addons.gappsArchivePath).name
         else -> null
     }
@@ -691,8 +691,8 @@ private fun SystemAndEnvTab(
         tile {
             ExpressiveToggleRow(
                 icon = OpenDroidIcons.RootHash,
-                title = "容器 Root (su)",
-                subtitle = "已内置离线 · 仅限本虚拟机",
+                title = "Root (su)",
+                subtitle = "仅限本虚拟机",
                 checked = state.containerRootEnabled,
                 enabled = state.status != InstanceStatus.INCOMPATIBLE,
                 onCheckedChange = { vm.setContainerRoot(instanceId, it) },
@@ -700,13 +700,13 @@ private fun SystemAndEnvTab(
         }
         tile {
             val lspSub = if (vm.bundledAddons.lsposedBundled) {
-                "已内置离线（${vm.bundledAddons.lsposedVersion}）· Zygote 注入"
+                "${vm.bundledAddons.lsposedVersion} · Xposed 模块"
             } else {
-                "当前构建未包含 LSPosed 资产"
+                "当前版本不可用"
             }
             ExpressiveToggleRow(
                 icon = OpenDroidIcons.LSPosedHook,
-                title = "LSPosed (Vector)",
+                title = "LSPosed",
                 subtitle = lspSub,
                 checked = addons.lsposedEnabled && vm.bundledAddons.lsposedBundled,
                 enabled = state.status != InstanceStatus.INCOMPATIBLE && vm.bundledAddons.lsposedBundled,
@@ -715,14 +715,12 @@ private fun SystemAndEnvTab(
         }
         tile {
             val gmsSub = when {
-                gappsLabel != null && addons.googleServicesEnabled -> "$gappsLabel · 免下载"
-                hasGmsInRootfs -> "镜像内置 · Play 商店与服务"
-                bundledGms != null -> "APK 已内置离线（${formatBytes(bundledGms.sizeBytes)}）"
-                else -> "请从本地导入匹配版本的 GApps ZIP"
+                hasGmsInRootfs || bundledGms != null || addons.gappsArchivePath.isNotBlank() -> "Play 商店与服务"
+                else -> "请导入匹配版本的 GApps 压缩包"
             }
             ExpressiveToggleRow(
                 icon = OpenDroidIcons.GooglePlay,
-                title = "Google 服务 (GMS)",
+                title = "Google 服务",
                 subtitle = gmsSub,
                 checked = addons.googleServicesEnabled,
                 enabled = state.status != InstanceStatus.INCOMPATIBLE && (hasGmsInRootfs || bundledGms != null || addons.gappsArchivePath.isNotBlank()),
@@ -739,7 +737,7 @@ private fun SystemAndEnvTab(
             ExpressiveActionRow(
                 icon = OpenDroidIcons.PackageZip,
                 title = "GApps 扩展包",
-                subtitle = gappsLabel ?: if (hasGmsInRootfs) "镜像内置 GMS" else if (bundledGms != null) "已内置离线核心包，也可导入其他 ZIP" else "导入本地匹配 ZIP",
+                subtitle = gappsLabel ?: if (hasGmsInRootfs) "镜像自带 GMS" else if (bundledGms != null) "默认核心包 · 支持替换本地 ZIP" else "导入本地 ZIP",
                 onClick = onShowGappsPicker,
             )
         }
@@ -882,7 +880,7 @@ private fun AppsManagementTab(
     val semantics = OpenDroidSemantics.current
     val ready = state.isActive && state.bootCompleted
 
-    ExpressiveSectionHeader("离线内置应用")
+    ExpressiveSectionHeader("推荐应用")
     ExpressiveTileGroup {
         if (vm.bundledAddons.auroraStoreBundled) {
             tile {
@@ -902,9 +900,9 @@ private fun AppsManagementTab(
                         modifier = Modifier.size(22.dp),
                     )
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Aurora Store（免登录谷歌市场）", style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("Aurora Store", style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(
-                            "APK 已内置离线（v${vm.bundledAddons.auroraStoreVersion}）· 无需远程下载",
+                            "免登录开源应用市场 · v${vm.bundledAddons.auroraStoreVersion}",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,

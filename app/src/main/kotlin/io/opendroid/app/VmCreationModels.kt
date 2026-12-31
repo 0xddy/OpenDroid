@@ -52,7 +52,7 @@ object VmQuickTemplates {
         VmQuickTemplate(
             id = ID_CLEAN,
             title = "标准纯净",
-            subtitle = "轻量化系统，与宿主环境一致",
+            subtitle = "轻量化系统，与宿主一致",
             tags = listOf("纯净", "2 GB"),
             defaultNamePrefix = "Android",
             defaultPresetId = DeviceEnvironmentProfile.PRESET_HOST,
@@ -66,7 +66,7 @@ object VmQuickTemplates {
         VmQuickTemplate(
             id = ID_GOOGLE,
             title = "Google 生态",
-            subtitle = "内置离线 Play 商店与 Google 服务",
+            subtitle = "Play 商店与服务",
             tags = listOf("GMS", "4 GB"),
             defaultNamePrefix = "Google",
             defaultPresetId = DeviceEnvironmentProfile.PRESET_HOST,
@@ -94,7 +94,7 @@ object VmQuickTemplates {
         VmQuickTemplate(
             id = ID_DEV_XPOSED,
             title = "极客调试",
-            subtitle = "容器 Root + 离线 LSPosed",
+            subtitle = "Root 与 LSPosed",
             tags = listOf("Root", "LSPosed"),
             defaultNamePrefix = "Dev",
             defaultPresetId = DeviceEnvironmentProfile.PRESET_HOST,
@@ -163,10 +163,10 @@ object VmVersionCatalog {
             val matchingBuiltIn = builtInRoms.filter { it.spec.apiLevel == api }
             val supports16k = api >= 35 || matchingLocal.any { 16384 in it.pageSizes }
             val subtitle = when (api) {
-                36 -> "API 36 · 支持 4K / 16K 页"
-                33 -> "API 33 · 稳定基线 · 仅 4K 页"
-                37 -> "API 37 · 前沿版本 · 支持 4K / 16K 页"
-                35 -> "API 35 · 支持 4K / 16K 页"
+                36 -> "API 36 · 4K / 16K 页"
+                33 -> "API 33 · 仅 4K 页"
+                37 -> "API 37 · 4K / 16K 页"
+                35 -> "API 35 · 4K / 16K 页"
                 else -> "API $api"
             }
             AndroidVersionChoice(
