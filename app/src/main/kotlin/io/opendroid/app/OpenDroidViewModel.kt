@@ -9,7 +9,6 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
-import android.provider.OpenableColumns
 import android.util.DisplayMetrics
 import android.view.WindowManager
 import androidx.core.content.ContextCompat
@@ -69,8 +68,7 @@ sealed interface VromPreviewState {
         val deleteStagedAfterUse: Boolean,
     ) : VromPreviewState {
         val includesGapps: Boolean
-            get() = listOf(inspection.fileName, inspection.manifest.displayName, inspection.manifest.description)
-                .any { it.contains("gapps", ignoreCase = true) }
+            get() = inspection.manifest.hasGappsHint(inspection.fileName)
     }
 
     data class Invalid(
@@ -220,64 +218,37 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun refreshLocalFiles() {
         viewModelScope.launch(Dispatchers.IO) {
-            val foundVroms = linkedSetOf<File>()
-            val foundApks = linkedSetOf<File>()
-            val vromDirs = listOfNotNull(
-                app.vromsDir,
-                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-            )
-            for (dir in vromDirs) {
-                dir.listFiles { f -> f.isFile && f.name.endsWith(".vrom", ignoreCase = true) }
-                    .orEmpty()
-                    .forEach { foundVroms.add(it) }
+            val downloadsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+            val downloads = downloadsDir?.listFiles().orEmpty().asList()
+            val sortedVroms = app.vromsDir.libraryFiles("vrom", downloads)
+            val apks = app.apksDir.libraryFiles("apk", downloads)
+            val gapps = app.gappsDir.libraryFiles("zip", downloads) {
+                it.name.contains("gapps", ignoreCase = true) || it.name.contains("gms", ignoreCase = true)
             }
-            val apkDirs = listOfNotNull(
-                app.apksDir,
-                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-            )
-            for (dir in apkDirs) {
-                dir.listFiles { f -> f.isFile && f.name.endsWith(".apk", ignoreCase = true) }
-                    .orEmpty()
-                    .forEach { foundApks.add(it) }
-            }
-            val foundGapps = linkedSetOf<File>()
-            val gappsDirs = listOfNotNull(
-                app.gappsDir,
-                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-            )
-            for (dir in gappsDirs) {
-                dir.listFiles { f ->
-                    f.isFile && f.name.endsWith(".zip", ignoreCase = true) &&
-                        (dir == app.gappsDir || f.name.contains("gapps", ignoreCase = true) || f.name.contains("gms", ignoreCase = true))
-                }
-                    .orEmpty()
-                    .forEach { foundGapps.add(it) }
-            }
-            val sortedVroms = foundVroms.sortedBy { it.name }
             _localVroms.value = sortedVroms
             _localVromEntries.value = sortedVroms.map { file ->
                 LocalVromEntry(file = file, manifest = DefaultImageManager.peekManifest(file))
             }
-            _localApks.value = foundApks.sortedBy { it.name }
-            _localGapps.value = foundGapps.sortedBy { it.name }.map { file ->
+            _localApks.value = apks
+            _localGapps.value = gapps.map { file ->
                 LocalGappsEntry(file = file, summary = runtime.inspectGappsArchive(file))
             }
             _builtInRoms.value = BuiltInRomCatalog.entries.map { spec ->
                 BuiltInRomStatus(
                     spec = spec,
-                    cachedFile = BuiltInRomCatalog.findCachedFile(spec, vromDirs),
+                    cachedFile = BuiltInRomCatalog.findCachedFile(spec, listOfNotNull(app.vromsDir, downloadsDir)),
                 )
             }
             _builtInGapps.value = BuiltInRomCatalog.builtInGappsPackages.map { spec ->
                 BuiltInRomStatus(
                     spec = spec,
-                    cachedFile = BuiltInRomCatalog.findCachedAddonFile(spec, gappsDirs),
+                    cachedFile = BuiltInRomCatalog.findCachedAddonFile(spec, listOfNotNull(app.gappsDir, downloadsDir)),
                 )
             }
             _builtInApps.value = BuiltInRomCatalog.builtInPresetApps.map { spec ->
                 BuiltInRomStatus(
                     spec = spec,
-                    cachedFile = BuiltInRomCatalog.findCachedAddonFile(spec, apkDirs),
+                    cachedFile = BuiltInRomCatalog.findCachedAddonFile(spec, listOfNotNull(app.apksDir, downloadsDir)),
                 )
             }
         }
@@ -321,7 +292,7 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
         cleanupCurrentPreviewTemp()
         _vromPreview.value = VromPreviewState.Inspecting("正在读取所选镜像…")
         previewJob = viewModelScope.launch(Dispatchers.IO) {
-            val displayName = queryDisplayName(uri) ?: "已选镜像.vrom"
+            val displayName = app.contentResolver.displayNameOf(uri) ?: "已选镜像.vrom"
             withContext(Dispatchers.Main) {
                 if (previewGeneration.get() == gen) {
                     _vromPreview.value = VromPreviewState.Inspecting(displayName)
@@ -330,18 +301,7 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
             val stagedFile = File(app.cacheDir, "preview-$gen-${System.currentTimeMillis()}.vrom")
             var handedOffToState = false
             try {
-                app.contentResolver.openInputStream(uri)?.use { input ->
-                    stagedFile.outputStream().buffered(256 * 1024).use { output ->
-                        val buf = ByteArray(256 * 1024)
-                        while (true) {
-                            ensureActive()
-                            val n = input.read(buf)
-                            if (n < 0) break
-                            if (n > 0) output.write(buf, 0, n)
-                        }
-                        output.flush()
-                    }
-                } ?: throw IllegalStateException("无法打开所选镜像文件")
+                app.contentResolver.copyDocumentTo(uri, stagedFile, "无法打开所选镜像文件")
 
                 ensureActive()
                 val result = controller.inspectImage(stagedFile)
@@ -457,7 +417,7 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
         val variant = if (options.googleServicesEnabled && !status.spec.includesGoogleServices && !hasBundled) {
             _builtInRoms.value.firstOrNull {
                 it.spec.includesGoogleServices && it.spec.apiLevel == status.spec.apiLevel &&
-                    compatibility.value.pageSizeBytes in it.spec.pageSizes && (it.isReadyLocally || !status.isReadyLocally)
+                    it.supportsPageSize(compatibility.value.pageSizeBytes) && (it.isReadyLocally || !status.isReadyLocally)
             }
         } else {
             null
@@ -647,7 +607,7 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
                     }
                 }
                 val expectedRunId = controller.observe(instanceId).value.activeRunId
-                val expectedPkg = parseApkPackageName(staged)
+                val expectedPkg = app.packageManager.archivePackageName(staged)
                 val receipt = controller.submit(
                     InstanceCommand.InstallApk(
                         operationId = "install-aurora-${System.nanoTime()}",
@@ -698,7 +658,7 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
                     onSuccess = { file ->
                         _romDownload.value = null
                         refreshLocalFiles()
-                        _bannerMessage.value = "镜像已就绪：${spec.title}"
+                        _bannerMessage.value = "镜像已就绪：${spec.fileName.removeSuffix(".vrom")}"
                         withContext(Dispatchers.Main) {
                             downloadJob = null // onReady may start the matching GApps download.
                             onReady(file)
@@ -846,7 +806,7 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
         if (pendingLaunch == null || wireless.state.value.visible) return
         limitCheck?.cancel()
         limitCheck = viewModelScope.launch {
-            val result = withContext(Dispatchers.IO) { readProcessLimit(app) }
+            val result = withContext(Dispatchers.IO) { app.readProcessLimit() }
             if (result == ProcessLimit.UNRESTRICTED) {
                 completeLaunchCheck(true)
             } else {
@@ -968,13 +928,9 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
             _bannerMessage.value = "正在读取并安装 APK 到容器…"
             val stagedApk = File(app.cacheDir, "picked-${System.currentTimeMillis()}.apk")
             try {
-                app.contentResolver.openInputStream(uri)?.use { input ->
-                    stagedApk.outputStream().buffered(256 * 1024).use { output ->
-                        input.copyTo(output, bufferSize = 256 * 1024)
-                    }
-                } ?: throw IllegalStateException("无法读取所选 APK 文件")
+                app.contentResolver.copyDocumentTo(uri, stagedApk, "无法读取所选 APK 文件")
 
-                val expectedPkg = parseApkPackageName(stagedApk)
+                val expectedPkg = app.packageManager.archivePackageName(stagedApk)
                 val receipt = controller.submit(
                     InstanceCommand.InstallApk(
                         operationId = "install-uri-${System.nanoTime()}",
@@ -984,6 +940,8 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
                     ),
                 )
                 _bannerMessage.value = receipt.message
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _bannerMessage.value = "APK 安装失败：${e.message}"
             } finally {
@@ -999,7 +957,7 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
             _bannerMessage.value = "正在安装 ${apkFile.name} 到容器…"
             try {
                 val expectedRunId = controller.observe(instanceId).value.activeRunId
-                val expectedPkg = parseApkPackageName(apkFile)
+                val expectedPkg = app.packageManager.archivePackageName(apkFile)
                 val receipt = controller.submit(
                     InstanceCommand.InstallApk(
                         operationId = "install-local-${System.nanoTime()}",
@@ -1249,44 +1207,24 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch(Dispatchers.IO) {
             _isImportingAddon.value = true
             _bannerMessage.value = "正在校验并导入 Google 服务扩展包…"
-            val rawName = (queryDisplayName(uri) ?: "Gapps-${System.currentTimeMillis()}.zip")
-                .replace(Regex("[^A-Za-z0-9._-]"), "_")
-                .let { if (it.endsWith(".zip", ignoreCase = true)) it else "$it.zip" }
-            val dest = File(app.gappsDir, rawName)
-            val tmp = File(app.gappsDir, ".$rawName.tmp.${System.nanoTime()}")
             try {
-                app.contentResolver.openInputStream(uri)?.use { input ->
-                    tmp.outputStream().buffered(256 * 1024).use { output ->
-                        val buf = ByteArray(256 * 1024)
-                        while (true) {
-                            ensureActive()
-                            val n = input.read(buf)
-                            if (n < 0) break
-                            if (n > 0) output.write(buf, 0, n)
-                        }
-                        output.flush()
+                val name = app.contentResolver.displayNameOf(uri) ?: "Gapps-${System.currentTimeMillis()}.zip"
+                val dest = app.gappsDir.resolve(name.asLibraryFileName("zip"))
+                val info = dest.replaceFromStaging { staged ->
+                    app.contentResolver.copyDocumentTo(uri, staged, "无法读取所选 GApps 压缩包")
+                    val summary = runtime.inspectGappsArchive(staged)
+                    if (!summary.valid) {
+                        _bannerMessage.value = summary.reason
+                        return@launch
                     }
-                } ?: throw IllegalStateException("无法读取所选 GApps 压缩包")
-
-                val info = runtime.inspectGappsArchive(tmp)
-                if (!info.valid) {
-                    tmp.delete()
-                    _bannerMessage.value = info.reason
-                    return@launch
-                }
-                if (dest.exists()) dest.delete()
-                if (!tmp.renameTo(dest)) {
-                    tmp.copyTo(dest, overwrite = true)
-                    tmp.delete()
+                    summary
                 }
                 refreshLocalFiles()
                 _bannerMessage.value = "已导入 GApps 扩展包：${dest.name}（${info.apkCount} 个系统 APK，${info.permissionXmlCount} 项特权配置）"
                 withContext(Dispatchers.Main) { onImported(dest) }
             } catch (e: CancellationException) {
-                tmp.delete()
                 throw e
             } catch (e: Exception) {
-                tmp.delete()
                 _bannerMessage.value = "导入 GApps 扩展包失败：${e.message}"
             } finally {
                 _isImportingAddon.value = false
@@ -1298,38 +1236,18 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch(Dispatchers.IO) {
             _isImportingAddon.value = true
             _bannerMessage.value = "正在导入 APK 到预装应用库…"
-            val rawName = (queryDisplayName(uri) ?: "preset-${System.currentTimeMillis()}.apk")
-                .replace(Regex("[^A-Za-z0-9._-]"), "_")
-                .let { if (it.endsWith(".apk", ignoreCase = true)) it else "$it.apk" }
-            val dest = File(app.apksDir, rawName)
-            val tmp = File(app.apksDir, ".$rawName.tmp.${System.nanoTime()}")
             try {
-                app.contentResolver.openInputStream(uri)?.use { input ->
-                    tmp.outputStream().buffered(256 * 1024).use { output ->
-                        val buf = ByteArray(256 * 1024)
-                        while (true) {
-                            ensureActive()
-                            val n = input.read(buf)
-                            if (n < 0) break
-                            if (n > 0) output.write(buf, 0, n)
-                        }
-                        output.flush()
-                    }
-                } ?: throw IllegalStateException("无法读取所选 APK 文件")
-
-                if (dest.exists()) dest.delete()
-                if (!tmp.renameTo(dest)) {
-                    tmp.copyTo(dest, overwrite = true)
-                    tmp.delete()
+                val name = app.contentResolver.displayNameOf(uri) ?: "preset-${System.currentTimeMillis()}.apk"
+                val dest = app.apksDir.resolve(name.asLibraryFileName("apk"))
+                dest.replaceFromStaging { staged ->
+                    app.contentResolver.copyDocumentTo(uri, staged, "无法读取所选 APK 文件")
                 }
                 refreshLocalFiles()
                 _bannerMessage.value = "已添加到预装应用库：${dest.name}"
                 withContext(Dispatchers.Main) { onImported(dest) }
             } catch (e: CancellationException) {
-                tmp.delete()
                 throw e
             } catch (e: Exception) {
-                tmp.delete()
                 _bannerMessage.value = "导入 APK 失败：${e.message}"
             } finally {
                 _isImportingAddon.value = false
@@ -1448,27 +1366,6 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
                 _bannerMessage.value = "保存诊断报告失败：${e.message}"
             }
         }
-    }
-
-    private fun parseApkPackageName(apkFile: File): String? {
-        return runCatching {
-            val pm = app.packageManager
-            val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                pm.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.PackageInfoFlags.of(0L))
-            } else {
-                @Suppress("DEPRECATION")
-                pm.getPackageArchiveInfo(apkFile.absolutePath, 0)
-            }
-            info?.packageName
-        }.getOrNull()
-    }
-
-    private fun queryDisplayName(uri: Uri): String? {
-        return runCatching {
-            app.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
-                if (cursor.moveToFirst()) cursor.getString(0) else null
-            }
-        }.getOrNull()
     }
 
     private fun cleanupCurrentPreviewTemp() {

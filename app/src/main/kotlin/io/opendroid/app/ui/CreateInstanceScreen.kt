@@ -345,7 +345,7 @@ internal fun CreateInstanceScreen(
 
             romDownload?.let { dl ->
                 RomDownloadProgressCard(
-                    title = BuiltInRomCatalog.findById(dl.romId)?.title ?: "镜像",
+                    title = BuiltInRomCatalog.findById(dl.romId)?.fileName?.removeSuffix(".vrom") ?: "镜像",
                     downloadedBytes = dl.downloadedBytes,
                     totalBytes = dl.totalBytes,
                     fraction = dl.fraction,
@@ -980,11 +980,19 @@ private fun RomDownloadProgressCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("正在下载 $title", style = MaterialTheme.typography.titleSmall)
                 Text(
-                    "${(fraction * 100).toInt()}%",
+                    text = "正在下载 $title",
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f).padding(end = 12.dp),
+                )
+                Text(
+                    text = "${(fraction * 100).toInt()}%",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                    softWrap = false,
                 )
             }
             LinearProgressIndicator(
