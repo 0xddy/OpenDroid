@@ -41,7 +41,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        vm.recheckProcessLimit()
+        vm.recheckHostSetup()
     }
 
     override fun onStop() {

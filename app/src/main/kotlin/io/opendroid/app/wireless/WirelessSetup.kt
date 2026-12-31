@@ -63,9 +63,12 @@ internal class WirelessSetup(
         discover(AdbMdns.SERVICE_TYPE_TLS_CONNECT, false)
     }
 
+    // Disk access only. Do not start discovery or an ADB session during a launch check.
+    internal fun hasCurrentKernelInfo(): Boolean = files.isCurrent()
+
     private fun refreshFiles() {
         scope.launch {
-            val (valid, saved) = runInterruptible(Dispatchers.IO) { files.isCurrent() to files.canRestore }
+            val (valid, saved) = runInterruptible(Dispatchers.IO) { hasCurrentKernelInfo() to files.canRestore }
             mutable.value = state.value.copy(kernelCurrent = valid, canRestore = saved)
         }
     }

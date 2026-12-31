@@ -175,3 +175,17 @@ Android 13 的 12 张预建表中，10 张采用该镜像的 `netd_shared/netd.o
 5. `bash scripts/verify_all.sh` 通过。宿主 Debug 和未签名 Release 包内各 25 个 ELF 通过 16 KB 对齐检查，两版 Probe 均通过 `zipalign -c -P 16 4`。旧清单、加入模拟原生库两个反向用例均被构建检查拒绝。本机 `images/R14-soak/` 保存 APK、截图、逐次采样 CSV、日志摘录及 `SHA256SUMS`，未纳入 Git。
 
 **验证边界**　本轮覆盖模拟器上约 34 分钟的前台持续运行。未覆盖国产 ROM 真机、后台休眠或高内存压力。Waydroid 的软件渲染、DMA-BUF 和桌面集成通知仍存在。此次清单设置仅针对 Probe，其他无原生库的应用仍可能触发该系统日志。
+
+### R14 启动弹窗与系统通知
+
+**启动弹窗**　在 4 KB 的原实例上，导入宿主内核信息后仍出现“设备内部出现了问题”。启用 LSPosed 时，旧引擎检测到主 Zygote 已加载桥接库，跳过了内核信息读取库。VINTF 读到的内核 SELinux 策略版本为 0，低于要求的 30，宿主实际为 33。Wayondroid `8dbc6dc` 让两个库在主 Zygote 中同时生效。覆盖安装后重启原实例，保留数据和选项，收到 `BOOT_COMPLETED`，未复现弹窗。App 对 Android 16 及以上实例分别检查内核信息和子进程限制。
+
+**通知来源**　这份 LineageOS 23.0 的 `WayDroidService` 在启动完成时检查以下三项。4 KB 和 16 KB 测试机均发出相同通知。构建脚本只对 8 个叠加层二进制文件检查指定字符串，另行检查宿主清单。该结果不涵盖 ROM 的框架、资源和运行时通知。
+
+| 通知 | 本次观察 | 影响 |
+| --- | --- | --- |
+| Waydroid 整合功能失效 | 服务未取得 Waydroid 的 `UserMonitor` | Waydroid 桌面工具的集成功能不可用。OpenDroid 调用容器内的 `pm install`，两台测试机都成功安装、查询并打开 Probe。 |
+| Waydroid 正在无 GPU 加速模式下运行 | 原实例的 SurfaceFlinger 报告 ANGLE 使用 SwiftShader | 图形采用软件渲染，重负载下可能卡顿。 |
+| 缺少 DMA-BUF 支持 | 原宿主有 `/dev/dma_heap/system`，容器内不可见 | 部分视频缓冲区共享路径可能受限，尚未实测视频播放。 |
+
+**回归范围**　两台测试机均启用 Google 服务、Root、LSPosed 和熄屏运行，使用同一 Debug APK 首启并重启。两端均收到 `BOOT_COMPLETED`，未复现 VINTF 弹窗。16 KB 测试机记录到 Google 输入法在 `libjni_latinimegoogle.so` 初始化期间多次崩溃，数字健康首启时也因在解锁前访问凭据保护数据崩溃一次。这两项仍待处理。此次为启动回归，未重复上一轮长测。

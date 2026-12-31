@@ -97,7 +97,7 @@ fun OpenDroidRoot(
 
     val themeMode by vm.themeMode.collectAsStateWithLifecycle()
     val pendingRoot by vm.pendingRootApproval.collectAsStateWithLifecycle()
-    val processLimit by vm.processLimit.collectAsStateWithLifecycle()
+    val launchCheck by vm.launchCheck.collectAsStateWithLifecycle()
 
     BackHandler(
         enabled = when (val s = currentScreen) {
@@ -200,13 +200,13 @@ fun OpenDroidRoot(
         if (wireless.visible) {
             WirelessSetupDialog(vm.wireless, wireless) {
                 vm.wireless.close()
-                vm.recheckProcessLimit()
+                vm.recheckHostSetup()
             }
-        } else processLimit?.let { limit ->
+        } else launchCheck?.let { check ->
             HostProcessDialog(
-                limit = limit,
+                check = check,
                 onWireless = vm.wireless::show,
-                onRetry = vm::recheckProcessLimit,
+                onRetry = vm::recheckHostSetup,
                 onContinue = { vm.completeLaunchCheck(true) },
                 onCancel = {
                     vm.completeLaunchCheck(false)

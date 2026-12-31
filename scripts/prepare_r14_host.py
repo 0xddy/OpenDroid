@@ -78,6 +78,8 @@ class Host:
                 return
             if original != "absent" or current not in ("true", "1", "null"):
                 raise ValueError("unexpected setting or outstanding backup, refusing to overwrite")
+            # A fresh APK may never have requested Context.filesDir. --snapshot is optional.
+            self.private("mkdir -p files")
             self.write(BACKUP, current.encode())
             target = "false"
         self.shell(f"settings delete global {FLAG}" if target == "null"

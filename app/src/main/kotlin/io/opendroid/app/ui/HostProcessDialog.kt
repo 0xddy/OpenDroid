@@ -18,6 +18,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import io.opendroid.app.HostLaunchCheck
 import io.opendroid.app.PHANTOM_FLAG
 import io.opendroid.app.ProcessLimit
 
@@ -30,13 +31,15 @@ internal fun openDeveloperOptions(context: Context) {
 
 @Composable
 internal fun HostProcessDialog(
-    limit: ProcessLimit,
+    check: HostLaunchCheck,
     onWireless: () -> Unit,
     onRetry: () -> Unit,
     onContinue: () -> Unit,
     onCancel: () -> Unit,
 ) {
     val context = LocalContext.current
+    val needsLimit = check.limit != ProcessLimit.UNRESTRICTED
+    val canPair = Build.VERSION.SDK_INT >= 30
     val hasToggle = Build.VERSION.SDK_INT >= 34
     val command = "adb shell settings put global $PHANTOM_FLAG false"
     val copy = {
@@ -46,27 +49,37 @@ internal fun HostProcessDialog(
     }
     AlertDialog(
         onDismissRequest = onCancel,
-        title = { Text("启动前检查子进程限制") },
+        title = { Text(if (check.needsKernelInfo) "启动前检查宿主环境" else "启动前检查子进程限制") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
-                Text(when (limit) {
+                if (check.needsKernelInfo) {
+                    Text("缺少与本机匹配的内核信息，虚拟机启动时可能提示“设备内部出现了问题”。")
+                    if (canPair) {
+                        Text("请先停止运行中的虚拟机，再通过本机无线调试导入内核信息。")
+                    }
+                }
+                if (needsLimit) Text(when (check.limit) {
                     ProcessLimit.MONITORED -> "系统正在限制子进程，虚拟机可能在启动几分钟后被关闭。"
                     ProcessLimit.DEFAULT -> "系统使用默认的子进程限制。虚拟机运行时可能超过上限，被系统关闭。"
                     else -> "无法确认系统的子进程限制。如果限制已停用，可直接尝试启动。"
                 })
-                if (hasToggle) {
+                if (needsLimit && hasToggle) {
                     Text("打开开发者选项中的「停用子进程限制」。返回后会自动检查并继续启动。如果找不到该选项，可使用 ADB。")
                 }
-                TextButton(onClick = onWireless) { Text("无线调试 · 本机准备") }
-                Text("请先记下原设置。停用限制会影响宿主上的所有应用，ADB 设置会优先于开发者选项。")
-                TextButton(onClick = copy) { Text("复制 ADB 命令") }
-                Text(command, style = MaterialTheme.typography.bodySmall)
-                if (hasToggle) TextButton(onClick = onRetry) { Text("重新检查") }
+                if (needsLimit) {
+                    if (canPair) TextButton(onClick = onWireless) { Text("无线调试 · 本机准备") }
+                    Text("请先记下原设置。停用限制会影响宿主上的所有应用，ADB 设置会优先于开发者选项。")
+                    TextButton(onClick = copy) { Text("复制 ADB 命令") }
+                    Text(command, style = MaterialTheme.typography.bodySmall)
+                }
+                if (hasToggle || (!needsLimit && canPair)) TextButton(onClick = onRetry) { Text("重新检查") }
             }
         },
         confirmButton = {
-            Button(onClick = if (hasToggle) ({ openDeveloperOptions(context) }) else onRetry) {
-                Text(if (hasToggle) "开发者选项" else "重新检查")
+            when {
+                !needsLimit && canPair -> Button(onClick = onWireless) { Text("本机准备") }
+                needsLimit && hasToggle -> Button(onClick = { openDeveloperOptions(context) }) { Text("开发者选项") }
+                else -> Button(onClick = onRetry) { Text("重新检查") }
             }
         },
         dismissButton = {

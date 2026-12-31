@@ -145,7 +145,7 @@ done
 python3 scripts/verify_elf_alignment.py "$APP_APK" \
   --ndk-dir "$SDK_DIR/ndk/27.3.13750724" --required "${REQUIRED_GUEST_BINARIES[@]}"
 
-# Zero-fingerprint audit on all packaged guest ARM64 binaries
+# This string check covers the listed overlay binaries only. The ROM is separate.
 AUDIT_DIR="$(mktemp -d)"
 trap 'rm -rf "$AUDIT_DIR"' EXIT
 unzip -q "$APP_APK" "${REQUIRED_GUEST_BINARIES[@]}" -d "$AUDIT_DIR"
@@ -156,7 +156,8 @@ for bin in "${REQUIRED_GUEST_BINARIES[@]}"; do
     exit 1
   fi
 done
-echo "OK: All ${#REQUIRED_LIBS[@]} ARM64 native binaries and ${#REQUIRED_GUEST_ASSETS[@]} guest overlay assets packaged cleanly (0 container fingerprints in ${#REQUIRED_GUEST_BINARIES[@]} guest binaries)."
+echo "OK: Found ${#REQUIRED_LIBS[@]} required ARM64 libraries and ${#REQUIRED_GUEST_ASSETS[@]} guest overlay assets."
+echo "OK: Checked ${#REQUIRED_GUEST_BINARIES[@]} overlay binaries for selected strings. Guest ROM and runtime notifications are outside this check."
 
 AAPT2="$SDK_DIR/build-tools/36.0.0/aapt2"
 if [ -x "$AAPT2" ]; then
@@ -181,7 +182,7 @@ if [ -x "$AAPT2" ]; then
     echo "ERROR: Upstream Wayondroid/VineOS component leaked into merged AndroidManifest.xml" >&2
     exit 1
   fi
-  echo "OK: Merged AndroidManifest.xml belongs exclusively to io.opendroid.app with no upstream leaks."
+  echo "OK: Host manifest passed package, permission and component name checks."
 else
   echo "WARN: aapt2 not found at $AAPT2; skipped manifest dump check."
 fi

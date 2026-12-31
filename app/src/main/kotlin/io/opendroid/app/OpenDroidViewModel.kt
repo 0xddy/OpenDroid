@@ -827,30 +827,35 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
 
     internal val wireless = WirelessSetup(app, viewModelScope) { instances.value.any { it.isActive } }
 
-    private val _processLimit = MutableStateFlow<ProcessLimit?>(null)
-    internal val processLimit = _processLimit.asStateFlow()
-    private var pendingLaunch: (() -> Unit)? = null
-    private var limitCheck: Job? = null
+    private data class PendingLaunch(val instanceId: String, val run: () -> Unit)
+    private val _launchCheck = MutableStateFlow<HostLaunchCheck?>(null)
+    internal val launchCheck = _launchCheck.asStateFlow()
+    private var pendingLaunch: PendingLaunch? = null
+    private var checkJob: Job? = null
 
     // Check before starting any guest processes, including import and restart.
     // Keep a running instance alive until the user accepts a restart.
-    private fun checkBeforeLaunch(launch: () -> Unit) {
+    private fun checkBeforeLaunch(instanceId: String, launch: () -> Unit) {
         viewModelScope.launch {
             if (pendingLaunch != null) return@launch
-            pendingLaunch = launch
-            recheckProcessLimit()
+            pendingLaunch = PendingLaunch(instanceId, launch)
+            recheckHostSetup()
         }
     }
 
-    internal fun recheckProcessLimit() {
-        if (pendingLaunch == null || wireless.state.value.visible) return
-        limitCheck?.cancel()
-        limitCheck = viewModelScope.launch {
-            val result = withContext(Dispatchers.IO) { app.readProcessLimit() }
-            if (result == ProcessLimit.UNRESTRICTED) {
+    internal fun recheckHostSetup() {
+        val pending = pendingLaunch ?: return
+        if (wireless.state.value.visible) return
+        checkJob?.cancel()
+        checkJob = viewModelScope.launch {
+            val api = controller.observe(pending.instanceId).value.metadata?.apiLevel
+            val result = withContext(Dispatchers.IO) {
+                app.readProcessLimit().checkLaunch(api, wireless::hasCurrentKernelInfo)
+            }
+            if (result.ready) {
                 completeLaunchCheck(true)
             } else {
-                _processLimit.value = result
+                _launchCheck.value = result
             }
         }
     }
@@ -858,12 +863,12 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
     internal fun completeLaunchCheck(proceed: Boolean) {
         val action = pendingLaunch ?: return
         pendingLaunch = null
-        limitCheck?.cancel()
-        _processLimit.value = null
-        if (proceed) action()
+        checkJob?.cancel()
+        _launchCheck.value = null
+        if (proceed) action.run()
     }
 
-    fun startInstance(instanceId: String) = checkBeforeLaunch {
+    fun startInstance(instanceId: String) = checkBeforeLaunch(instanceId) {
         runtime.scope.launch(Dispatchers.IO) {
             val (w, h, dpi) = recommendedGuestDisplay()
             val receipt = controller.submit(
@@ -894,7 +899,7 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun restartInstance(instanceId: String, onRestarted: () -> Unit = {}) = checkBeforeLaunch {
+    fun restartInstance(instanceId: String, onRestarted: () -> Unit = {}) = checkBeforeLaunch(instanceId) {
         runtime.scope.launch(Dispatchers.IO) {
             val stopReceipt = controller.submit(
                 InstanceCommand.Stop(

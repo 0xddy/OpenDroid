@@ -2,7 +2,7 @@
 
 在未 Root 的 Android 手机上启动 Android 13 容器，提供独立宿主 APK、实例管理、权限策略与硬件共享框架。
 
-宿主已支持 ARM64 4 KB 和 16 KB 页检测。可导入 Android 13–17（API 33–37）镜像进行兼容性测试。Android 16 ARM64 模拟器已用同一份 LineageOS 23.0 镜像在两种页大小下进入容器桌面并运行 Probe，已知问题见[兼容性记录](docs/COMPATIBILITY.md#r14-lineageos-230-双页启动)。16 KB 宿主需要专门对齐的镜像，当前内置镜像均为 4 KB。
+宿主已支持 ARM64 4 KB 和 16 KB 页检测。可导入 Android 13–17（API 33–37）镜像进行兼容性测试。离线包中的 Android 13 镜像仅支持 4 KB。Android 16 ARM64 模拟器已用同一份 LineageOS 23.0 镜像在两种页大小下进入容器桌面并运行 Probe。该镜像保留 Waydroid 系统服务，详见[启动弹窗与系统通知](docs/COMPATIBILITY.md#r14-启动弹窗与系统通知)。
 
 - [产品需求文档](docs/OpenDroid-PRD.md)
 - [技术开发文档](docs/OpenDroid-DEV.md)
@@ -16,7 +16,7 @@
 - `app/` — 【应用模块】OpenDroid 宿主应用壳层（拆分后的中文 Jetpack Compose 页面、ViewModel、前台服务，不直接依赖具体容器引擎）
 - `engine/api/` — 【引擎契约】中立的 `ContainerEngine`、`HardwareBroker`、`BridgeWireProtocol` 接口与错误码（纯 Kotlin/JVM）
 - `engine/wayondroid/` — 【引擎实现】Wayondroid 引擎适配库（从锁定子模块暂存源码构建 11 个必需的 ARM64 原生组件，含 JNI 绑定和 APEX 启动辅助程序）
-- `engine/guest-hals/` — 【容器叠加层】`guest/` 7 个零特征容器端 AIDL HAL / `su` 构建与 `GuestOverlayProvisioner`、`GuestPackageIdentityResolver`
+- `engine/guest-hals/` — 【容器叠加层】容器端 AIDL HAL 和 `su` 构建与 `GuestOverlayProvisioner`、`GuestPackageIdentityResolver`
 - `engine/runtime/` — 【运行期门面】`OpenDroidRuntime` 与 `RootAuthorizationCoordinator`，统一编排引擎、叠加层、宿主桥接与实例控制
 - `core/instance-manager/` — `InstanceController`、`DeviceEnvironmentProfile`（默认镜像宿主 + 旗舰机型预设/自定义）、脱敏报告
 - `core/image-manager/` — `.vrom` 镜像校验、SHA-256 核对与安全解包
@@ -25,7 +25,7 @@
 - `guest/` — 容器端 C/C++ AIDL HAL（GNSS / 12 类全传感器 / Camera2 / Health / Vibrator / gralloc）与 `su` 源码
 - `third_party/wayondroid/` — Git Submodule，锁定至 `0xddy/wayondroid` 的已验证提交
 - `patches/wayondroid/` — Fork 补丁索引
-- `samples/probe/` — 容器持久化、零特征体检与全硬件标准 API 探针应用
+- `samples/probe/` — 通过标准 Android API 检查持久化、运行环境和硬件能力的测试应用
 - `scripts/` — 子模块校验、跨平台 NDK 构建与 ROM 打包脚本
 
 ## 初始化与构建
@@ -42,13 +42,15 @@ Android 12 及以上宿主启动前会检查子进程限制。若 ActivityManage
 
 ### 本机无线准备
 
+Android 16 及以上实例还会在启动前检查本机内核信息。即使已停用子进程限制，仍需单独导入内核信息。若虚拟机开机时提示“设备内部出现了问题”，请先确认已导入当前宿主的内核信息，再重启原实例。无需重建实例或关闭 LSPosed。
+
 Android 11 及以上可在设备上完成准备。先停止实例，连接可信 Wi-Fi 并启用系统开发者选项。配对会向 OpenDroid 授予本机 ADB 调试权限，请仅向自己发起的配对通知回复配对码。
 
-1. 在「关于 → 宿主环境 → 无线调试准备宿主」或启动提示的「无线调试 · 本机准备」进入。
+1. 在「关于 → 宿主环境 → 无线调试准备宿主」或启动提示的「本机准备」进入。
 2. 选择「发送配对通知并打开设置」，允许通知。在开发者选项打开「无线调试」，选择「使用配对码配对设备」。保持弹窗打开，下拉通知栏回复六位配对码。若设备无法自动发现端口，回复配对弹窗中的端口、一个空格和六位配对码。通知两分钟后失效。也可分屏打开设置和 OpenDroid，使用「分屏手动配对」。
 3. 返回 OpenDroid。若连接端口未自动填写，输入无线调试主页「IP 地址和端口」的端口。它与上一步的配对端口不同。
 4. 选择「导入内核信息」。如需「停用子进程限制」，单独点击并确认。此更改影响**宿主全部应用**，可能增加内存占用和耗电。只导入内核信息不会修改此设置。
-5. 完成后可关闭无线调试。点「完成」返回，启动提示会重新检查限制。内核升级后重新导入即可。已有配对可在下次打开无线调试时复用。
+5. 完成后可关闭无线调试。点「完成」返回，启动提示会重新检查内核信息和子进程限制。内核升级后请重新导入。已有配对可在下次打开无线调试时复用。
 
 清除数据或卸载前，请先停机，重新开启无线调试，在同一页面「恢复子进程原设置」。若希望撤销配对，可在系统无线调试的配对设备列表中移除 OpenDroid。关闭无线调试或移除配对都不会自动恢复子进程设置。
 

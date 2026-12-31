@@ -10,6 +10,7 @@ class TestHost(Host):
         self.value = value
         self.saved = None
         self.writes = []
+        self.files_ready = False
 
     def shell(self, command, data=b""):
         if command == f"settings get global {FLAG}":
@@ -24,6 +25,9 @@ class TestHost(Host):
         return b""
 
     def private(self, command, data=b""):
+        if command == "mkdir -p files":
+            self.files_ready = True
+            return b""
         if command.startswith("if test -f "):
             return self.saved or b"absent"
         if command == f"rm -f {BACKUP}":
@@ -32,7 +36,7 @@ class TestHost(Host):
         raise AssertionError(command)
 
     def write(self, path, data):
-        if path != BACKUP:
+        if not self.files_ready or path != BACKUP:
             raise AssertionError(path)
         self.saved = data
 
