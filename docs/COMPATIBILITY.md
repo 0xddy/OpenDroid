@@ -9,8 +9,8 @@
 | Android 16 ARM64 Emulator (`Topnode_Pixel9`) | `arm64-v8a` / 4 KB | Android 16 (API 36) | 软件渲染 (`SOFTWARE`) | `10fd8b4` | 研发基线已验 | M1/M2/M3 主路径已验；需关闭幻影进程限制；无头 macOS QEMU CoreAudio 麦克风需在真机复验 |
 | Android 16 AVD (`OpenDroid_API36_4K`) | `arm64-v8a` / 4 KB | Android 16 (API 36) | 软件渲染 | `10fd8b4` | 桌面及重启实测 | 仓库 `od13-compressed.vrom` 搭配 ColorOS 13 预设。默认子进程限制触发一次 exit=137，关闭限制后，同一实例又两次进入桌面并正常停机，未新增异常记录 |
 | Android 16 AVD (`OpenDroid_API36_16K`) | `arm64-v8a` / 16 KB | Android 16 (API 36) | 宿主 UI | `10fd8b4` | 宿主与拦截实测 | `google_apis_ps16k`，宿主冷启动通过。4 KB 镜像导入被拒绝，伪声明镜像在启动前被拦截 |
-| Android 16 AVD (`R14LOS23_Q4K`) | ARM64 / 4 KB | API 36.1，内核 6.12.38 | 软件渲染 | `14740cd` | 桌面、重启和 Probe 通过 | LineageOS 23.0，关闭宿主子进程限制，存在 HAL 告警 |
-| Android 16 AVD (`R14LOS23_16K`) | ARM64 / 16 KB | API 36，内核 6.6.66 | 软件渲染 | `14740cd` | 桌面、重启和 Probe 通过 | 同一 VROM，同样的宿主配置和已知问题 |
+| Android 16 AVD (`R14LOS23_Q4K`) | ARM64 / 4 KB | API 36.1，内核 6.12.38 | 软件渲染 | `9e45632` | 桌面、重启和 Probe 通过 | LineageOS 23.0，已准备内核数据并停用子进程限制 |
+| Android 16 AVD (`R14LOS23_16K`) | ARM64 / 16 KB | API 36，内核 6.6.66 | 软件渲染 | `9e45632` | 桌面、重启和 Probe 通过 | 同一 VROM 和配置，安装 Probe 时仍有对齐检查日志 |
 | Adreno 参考真机（候选） | `arm64-v8a` / 4 KB | Android 14–17 | Adreno / 待测 | `10fd8b4` | 待真机验证 | 需完成 R01–R11 与 20 次重启基准 |
 | Mali / Xclipse 参考真机（候选） | `arm64-v8a` / 4 KB | Android 14–17 | Mali 或 Xclipse / 待测 | `10fd8b4` | 待真机验证 | 需完成 R01–R11 与 20 次重启基准 |
 
@@ -39,7 +39,7 @@
 | R14 宿主 | 两种页大小均可安装并冷启动宿主 App。16 KB AVD 首页显示环境就绪，默认进入本地导入，三个旧内置项显示“仅 4 KB 页”且不可选。 |
 | A4 旧包 | 原始 Android 13 包缺省按 4096 字节处理，导入前阻止创建。单独复制并仅增加双页声明后，启动前报告 `/system/bin/init` 的 `p_align=4096`，拒绝启动时原包与实例均保留。对已解包的错误实例连续重试 5 次，宿主进程未退出、启动计数未增加。 |
 | R15 版本和扩展包 | 已验证跨版本清单与 ZIP64。按实际包内 `build.prop` 匹配 ARM64 API 33、35、36。仅旧版精简缓存 `MindTheGapps-13-Core-PlayStore.zip` 在无版本文件时沿用 API 33。新增版本的 HTTP Range 通过本地服务测试，线上核对了 [MindTheGapps 15](https://github.com/MindTheGapps/15.0.0-arm64/releases/tag/MindTheGapps-15.0.0-arm64-20260915_032013) 和 [MindTheGapps 16](https://github.com/MindTheGapps/16.0.0-arm64/releases/tag/MindTheGapps-16.0.0-arm64-20261023_034858) 的 ZIP 目录、架构及版本字段。尚未实测新版 Guest 中的 Google 服务。 |
-| 待验证 | Android 16 / 17 Guest 冷启动、联网、应用安装与 HAL，双页通用 ROM 的构建和两种宿主上的启动，以及 16 KB 真机验收。 |
+| 待验证 | Android 17 Guest、联网、实体硬件桥接与 16 KB 真机验收。Android 16 双页启动和应用安装结果见第 6 节。 |
 
 ## 4. R12 的 APEX 验证记录
 
@@ -111,4 +111,19 @@ Android 13 的 12 张预建表中，10 张采用该镜像的 `netd_shared/netd.o
 
 **验收范围**　A6 桌面启动通过。A5 已验证桌面、触摸、重启及应用安装运行。摄像头、麦克风、定位和运动传感器的完整桥接及国产真机验证仍待完成。当前只支持出厂 APEX 清单查询，不提供在线模块更新或 IPsec。
 
-**已知问题**　首次设置和重启时，Guest VINTF 读取的 `kernelSepolicyVersion` 为 0，低于要求的 30，会弹出 Android System 警告。确认后可继续操作。AuthGraph、Secretkeeper、蓝牙和 Wi-Fi 服务仍有异常记录。16 KB 下包管理器还记录了 Probe 对齐检查告警，实际安装和启动成功。未通过零异常验收。
+**14740cd 的历史问题**　首次设置和重启时，Guest VINTF 读取的 `kernelSepolicyVersion` 为 0，低于要求的 30，会弹出 Android System 警告。确认后可继续操作。AuthGraph、Secretkeeper、蓝牙和 Wi-Fi 服务仍有异常记录。16 KB 下包管理器还记录了 Probe 对齐检查告警，实际安装和启动成功。未通过零异常验收。
+
+### R14 子进程限制、VINTF 和 HAL 回归
+
+使用 OpenDroid `14ca671`、Wayondroid `9e45632` 和上面的同一份 VROM。两台 AVD 在默认设置下均记录了 ActivityManager 以 `Trimming phantom processes` 终止 `libvine_helper.so` 和 `libbinderd.so`。两者的 `max_phantom_processes` 均为 32，`power_check_interval` 为 300000 毫秒。
+
+1. 安装 Debug APK，按[宿主准备步骤](../README.md)通过已授权的 ADB 提供内核快照。两台 AVD 都测试了默认提示、开发者选项跳转、恢复原值和再次检查。只在测试时将宿主全局监控开关设置为 `false`。
+2. 工具读取宿主的 `/proc/config.gz` 和 `/sys/fs/selinux/policyvers`，按 `uname -r` 和 `uname -v` 匹配。Guest 通过只读映射访问，系统 UID 在 libselinux 无法定位挂载点时可从映射中读取策略版本。两端实际值均为 33，框架仍要求至少 30。故意提供过期标记时两端都复现原告警。使用匹配数据后全新实例均进入欢迎页，没有 VINTF 弹窗。
+3. 在 `apexd.status=ready` 后发布 `apex.all.ready=true`，使 AuthGraph 和 Secretkeeper 使用完整的 vendor APEX 清单。调整 netlink 文件描述符分配和 arm64 固定加载地址，避免 Wi-Fi 的 `FD_SET` 越界与 16 KB 模拟蓝牙 HAL 的 ASan 地址冲突。只有明确使用 Waydroid 蓝牙模拟服务的镜像才移除蓝牙和 BLE 能力声明。两端均用 `pm list features` 核实，未验证物理蓝牙。
+4. 软件渲染改为按需编译着色器。对照启动的显示服务 `onBootPhase` 等待在 4 KB 上由 15089 ms 变为 70 ms，16 KB 由 12412 ms 变为 113 ms。这是本次两轮 AVD 观察值。监控器把带 `Watchdog-Type: pre_watchdog` 头的堆栈记为预警，常规 ANR 仍保留严重级别。
+5. 两端均验证欢迎页、Launcher3 桌面、Probe 安装与显示。原生测试覆盖同时打开 40 个 netlink 套接字和安装路径写保护，均返回预期的 42。两端分别使用 49 / 48 个出厂 APEX 验证提取、复用和快照过期。
+6. 从每台实例的启动标志出现起，每隔约 30 秒采样一次。两端各 11 次采样，4 KB 覆盖 302.01 秒，16 KB 覆盖 302.07 秒。宿主 App、两个 helper 和 binderd 的 PID 保持一致。Guest 中初始运行的 19 个 vendor 服务、wpa_supplicant 和 Zygote 的 PID 也未变化。没有出现 `restarting`、宿主清理记录、ANR 文件或 tombstone。该结果只覆盖一次检查周期。
+7. 首启和连续采样使用引擎提交前的构建。提交后再打包，APK 内各文件只有包含引擎版本号的 `classes4.dex` 发生变化。最终 Debug APK 的 SHA-256 为 `02db08e0685f74b275e12d02bfc61baa5414c34ba3b7923224cc330fe1c68d2f`，与两台 AVD 上覆盖安装的文件一致。停止宿主并重新启动原实例，两端均收到 `BOOT_COMPLETED`，解锁回到桌面，重新安装和启动 Probe 成功。测试结束后两端均将监控设置恢复到原来的未设置状态。
+8. `bash scripts/verify_all.sh` 通过，包含 13 个模块的测试任务、原生 APEX、宿主工具、打包及 23 个 ELF 的 16 KB 对齐检查。测试用 APK、截图、日志摘录和摘要保存在本机 `images/R14-host-hal/`，未纳入 Git。
+
+**仍有限制**　默认宿主没有自动解除子进程限制。无法提供匹配内核数据时，Guest 仍可能出现 Android System 兼容性弹窗。软件渲染下，Waydroid 仍会通过通知提示 GPU 未加速、缺少 DMA-BUF 系统堆及 Waydroid 桌面集成不可用，视频播放能力未验证。16 KB 上安装 Probe 时仍记录 `Error occurred while checking alignment of package`，该 APK 内无原生库。本轮验证了进程稳定性，未覆盖实体蓝牙、完整硬件桥接、国产 ROM 真机或长时间压力测试。
