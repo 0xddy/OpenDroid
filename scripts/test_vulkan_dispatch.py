@@ -11,10 +11,82 @@ from build_gfxstream import prepare_source
 # Use the production selector from the patched translation unit. The stubs
 # are never invoked. Deliberately supply invalid non-null core candidates.
 HARNESS = r"""
+#include <algorithm>
 #include <cassert>
+#include <chrono>
+#include <condition_variable>
+#include <future>
+#include <mutex>
+#include <thread>
+#include <unistd.h>
+#include <fcntl.h>
 #include "cereal/common/goldfish_vk_dispatch.h"
 using gfxstream::host::vk::VulkanDispatch;
 #include "selector.inc"
+#include "generation.inc"
+
+// A borrowed AHB and an owned POSIX descriptor need different disposal.
+struct AHardwareBuffer { int refs = 1; };
+void AHardwareBuffer_acquire(AHardwareBuffer* b) { ++b->refs; }
+void AHardwareBuffer_release(AHardwareBuffer* b) { --b->refs; }
+using ExternalHandleType = int64_t;
+struct ExternalHandleInfo { int64_t handle; uint32_t streamHandleType; };
+#define STREAM_HANDLE_TYPE_PLATFORM_AHB 0x03000000
+#include "blob.inc"
+
+static void lifetimeChecks() {
+    using namespace std::chrono_literals;
+    FenceGeneration pending;
+    auto never = [](uint64_t) -> VkResult { std::abort(); };
+    assert(pending.wait(0, never) == VK_TIMEOUT);
+    assert(pending.wait(1000000, never) == VK_TIMEOUT);
+    auto worker = std::async(std::launch::async, [&] {
+        return pending.wait(UINT64_MAX, never);
+    });
+    pending.retire();
+    pending.submit();
+    assert(worker.wait_for(1s) == std::future_status::ready);
+    assert(worker.get() == VK_ERROR_DEVICE_LOST);
+
+    FenceGeneration submitted;
+    submitted.submit();
+    assert(submitted.wait(0, [](uint64_t ns) { assert(ns == 0); return VK_SUCCESS; }) == VK_SUCCESS);
+    std::promise<void> waiting;
+    auto started = waiting.get_future();
+    auto blocked = std::async(std::launch::async, [&] {
+        bool first = true;
+        return submitted.wait(UINT64_MAX, [&](uint64_t ns) {
+            if (first) { waiting.set_value(); first = false; }
+            assert(ns <= 2000000);
+            return VK_TIMEOUT;
+        });
+    });
+    assert(started.wait_for(1s) == std::future_status::ready);
+    submitted.retire();
+    assert(blocked.wait_for(1s) == std::future_status::ready);
+    assert(blocked.get() == VK_ERROR_DEVICE_LOST);
+
+    int fds[2];
+    assert(pipe(fds) == 0);
+    {
+        BlobDescriptorType abandoned(fds[0], 4);
+        BlobDescriptorType owned(fds[1], 4);
+        auto moved = std::move(owned);
+        assert(owned.release() == -1);
+        assert(moved.release() == fds[1] && moved.release() == -1);
+    }
+    assert(fcntl(fds[0], F_GETFD) == -1 && fcntl(fds[1], F_GETFD) != -1);
+    close(fds[1]);
+    AHardwareBuffer image;
+    {
+        auto holder = BlobDescriptorType::retain(
+            {reinterpret_cast<int64_t>(&image), STREAM_HANDLE_TYPE_PLATFORM_AHB});
+        assert(image.refs == 2);
+        auto next = std::move(holder);
+        assert(image.refs == 2);
+    }
+    assert(image.refs == 1);
+}
 
 static VkResult coreSubmit(VkQueue, uint32_t, const VkSubmitInfo2*, VkFence) { return VK_SUCCESS; }
 static VkResult extSubmit(VkQueue, uint32_t, const VkSubmitInfo2*, VkFence) { return VK_ERROR_UNKNOWN; }
@@ -24,6 +96,7 @@ static VkResult extPass(VkDevice, const VkRenderPassCreateInfo2*, const VkAlloca
                         VkRenderPass*) { return VK_ERROR_UNKNOWN; }
 
 int main() {
+    lifetimeChecks();
     for (auto api : {VK_API_VERSION_1_1, VK_API_VERSION_1_2, VK_API_VERSION_1_3, VK_API_VERSION_1_4}) {
         for (int mask = 0; mask < 32; ++mask) {
             const bool render = mask & 1, sync = mask & 2, feature = mask & 4;
@@ -52,12 +125,18 @@ def check(backend, work):
     start = decoder.index("static void configureAndroidDispatch(")
     end = decoder.index("\n}", start) + 2
     (work / "selector.inc").write_text(decoder[start:end])
+    structs = (vulkan / "vk_decoder_internal_structs.h").read_text()
+    blobs = (backend / "host/common/include/gfxstream/host/external_object_manager.h").read_text()
+    for source, marker, name in [(structs, "class FenceGeneration {", "generation"),
+                                 (blobs, "struct BlobDescriptorType {", "blob")]:
+        start = source.index(marker)
+        (work / f"{name}.inc").write_text(source[start:source.index("\n};", start) + 3])
     (work / "test.cpp").write_text(HARNESS)
     exe = work / "test"
-    subprocess.run([os.environ.get("CXX", "c++"), "-std=c++17", "-I", vulkan, "-I",
+    subprocess.run([os.environ.get("CXX", "c++"), "-std=c++17", "-pthread", "-I", vulkan, "-I",
                     backend / "third_party/vulkan/include", work / "test.cpp", "-o", exe], check=True)
-    subprocess.run([exe], check=True)
-    print("Vulkan 1.1–1.4: 128 dispatch selection cases passed")
+    subprocess.run([exe], check=True, timeout=10)
+    print("Vulkan 1.1–1.4: 128 dispatch cases, fence generations and descriptor ownership passed")
 
 
 if __name__ == "__main__":
