@@ -19,15 +19,18 @@ object GuestIncidentParsers {
         text: String,
         timestampMs: Long,
     ): ContainerIncident {
-        val lines = text.lineSequence().take(260).toList()
+        val lines = text.lineSequence().take(900).takeWhile { !it.startsWith("----- end ") }.toList()
         val cmdLine = lines.firstOrNull { it.startsWith("Cmd line:") }
             ?.removePrefix("Cmd line:")?.trim().orEmpty()
         val subject = lines.firstOrNull { it.startsWith("Subject:") }
             ?.removePrefix("Subject:")?.trim().orEmpty()
         val pidLine = lines.firstOrNull { it.startsWith("----- pid ") }.orEmpty()
-        val process = cmdLine.ifBlank {
-            Regex("""pid\s+\d+""").find(pidLine)?.value ?: fileName
-        }
+        // In a rootless guest, procfs can retain zygote's original command line.
+        val windowOwner = Regex("""Input dispatching timed out \([0-9a-fA-F]+ ([a-zA-Z0-9_.]+)/""")
+            .find(subject)?.groupValues?.get(1)
+        val process = if (cmdLine.startsWith("/system/bin/app_process") && windowOwner != null) {
+            windowOwner
+        } else cmdLine.ifBlank { Regex("""pid\s+\d+""").find(pidLine)?.value ?: fileName }
 
         // Android also writes diagnostic traces here before the watchdog
         // deadline. Only honor the explicit header before the first dump.
@@ -42,8 +45,18 @@ object GuestIncidentParsers {
             if (subject.isNotBlank()) appendLine("Subject: $subject")
             val mainIdx = lines.indexOfFirst { it.startsWith("\"main\"") }
             val start = if (mainIdx >= 0) mainIdx else 0
-            val excerpt = lines.drop(start).take(38)
-            for (line in excerpt) appendLine(line)
+            val render = lines.indexOfFirst { it.startsWith("\"RenderThread\"") }
+            val draws = lines.drop(start).take(25).any { "syncAndDrawFrame" in it }
+            if (draws && render >= 0) {
+                for (index in listOf(start, render)) {
+                    lines.drop(index).take(26).takeWhile { it.isNotBlank() }
+                        .filterNot { it.trimStart().startsWith("|") }
+                        .take(if (index == start) 9 else 20)
+                        .forEach { appendLine(it.substringBefore(" (BuildId:")) }
+                }
+            } else {
+                lines.drop(start).take(38).forEach { appendLine(it) }
+            }
         }.trim().take(MAX_DETAILS_CHARS)
 
         val summary = subject.ifBlank {

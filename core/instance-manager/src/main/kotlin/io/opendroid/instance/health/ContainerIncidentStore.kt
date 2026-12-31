@@ -25,6 +25,10 @@ class ContainerIncidentStore(
     private val lock = Any()
 
     fun load(instanceId: String): List<ContainerIncident> = synchronized(lock) {
+        coalesceAnrs(readRecords(instanceId))
+    }
+
+    private fun readRecords(instanceId: String): List<ContainerIncident> {
         val file = storeFile(instanceId)
         if (!file.isFile) return emptyList()
         val items = mutableListOf<ContainerIncident>()
@@ -41,7 +45,36 @@ class ContainerIncidentStore(
                 }
             }
         }
-        items.sortedByDescending { it.timestampMs }
+        return items.sortedByDescending { it.timestampMs }
+    }
+
+    private val tracePid = Regex("""(?m)^----- pid (\d+) at """)
+    private val dropboxPid = Regex("""(?m)^PID:\s*(\d+)\s*$""")
+
+    // Keep both original fingerprints on disk. The same ANR can arrive in
+    // either order, and existing installations can already contain both.
+    private fun coalesceAnrs(records: List<ContainerIncident>): List<ContainerIncident> {
+        val results = records.toMutableList()
+        for (report in records) {
+            if (report.kind != IncidentKind.ANR || !report.source.startsWith("dropbox:")) continue
+            val pid = dropboxPid.find(report.details)?.groupValues?.get(1) ?: continue
+            val trace = results.asSequence().filter {
+                it.kind == IncidentKind.ANR && it.source.startsWith("anr_trace:") &&
+                    it.runId == report.runId && it.summary == report.summary &&
+                    kotlin.math.abs(it.timestampMs - report.timestampMs) <= 5_000 &&
+                    tracePid.find(it.details)?.groupValues?.get(1) == pid
+            }.minByOrNull { kotlin.math.abs(it.timestampMs - report.timestampMs) } ?: continue
+            val first = minOf(results.indexOf(trace), results.indexOf(report))
+            results.remove(trace)
+            results.remove(report)
+            results.add(first, report.copy(
+                id = trace.id,
+                timestampMs = maxOf(trace.timestampMs, report.timestampMs),
+                source = "${report.source} + ${trace.source}",
+                details = "${trace.details}\n\n${report.details}",
+            ))
+        }
+        return results
     }
 
     /**
@@ -50,9 +83,9 @@ class ContainerIncidentStore(
      * Returns the updated newest-first incident list and whether the incident was newly added.
      */
     fun record(instanceId: String, incident: ContainerIncident): Pair<List<ContainerIncident>, Boolean> = synchronized(lock) {
-        val existing = load(instanceId).toMutableList()
+        val existing = readRecords(instanceId).toMutableList()
         if (existing.any { it.fingerprint == incident.fingerprint }) {
-            return existing to false
+            return coalesceAnrs(existing) to false
         }
         existing.add(0, incident)
         val trimmed = if (existing.size > maxIncidentsPerInstance) {
@@ -61,7 +94,7 @@ class ContainerIncidentStore(
             existing
         }
         persistAtomic(instanceId, trimmed)
-        trimmed to true
+        coalesceAnrs(trimmed) to true
     }
 
     fun clear(instanceId: String): List<ContainerIncident> = synchronized(lock) {

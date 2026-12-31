@@ -10,6 +10,45 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ContainerHealthMonitorTest {
+    @Test
+    fun mergesOnlyMatchingAnrMirrorsAndKeepsRenderFrames() {
+        val root = Files.createTempDirectory("anr-mirrors").toFile()
+        try {
+            val subject = "Input dispatching timed out (aaa123 org.example.setup/.LocaleActivity is not responding)"
+            val trace = GuestIncidentParsers.parseAnrTrace("od-1", "run-1", "anr_1", """
+                Subject: $subject
+                ----- pid 123 at 2027-01-01 -----
+                Cmd line: /system/bin/app_process64 -Xzygote /system/bin
+                "main" Native
+                at HardwareRenderer.syncAndDrawFrame
+
+                "RenderThread" Native
+                native: libvulkan.so (QueuePresentKHR)
+            """.trimIndent(), 1000)
+            val report = requireNotNull(GuestIncidentParsers.parseDropboxEntry(
+                "od-1", "run-1", "system_app_anr@2000.txt", "Process: org.example.setup\nPID: 123\nSubject: $subject", 2000,
+            ))
+            assertEquals("org.example.setup", trace.processName)
+            File(root, "od-1").mkdirs()
+            val store = ContainerIncidentStore(root)
+            for (pair in listOf(listOf(trace, report), listOf(report, trace))) {
+                store.clear("od-1")
+                pair.forEach { store.record("od-1", it) }
+                val merged = store.load("od-1").single()
+                assertTrue(merged.details.contains("QueuePresentKHR"))
+                assertTrue(merged.details.contains("PID: 123"))
+                assertTrue(merged.source.contains("dropbox:") && merged.source.contains("anr_trace:"))
+                assertEquals(1, store.record("od-1", trace).first.size)
+                store.record("od-1", trace.copy(id = "id2", fingerprint = "fp2", runId = "run-2"))
+                store.record("od-1", trace.copy(id = "id3", fingerprint = "fp3", timestampMs = 13000))
+                store.record("od-1", trace.copy(id = "id4", fingerprint = "fp4", details = "----- pid 456 at other"))
+                assertEquals(4, store.load("od-1").size)
+            }
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
 
     @Test
     fun onlyPreWatchdogHeadersAreWarnings() {
