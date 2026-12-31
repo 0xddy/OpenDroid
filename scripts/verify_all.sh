@@ -58,6 +58,8 @@ REQUIRED_LIBS=(
   "lib/arm64-v8a/libvine_wl.so"
   "lib/arm64-v8a/libvine_lmkd.so"
   "lib/arm64-v8a/libvine_apexd_shim.so"
+  "lib/arm64-v8a/libvine_apex_service.so"
+  "lib/arm64-v8a/libvine_hwc_pool.so"
   "lib/arm64-v8a/libvine_pulse.so"
   "lib/arm64-v8a/libvine_gralloc.so"
   "lib/arm64-v8a/libvine_vold_shim.so"

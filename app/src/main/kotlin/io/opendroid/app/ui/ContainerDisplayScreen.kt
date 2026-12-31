@@ -1,5 +1,7 @@
 package io.opendroid.app.ui
 
+import android.os.Build
+import android.provider.Settings
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.Surface
@@ -45,6 +47,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -199,8 +202,22 @@ internal fun ContainerDisplayScreen(
                         color = Color(0xFF9BA4BA),
                     )
                     if (!state.errorMessage.isNullOrBlank()) {
+                        val message = state.errorMessage.orEmpty()
+                        if (isEngineExit137(message)) {
+                            val context = LocalContext.current
+                            val hint = remember(context, message) {
+                                val monitor = if (Build.VERSION.SDK_INT >= 31) runCatching {
+                                    Settings.Global.getString(
+                                        context.contentResolver,
+                                        "settings_enable_monitor_phantom_procs",
+                                    )
+                                }.getOrNull() else null
+                                childProcessExitHint(Build.VERSION.SDK_INT, monitor, Build.MANUFACTURER)
+                            }
+                            Text(hint, style = MaterialTheme.typography.bodySmall, color = Color.White)
+                        }
                         Text(
-                            text = state.errorMessage.orEmpty(),
+                            text = message,
                             style = MaterialTheme.typography.bodySmall,
                             color = Color(0xFFFCA5A5),
                         )

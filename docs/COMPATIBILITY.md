@@ -9,6 +9,8 @@
 | Android 16 ARM64 Emulator (`Topnode_Pixel9`) | `arm64-v8a` / 4 KB | Android 16 (API 36) | 软件渲染 (`SOFTWARE`) | `10fd8b4` | 研发基线已验 | M1/M2/M3 主路径已验；需关闭幻影进程限制；无头 macOS QEMU CoreAudio 麦克风需在真机复验 |
 | Android 16 AVD (`OpenDroid_API36_4K`) | `arm64-v8a` / 4 KB | Android 16 (API 36) | 软件渲染 | `10fd8b4` | 桌面及重启实测 | 仓库 `od13-compressed.vrom` 搭配 ColorOS 13 预设。默认子进程限制触发一次 exit=137，关闭限制后，同一实例又两次进入桌面并正常停机，未新增异常记录 |
 | Android 16 AVD (`OpenDroid_API36_16K`) | `arm64-v8a` / 16 KB | Android 16 (API 36) | 宿主 UI | `10fd8b4` | 宿主与拦截实测 | `google_apis_ps16k`，宿主冷启动通过。4 KB 镜像导入被拒绝，伪声明镜像在启动前被拦截 |
+| Android 16 AVD (`R14LOS23_Q4K`) | ARM64 / 4 KB | API 36.1，内核 6.12.38 | 软件渲染 | `14740cd` | 桌面、重启和 Probe 通过 | LineageOS 23.0，关闭宿主子进程限制，存在 HAL 告警 |
+| Android 16 AVD (`R14LOS23_16K`) | ARM64 / 16 KB | API 36，内核 6.6.66 | 软件渲染 | `14740cd` | 桌面、重启和 Probe 通过 | 同一 VROM，同样的宿主配置和已知问题 |
 | Adreno 参考真机（候选） | `arm64-v8a` / 4 KB | Android 14–17 | Adreno / 待测 | `10fd8b4` | 待真机验证 | 需完成 R01–R11 与 20 次重启基准 |
 | Mali / Xclipse 参考真机（候选） | `arm64-v8a` / 4 KB | Android 14–17 | Mali 或 Xclipse / 待测 | `10fd8b4` | 待真机验证 | 需完成 R01–R11 与 20 次重启基准 |
 
@@ -85,8 +87,28 @@ Android 13 的 12 张预建表中，10 张采用该镜像的 `netd_shared/netd.o
 
 构建控制流程在 Linux 临时目录用模拟的 Soong 命令验证过成功和失败后的配置恢复。尚未完成 LineageOS 全量同步编译，未将 SDK 镜像当成可发布的 Waydroid ROM。A5、A6 仍需同一份真实双页 ROM 在 16 KB 与 4 KB 宿主上验证桌面、硬件桥接与应用安装，真机也待验证。
 
-### R14 最终 APK 回归
+### R14 早期 APK 回归
 
 - OpenDroid `6b97855` 锁定 Wayondroid `1b9e56b`，20 个 APK 内 ELF 均符合 16 KB 要求。Linux ARM64 容器只解开独立构建包即可完成 6 组封装测试。用模拟的 Android 16 编译输出生成 38.5 KB 测试包，4 KB 和 16 KB 上的 App 均显示双页校验通过。该包只验证导入预览，不含可启动的完整系统。
 - 16 KB 上选择原始 `od13-compressed.vrom` 时，导入预览提示仅支持 4 KB 并保留文件。另一个声明双页的旧实例在启动前被拒绝，明确指出 `/system/bin/init` 的 `p_align=4096`。启动计数在重试前后均为 2。
 - 4 KB 上既有 Android 13 实例第 14 次冷启动显示桌面，`boot_completed=1`，停机后状态为 `stopped`。异常计数从 38 增至 44。新增 6 条 Guest DropBox 记录涉及 Wi-Fi Supplicant 两项、PackageSettings 两项、SystemServerTiming 和 ActivityManager 各一项，与 R13 末次启动的类别相同。未清除历史记录，尚未满足零新增异常验收条件。
+
+### R14 LineageOS 23.0 双页启动
+
+本轮使用 [waydroid-on-asahi 的 LineageOS 23.0 预编译镜像](https://github.com/UtkarshVerma/waydroid-on-asahi/releases/tag/lineage-23.0)。这是第三方 Waydroid 构建，未从源码重编。镜像和 APK 均留在本地。
+
+| 文件 | SHA-256 |
+| --- | --- |
+| `system.img` | `d15531bc174ca4eba7daad96cc8088b923326c45380b61f5356a5939c6ad5252` |
+| `vendor.img` | `7bc46421d640a26f973cc77f5e660225c82e1ece401e2966428ae0beb90dec45` |
+| `od16-lineage23-4k16k.vrom` | `cc774824465c4c6f0ac52f978f1d838cf5cdec4cbfd1e4419784ee48029bb16d` |
+
+1. 两个输入文件与发布页摘要一致。在隔离的 Linux 容器中执行 `python3 tools/rom-builder/package.py /inputs /out/od16-lineage23-4k16k.vrom --api 36`。包大小为 998,812,907 字节。init、linker64、app_process64、surfaceflinger、libc 和 libart 通过 16 KB 对齐检查。
+2. 两台专用 AVD 的 `getconf PAGE_SIZE` 分别返回 4096 和 16384。初测观察到宿主 ActivityManager 清理子进程，后续测试临时将 `settings_enable_monitor_phantom_procs` 设为 `false`。未在应用内自动写入设置。
+3. 两端传输后的 VROM 摘要均与上表一致。分别导入全新实例，Guest 包含 36 个 APEX 模块。两端均在约 64 秒内从发起导入进入 LineageOS 欢迎页。Guest init 触发 `sys.boot_completed=1`，实例的 `rootless/run/boot_completed` 写入 `1`，ActivityManager 发出 `BOOT_COMPLETED`。
+4. 手动完成首次设置，Guest ActivityTaskManager 确认显示 `com.android.launcher3/.uioverrides.QuickstepLauncher`。重启实例后解锁回到桌面，通过 OpenDroid 安装并运行 Probe，两端均记录 `Displayed io.opendroid.probe/.ProbeActivity`。
+5. ARM64 原生回归覆盖应用 UID 对安装目录的写保护、netlink 分段写入、空 XFRM 表及最长前缀匹配。两个测试程序在两端均返回预期的 42。另用两台 AVD 自带的 49 / 48 个模块对照解包和复用结果，均通过。
+
+**验收范围**　A6 桌面启动通过。A5 已验证桌面、触摸、重启及应用安装运行。摄像头、麦克风、定位和运动传感器的完整桥接及国产真机验证仍待完成。当前只支持出厂 APEX 清单查询，不提供在线模块更新或 IPsec。
+
+**已知问题**　首次设置和重启时，Guest VINTF 读取的 `kernelSepolicyVersion` 为 0，低于要求的 30，会弹出 Android System 警告。确认后可继续操作。AuthGraph、Secretkeeper、蓝牙和 Wi-Fi 服务仍有异常记录。16 KB 下包管理器还记录了 Probe 对齐检查告警，实际安装和启动成功。未通过零异常验收。

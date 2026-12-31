@@ -12,6 +12,23 @@ import org.junit.Test
 class UiFormattersTest {
 
     @Test
+    fun suggestsPhantomProcessOptionOnlyWhenApplicable() {
+        assertTrue(isEngineExit137("免 Root 引擎异常退出（exit=137） diagnostic tail"))
+        assertTrue(isEngineExit137("binderd exited (137)"))
+        assertTrue(isEngineExit137("Android stopped (init exited with 137)"))
+        assertTrue(!isEngineExit137("容器 pm install 失败（exit=137）"))
+        assertTrue(!isEngineExit137("binderd exited (1)"))
+        assertTrue("子进程" !in childProcessExitHint(30, null, "Google"))
+        assertTrue("子进程" in childProcessExitHint(31, null, "Google"))
+        assertTrue("子进程" in childProcessExitHint(36, "true", "Google"))
+        for (off in listOf("False", "0")) {
+            val hint = childProcessExitHint(36, off, "Xiaomi")
+            assertTrue("子进程" !in hint && "自启动" in hint && "内存" in hint)
+        }
+        assertTrue("后台运行" in childProcessExitHint(36, "1", "OnePlus"))
+    }
+
+    @Test
     fun formatsBytesStatusesAndShareCountsCleanly() {
         assertEquals("512 B", formatBytes(512L))
         assertEquals("1.5 KB", formatBytes(1536L))

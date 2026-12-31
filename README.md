@@ -2,7 +2,7 @@
 
 在未 Root 的 Android 手机上启动 Android 13 容器，提供独立宿主 APK、实例管理、权限策略与硬件共享框架。
 
-宿主已支持 ARM64 4 KB 和 16 KB 页检测。可导入 Android 13–17（API 33–37）镜像进行兼容性测试。已验证的容器桌面仍为 4 KB 宿主上的 Android 13。16 KB 宿主需要专门对齐的镜像，当前内置镜像均为 4 KB。
+宿主已支持 ARM64 4 KB 和 16 KB 页检测。可导入 Android 13–17（API 33–37）镜像进行兼容性测试。Android 16 ARM64 模拟器已用同一份 LineageOS 23.0 镜像在两种页大小下进入容器桌面并运行 Probe，已知问题见[兼容性记录](docs/COMPATIBILITY.md#r14-lineageos-230-双页启动)。16 KB 宿主需要专门对齐的镜像，当前内置镜像均为 4 KB。
 
 - [产品需求文档](docs/OpenDroid-PRD.md)
 - [技术开发文档](docs/OpenDroid-DEV.md)
@@ -36,7 +36,9 @@ git submodule update --init --recursive --checkout
 bash scripts/verify_all.sh
 ```
 
-> **Android 12–16 测试提示**：容器运行会派生超过 32 个子进程，若在部分设备或模拟器上遇到 `exit=137`（Phantom Process Killer），请在宿主开发者选项中开启「停用子进程限制」（或通过 `adb shell settings put global settings_enable_monitor_phantom_procs false`）。
+> **Android 12 及以上的子进程限制**
+>
+> `exit=137` 可能与内存压力、后台限制或系统清理子进程有关。先检查宿主日志。若 ActivityManager 记录了 `Trimming phantom processes`，可在测试设备的开发者选项中开启「停用子进程限制」。此选项影响整个宿主，测试完请恢复原值。OpenDroid 只读取该选项，读取失败时按未知状态提示。
 
 ## 许可证
 

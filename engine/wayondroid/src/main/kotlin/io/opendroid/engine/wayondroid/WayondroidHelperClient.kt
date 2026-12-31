@@ -246,6 +246,7 @@ internal class WayondroidHelperClient(
         }.getOrNull()
         val tail = synchronized(session.stderrTail) { session.stderrTail.takeLast(4).joinToString(" ").trim() }
         return when {
+            exitCode == 137 -> "免 Root 引擎异常退出（exit=137）" + if (tail.isEmpty()) "" else " $tail"
             tail.isNotEmpty() -> "免 Root 引擎退出：$tail"
             exitCode != null -> "免 Root 引擎异常退出（exit=$exitCode）"
             else -> "免 Root 引擎已退出"

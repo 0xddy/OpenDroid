@@ -5,7 +5,7 @@
 - **上游基线仓库**: `https://github.com/yoro1836/wayondroid`
 - **上游基线提交**: `99f64b19a62500f03ee3b82175fe06ebcf54299c`
 - **子模块路径**: `third_party/wayondroid/`
-- **当前锁定 Fork 提交**: `1b9e56bad910b3f90cfe149ac6e2d559ec079f7d`（本地 `main`，尚未推送）
+- **当前锁定 Fork 提交**: `14740cdba680ac7d58f6ea624cbfa05b53f8eddb`（本地 `main`，尚未推送）
 
 | 补丁编号 | 涉及文件 | 目的 | Fork 提交号 | 对应上游基线 | 上游 PR | 移除条件 |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -16,6 +16,7 @@
 | P05 | `tawcroot/src/mounts.c`、`proc_shadow.c`、`syscalls_control.c`、`syscalls_fs.c` | 通过描述符切换 bootstrap 和 default 虚拟挂载表，支持移动子树和递归只读属性，覆盖 fork / exec 与同名挂载隔离 | `54d1323`（本地） | `99f64b1` | 待提 | 上游实现等效接口并通过双页 AVD 回归后移除 |
 | P06 | `tawcroot/src/bpf.c`、`rootless_prep.cpp`、`tawcroot/tests/android/` | 按 Android 13 的 `clatd.o` 布局在实例内预建 CLAT 的两张表，验证键值长度和增删查 | `d21a85e`（本地） | `99f64b1` | 待提 | 上游提供等效 CLAT 表并通过双页 AVD 回归后移除 |
 | P07 | `tawcroot/src`、`tawcroot/include`、Android 构建与测试脚本、`vinefb`、`vine_lmkd.c` | 统一 ELF 解析和映射页大小，按 AT_PAGESZ 处理跨页读取、缓存和内存保护，验证帧缓冲偏移并防止内存换算溢出 | `1b9e56b`（本地） | `99f64b1` | 待提 | 上游合入等效处理并通过 4 KB 和 16 KB 设备端回归后移除 |
+| P08 | `rootless`、`tawcroot`、原生测试 | Android 16 打包 APEX 激活和只读清单服务、HWC 线程池、用户目录、安装目录写保护、私有网络表及 netlink 请求 | `14740cd`（本地） | `99f64b1` | 待提 | 上游支持等价的 Android 16 首启、重启与应用安装并完成双页回归后移除 |
 
 ## 引擎开发与发布
 
