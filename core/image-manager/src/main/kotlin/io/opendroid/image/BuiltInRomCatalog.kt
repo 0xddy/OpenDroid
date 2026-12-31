@@ -45,6 +45,7 @@ object BuiltInRomCatalog {
     const val ID_COLOROS_13 = "coloros13_oppo"
     const val ID_ANDROID13_GAPPS = "a13_gapps"
     const val ID_ANDROID13_VANILLA = "a13_vanilla"
+    const val ID_BUILTIN_GAPPS = "mindthegapps_13_arm64"
 
     private const val VANILLA_FILE = "waydroid-lineage20-vanilla.vrom"
     private const val VANILLA_URL = "https://github.com/GreyCodeNetwork/VOS/releases/download/rom-vanilla/waydroid-lineage20-vanilla.vrom"
@@ -57,6 +58,24 @@ object BuiltInRomCatalog {
     private const val GAPPS_MIRROR = "https://github.com/GreyCodeNetwork/VOS/releases/download/roms-a16-a17/VOS-Custom-a13gapps64.vrom"
     private const val GAPPS_BYTES = 1_157_079_790L
     private const val GAPPS_SHA256 = "2c5fed8e18a9c8b5857c12bc4f0b564a7501df1ba02163c7cd052bbe6a48cc57"
+
+    /** Official MindTheGapps Android 13 ARM64 package — downloadable in-app without manual file hunting. */
+    val builtInGapps: BuiltInRomSpec = BuiltInRomSpec(
+        id = ID_BUILTIN_GAPPS,
+        title = "MindTheGapps 13",
+        subtitle = "Play 商店 · Play 服务 · GSF",
+        badge = "GMS",
+        androidVersion = "13",
+        defaultInstanceName = "MindTheGapps 13",
+        defaultPresetId = "host",
+        includesGoogleServices = true,
+        fileName = "MindTheGapps-13.0.0-arm64-20231025_200931.zip",
+        downloadUrl = "https://github.com/MindTheGapps/13.0.0-arm64/releases/download/MindTheGapps-13.0.0-arm64-20231025_200931/MindTheGapps-13.0.0-arm64-20231025_200931.zip",
+        fallbackUrls = emptyList(),
+        expectedBytes = 385_146_857L,
+        expectedSha256 = "",
+        allowLocalVanillaReuse = false,
+    )
 
     val entries: List<BuiltInRomSpec> = listOf(
         BuiltInRomSpec(
@@ -109,7 +128,8 @@ object BuiltInRomCatalog {
         ),
     )
 
-    fun findById(id: String): BuiltInRomSpec? = entries.firstOrNull { it.id == id }
+    fun findById(id: String): BuiltInRomSpec? =
+        if (id == ID_BUILTIN_GAPPS) builtInGapps else entries.firstOrNull { it.id == id }
 
     /**
      * Resolves an already-cached local .vrom file matching [spec] inside [searchDirs] so users

@@ -367,6 +367,8 @@ class GuestOverlayAndIdentityTest {
                 put("product/priv-app/PrebuiltGmsCore/PrebuiltGmsCore.apk", "fake-gms-core")
                 put("system/product/priv-app/GoogleServicesFramework/GoogleServicesFramework.apk", "fake-gsf")
                 put("system/product/etc/permissions/privapp-permissions-google.xml", "<permissions/>")
+                put("system/product/etc/security/fsverity/gms_fsverity_cert.der", "cert")
+                put("system/system_ext/priv-app/SetupWizard/SetupWizard.apk", "skip-setup-wizard")
                 put("../../etc/evil", "must-not-escape")
             }
 
@@ -381,11 +383,13 @@ class GuestOverlayAndIdentityTest {
             val installer = GappsOverlayInstaller { _, _ -> }
             assertFalse(GappsOverlayInstaller.hasGmsInRootfs(instanceDir))
 
-            // Apply enabled -> extracts allowed priv-app & permissions, skips META-INF and traversal
+            // Apply enabled -> extracts allowed priv-app & permissions, skips META-INF, SetupWizard, and traversal
             installer.apply(instanceDir, rootfs, enabled = true, gappsArchivePath = zipFile.absolutePath)
             assertTrue(File(rootfs, "system/product/priv-app/Phonesky/Phonesky.apk").isFile)
             assertTrue(File(rootfs, "system/product/priv-app/PrebuiltGmsCore/PrebuiltGmsCore.apk").isFile)
             assertTrue(File(rootfs, "system/product/etc/permissions/privapp-permissions-google.xml").isFile)
+            assertTrue(File(rootfs, "system/product/etc/security/fsverity/gms_fsverity_cert.der").isFile)
+            assertFalse(File(rootfs, "system/system_ext/priv-app/SetupWizard/SetupWizard.apk").exists())
             assertFalse(File(rootfs, "META-INF/com/google/android/update-binary").exists())
             assertTrue(GappsOverlayInstaller.hasGmsInRootfs(instanceDir))
 

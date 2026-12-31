@@ -21,15 +21,19 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -37,6 +41,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.opendroid.app.OpenDroidViewModel
 import io.opendroid.app.ui.icons.OpenDroidIcons
 import io.opendroid.app.ui.theme.OpenDroidSemantics
+import io.opendroid.image.BuiltInRomCatalog
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -48,6 +53,7 @@ internal fun ResourcesScreen(
     val localVroms by vm.localVroms.collectAsStateWithLifecycle()
     val localGapps by vm.localGapps.collectAsStateWithLifecycle()
     val localApks by vm.localApks.collectAsStateWithLifecycle()
+    val romDownload by vm.romDownload.collectAsStateWithLifecycle()
     val isImportingAddon by vm.isImportingAddon.collectAsStateWithLifecycle()
     val banner by vm.bannerMessage.collectAsStateWithLifecycle()
     val semantics = OpenDroidSemantics.current
@@ -158,22 +164,58 @@ internal fun ResourcesScreen(
             }
 
             // Section 2: Google Services / GApps ZIP
+            val gappsDownload = romDownload?.takeIf { it.romId == BuiltInRomCatalog.ID_BUILTIN_GAPPS }
             ExpressiveSectionHeader(
                 title = "Google 扩展包",
-                actionLabel = if (isImportingAddon) "导入中" else "导入",
+                actionLabel = if (isImportingAddon) "导入中" else "导入本地",
                 actionIcon = OpenDroidIcons.Plus,
-                actionEnabled = !isImportingAddon,
+                actionEnabled = !isImportingAddon && gappsDownload == null,
                 onAction = { pickGapps.launch(arrayOf("application/zip", "*/*")) },
             )
+            if (gappsDownload != null) {
+                Surface(
+                    shape = RoundedCornerShape(24.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("下载 MindTheGapps 13", style = MaterialTheme.typography.titleSmall)
+                            TextButton(onClick = { vm.cancelRomDownload() }) {
+                                Text("取消", color = semantics.danger)
+                            }
+                        }
+                        LinearProgressIndicator(
+                            progress = { gappsDownload.fraction.coerceIn(0.02f, 1f) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(5.dp)
+                                .clip(RoundedCornerShape(50)),
+                        )
+                        Text(
+                            "${formatBytes(gappsDownload.downloadedBytes)} / ${formatBytes(gappsDownload.totalBytes)}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
             ExpressiveTileGroup {
                 if (localGapps.isEmpty()) {
                     tile {
                         ExpressiveActionRow(
-                            icon = OpenDroidIcons.PackageZip,
-                            title = "导入 GApps 扩展包",
-                            subtitle = "MindTheGapps Android 13 .zip",
-                            enabled = !isImportingAddon,
-                            onClick = { pickGapps.launch(arrayOf("application/zip", "*/*")) },
+                            icon = OpenDroidIcons.DownloadCloud,
+                            title = "下载内置 MindTheGapps 13",
+                            subtitle = "367 MB · Play 商店与服务",
+                            enabled = !isImportingAddon && gappsDownload == null,
+                            onClick = { vm.downloadBuiltInGapps() },
                         )
                     }
                 } else {

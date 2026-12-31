@@ -28,6 +28,11 @@ class BuiltInRomCatalogTest {
         val vanilla = BuiltInRomCatalog.findById(BuiltInRomCatalog.ID_ANDROID13_VANILLA)
         assertNotNull(vanilla)
         assertTrue(!vanilla!!.includesGoogleServices)
+
+        val gappsPkg = BuiltInRomCatalog.findById(BuiltInRomCatalog.ID_BUILTIN_GAPPS)
+        assertNotNull(gappsPkg)
+        assertEquals("MindTheGapps 13", gappsPkg!!.title)
+        assertTrue(gappsPkg.downloadUrl.contains("MindTheGapps/13.0.0-arm64"))
     }
 
     @Test

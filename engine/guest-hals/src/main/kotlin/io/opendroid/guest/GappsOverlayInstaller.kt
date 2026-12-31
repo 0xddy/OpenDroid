@@ -192,15 +192,18 @@ class GappsOverlayInstaller(
             "system/product/etc/permissions/",
             "system/product/etc/default-permissions/",
             "system/product/etc/preferred-apps/",
+            "system/product/etc/security/",
             "system/product/etc/sysconfig/",
             "system/product/framework/",
             "system/product/overlay/",
+            "system/product/lib/",
             "system/product/lib64/",
             "system/system_ext/priv-app/",
             "system/system_ext/app/",
             "system/system_ext/etc/permissions/",
             "system/system_ext/etc/sysconfig/",
             "system/system_ext/framework/",
+            "system/system_ext/lib/",
             "system/system_ext/lib64/",
             "system/priv-app/",
             "system/app/",
@@ -209,12 +212,14 @@ class GappsOverlayInstaller(
             "system/etc/preferred-apps/",
             "system/etc/sysconfig/",
             "system/framework/",
+            "system/lib/",
             "system/lib64/",
         )
 
         /**
          * Normalizes MindTheGapps / standard GApps ZIP entry paths into guest rootfs relative paths.
-         * Returns null for installer metadata (`META-INF/`, `install/`, scripts) or unsafe paths.
+         * Returns null for installer metadata (`META-INF/`, `install/`, scripts), SetupWizard (which
+         * blocks launcher access on already-provisioned container rootfs), or unsafe paths.
          */
         fun mapEntryToRootfsRelPath(entryName: String): String? {
             val normalized = entryName.replace('\\', '/').trimStart('/')
@@ -225,6 +230,7 @@ class GappsOverlayInstaller(
                 normalized.startsWith("system_ext/") -> "system/$normalized"
                 else -> return null
             }
+            if (candidate.contains("/SetupWizard/", ignoreCase = true)) return null
             return if (ALLOWED_SUBTREES.any { candidate.startsWith(it) }) candidate else null
         }
 

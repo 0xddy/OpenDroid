@@ -79,6 +79,7 @@ internal fun CreateInstanceScreen(
     val compat by vm.compatibility.collectAsStateWithLifecycle()
     val builtInRoms by vm.builtInRoms.collectAsStateWithLifecycle()
     val localVroms by vm.localVroms.collectAsStateWithLifecycle()
+    val localGapps by vm.localGapps.collectAsStateWithLifecycle()
     val vromPreview by vm.vromPreview.collectAsStateWithLifecycle()
     val romDownload by vm.romDownload.collectAsStateWithLifecycle()
     val isCreating by vm.isCreatingInstance.collectAsStateWithLifecycle()
@@ -161,12 +162,16 @@ internal fun CreateInstanceScreen(
         autoStart = autoStart,
     )
 
+    val hasCachedGapps = localGapps.any { it.summary.valid }
     val busy = isCreating || romDownload != null
     val canSubmit = compat.isCompatible && !busy && when (sourceTab) {
         0 -> selectedBuiltInStatus != null
         else -> vromPreview is VromPreviewState.Valid
     }
-    val needsDownload = sourceTab == 0 && selectedBuiltInStatus != null && !selectedBuiltInStatus.isReadyLocally
+    val selectedHasBuiltInGms = sourceTab == 0 && selectedBuiltInStatus?.spec?.includesGoogleServices == true
+    val needsGappsDownload = gmsEnabled && !selectedHasBuiltInGms && !hasCachedGapps
+    val needsRomDownload = sourceTab == 0 && selectedBuiltInStatus != null && !selectedBuiltInStatus.isReadyLocally
+    val needsDownload = needsRomDownload || needsGappsDownload
 
     if (showNameDialog) {
         var draft by remember { mutableStateOf(instanceName) }
@@ -612,10 +617,16 @@ internal fun CreateInstanceScreen(
                     )
                 }
                 tile {
+                    val gmsSub = when {
+                        selectedHasBuiltInGms -> "镜像已内置 · Play 商店与服务"
+                        gmsEnabled && hasCachedGapps -> "已就绪 · 启动时自动注入"
+                        gmsEnabled -> "将自动下载内置 GMS（367 MB）"
+                        else -> "Play 商店与服务"
+                    }
                     ExpressiveToggleRow(
                         icon = OpenDroidIcons.GooglePlay,
                         title = "Google 服务",
-                        subtitle = "Play 商店与服务",
+                        subtitle = gmsSub,
                         checked = gmsEnabled,
                         onCheckedChange = { gmsEnabled = it },
                     )
