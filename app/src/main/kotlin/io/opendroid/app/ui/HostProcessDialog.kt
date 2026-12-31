@@ -21,7 +21,7 @@ import androidx.compose.ui.platform.LocalContext
 import io.opendroid.app.PHANTOM_FLAG
 import io.opendroid.app.ProcessLimit
 
-private fun openDeveloperOptions(context: Context) {
+internal fun openDeveloperOptions(context: Context) {
     for (action in listOf(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS, Settings.ACTION_DEVICE_INFO_SETTINGS)) {
         if (runCatching { context.startActivity(Intent(action)) }.isSuccess) return
     }
@@ -31,6 +31,7 @@ private fun openDeveloperOptions(context: Context) {
 @Composable
 internal fun HostProcessDialog(
     limit: ProcessLimit,
+    onWireless: () -> Unit,
     onRetry: () -> Unit,
     onContinue: () -> Unit,
     onCancel: () -> Unit,
@@ -56,6 +57,7 @@ internal fun HostProcessDialog(
                 if (hasToggle) {
                     Text("打开开发者选项中的「停用子进程限制」。返回后会自动检查并继续启动。如果找不到该选项，可使用 ADB。")
                 }
+                TextButton(onClick = onWireless) { Text("无线调试 · 本机准备") }
                 Text("请先记下原设置。停用限制会影响宿主上的所有应用，ADB 设置会优先于开发者选项。")
                 TextButton(onClick = copy) { Text("复制 ADB 命令") }
                 Text(command, style = MaterialTheme.typography.bodySmall)

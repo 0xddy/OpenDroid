@@ -196,9 +196,16 @@ fun OpenDroidRoot(
             )
         }
 
-        processLimit?.let { limit ->
+        val wireless by vm.wireless.state.collectAsStateWithLifecycle()
+        if (wireless.visible) {
+            WirelessSetupDialog(vm.wireless, wireless) {
+                vm.wireless.close()
+                vm.recheckProcessLimit()
+            }
+        } else processLimit?.let { limit ->
             HostProcessDialog(
                 limit = limit,
+                onWireless = vm.wireless::show,
                 onRetry = vm::recheckProcessLimit,
                 onContinue = { vm.completeLaunchCheck(true) },
                 onCancel = {

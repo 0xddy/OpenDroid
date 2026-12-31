@@ -11,6 +11,8 @@ serialization = "1.8.1"
 junit = "4.13.2"
 
 [libraries]
+libadb = { module = "com.github.MuntashirAkon:libadb-android", version = "3.1.1" }
+conscrypt = { module = "org.conscrypt:conscrypt-android", version = "2.5.3" }
 core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "core-ktx" }
 activity-compose = { group = "androidx.activity", name = "activity-compose", version.ref = "activity-compose" }
 lifecycle-runtime-ktx = { group = "androidx.lifecycle", name = "lifecycle-runtime-ktx", version.ref = "lifecycle" }

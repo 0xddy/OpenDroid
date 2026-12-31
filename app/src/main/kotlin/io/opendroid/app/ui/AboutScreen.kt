@@ -188,6 +188,16 @@ internal fun AboutScreen(
 
             ExpressiveSectionHeader("宿主环境")
             ExpressiveTileGroup {
+                if (android.os.Build.VERSION.SDK_INT >= 30) {
+                    tile {
+                        ExpressiveActionRow(
+                            icon = OpenDroidIcons.DeviceCertify,
+                            title = "无线调试准备宿主",
+                            trailingText = "本机配对",
+                            onClick = vm.wireless::show,
+                        )
+                    }
+                }
                 tile {
                     ExpressiveKeyValueRow("设备", "${compat.deviceModel} · Android ${compat.androidRelease}")
                 }

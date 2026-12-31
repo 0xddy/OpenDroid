@@ -31,9 +31,15 @@ Fork 补丁明细与上游合入追踪见 [patches/wayondroid/README.md](../patc
 
 ### 由本仓库公开源码直接构建
 
-- **宿主 APK**：`app-debug.apk`（`io.opendroid.app`），包含 11 个必需的 ARM64 原生二进制（`libvine_runtime.so`、`libopendroid_rootfs.so`、`libvine_helper.so`、`libtawcroot.so`、`libbinderd.so`、`libvine_wl.so`、`libvine_lmkd.so`、`libvine_apexd_shim.so`、`libvine_pulse.so`、`libvine_gralloc.so`、`libvine_vold_shim.so`）以及 7 个由本仓库 `guest/` 源码通过 NDK 编译的零特征容器端 ARM64 组件（`assets/guest/su`、`android.hardware.sensors-service.multihal`、`android.hardware.gnss-service`、`android.hardware.health-service`、`android.hardware.vibrator-service`、`android.hardware.camera.provider-service`、`gralloc.sw_ext.so` 及 10 个标准 init `.rc` / VINTF XML 片段），无需单独安装 Wayondroid。
+- **宿主 APK**：`app-debug.apk`（`io.opendroid.app`），包含 14 个由引擎和本项目构建的 ARM64 原生二进制（`libvine_runtime.so`、`libopendroid_rootfs.so`、`libvine_helper.so`、`libtawcroot.so`、`libbinderd.so`、`libvine_wl.so`、`libvine_lmkd.so`、`libvine_apexd_shim.so`、`libvine_apex_service.so`、`libvine_hwc_pool.so`、`libvine_kernel_info.so`、`libvine_pulse.so`、`libvine_gralloc.so`、`libvine_vold_shim.so`）以及 7 个由本仓库 `guest/` 源码通过 NDK 编译的零特征容器端 ARM64 组件（`assets/guest/su`、`android.hardware.sensors-service.multihal`、`android.hardware.gnss-service`、`android.hardware.health-service`、`android.hardware.vibrator-service`、`android.hardware.camera.provider-service`、`gralloc.sw_ext.so` 及 10 个标准 init `.rc` / VINTF XML 片段），无需单独安装 Wayondroid。
 - **验收测试 APK**：`probe-debug.apk`（`io.opendroid.probe`），用于真机与容器对比测试（环境零特征、电池/马达/全传感器、R03、R04、R05–R08）。
 - **Guest 容器端补丁源码与工具**：`guest/su/opendroid_su.c`（R04 宿主受控 `su` 桥）、`guest/hals/gnss/gnss_hal.cpp`（R05 标准 AIDL `IGnss/default` v2 非模拟定位）、`guest/hals/sensors/opendroid_sensors.cpp`（R06 标准 AIDL `ISensors/default` v1 动态 12 类全传感器）、`guest/hals/camera/opendroid_camera.cpp`（R07 标准 AIDL `ICameraProvider/internal/0` v1 + `guest/hals/gralloc/opendroid_gralloc_sw.c`）、`guest/hals/health/health_hal.cpp`（标准 AIDL `IHealth/default` v1 电池镜像）、`guest/hals/vibrator/vibrator_hal.cpp`（标准 AIDL `IVibrator/default` v2 震动马达桥接）、`scripts/build_guest_hals.sh` 与离线 `.vrom` 注入脚本 `scripts/repack_vrom.py`。
+
+### 随 APK 打包的无线调试依赖
+
+宿主通过 Gradle 引入 `com.github.MuntashirAkon:libadb-android:3.1.1`、传递依赖 `com.github.MuntashirAkon.spake2-java:spake2-android:2.2.1`、`org.bouncycastle:bcprov-jdk15to18:1.81` 与 `org.conscrypt:conscrypt-android:2.5.3`。JitPack 仅用于前两个模块。首次构建需要能访问 JitPack 和 Maven Central。版本与来源见[开源致谢](ACKNOWLEDGEMENTS.md)。
+
+`libspake2.so` 和 `libconscrypt_jni.so` 来自对应 AAR，和引擎库一起检查 16 KB 对齐。打包时排除旧依赖隐式引入的电话和外部存储权限。校验脚本检查合并清单，阻止这些权限和 `WRITE_SECURE_SETTINGS` 被意外引入。
 
 ### 由用户本地或宿主机提供（不随 APK 分发）
 
@@ -54,7 +60,7 @@ bash scripts/verify_all.sh
 
 ## 5. 内存页与镜像校验
 
-- `scripts/verify_all.sh` 用锁定 NDK 的 `llvm-readelf -lW` 审计 APK 内全部 `.so` 和 `assets/guest/` 下所有 ELF，包括依赖引入的库。每个文件必须有 `PT_LOAD`，每段对齐至少为 `0x4000` 且是 2 的幂，虚拟地址与文件偏移在 16 KB 页内的偏移必须相同。缺工具、缺文件或解析失败均阻断构建。当前 Debug APK 共检查 23 个 ELF，含 `libvine_apex_service.so`、`libvine_hwc_pool.so` 和 `libvine_kernel_info.so`。
+- `scripts/verify_all.sh` 用锁定 NDK 的 `llvm-readelf -lW` 审计 APK 内全部 `.so` 和 `assets/guest/` 下所有 ELF，包括依赖引入的库。每个文件必须有 `PT_LOAD`，每段对齐至少为 `0x4000` 且是 2 的幂，虚拟地址与文件偏移在 16 KB 页内的偏移必须相同。缺工具、缺文件或解析失败均阻断构建。当前 Debug APK 共检查 25 个 ELF，含 `libvine_apex_service.so`、`libvine_hwc_pool.so` 和 `libvine_kernel_info.so`。
 - `Zip64ImageTest` 在临时目录流式生成并解包一个 4 GiB + 5 B 的分区，需预留至少 5 GiB 临时空间。测试覆盖解包空间边界、进度、SHA-256 及 4 GiB 后的尾部数据。
 - 镜像清单要求 Android 13–17 与 API 33–37 一一对应。`pageSizes` 以字节为单位，缺省为 `[4096]`。只有已验证兼容两种页大小的镜像才应声明 `[4096, 16384]`。旧实例元数据继续使用格式版本 1。
 - 启动前先按实例元数据检查页大小。16 KB 宿主在 ext4 解包后、写入 Guest 叠加层之前再次检查 `/system/bin/init` 与 `/system/bin/linker64`。绝对符号链接在 Guest 根目录内解析。校验失败保留原包和实例文件。

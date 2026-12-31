@@ -76,6 +76,8 @@ dependencies {
     implementation(project(":core:image-manager"))
     implementation(project(":core:permission-manager"))
 
+    implementation(libs.libadb)
+    implementation(libs.conscrypt)
     implementation(libs.core.ktx)
     implementation(libs.activity.compose)
     implementation(libs.lifecycle.runtime.ktx)

@@ -16,6 +16,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import io.opendroid.app.ui.theme.ThemeMode
+import io.opendroid.app.wireless.WirelessSetup
 import io.opendroid.engine.api.BridgeChannel
 import io.opendroid.engine.api.EngineCapabilities
 import io.opendroid.engine.api.HardwareChannelMetrics
@@ -702,6 +703,8 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
 
     // --- R02 & R09: Lifecycle commands executed on appScope so rotation never cancels them ---
 
+    internal val wireless = WirelessSetup(app, viewModelScope) { instances.value.any { it.isActive } }
+
     private val _processLimit = MutableStateFlow<ProcessLimit?>(null)
     internal val processLimit = _processLimit.asStateFlow()
     private var pendingLaunch: (() -> Unit)? = null
@@ -718,7 +721,7 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     internal fun recheckProcessLimit() {
-        if (pendingLaunch == null) return
+        if (pendingLaunch == null || wireless.state.value.visible) return
         limitCheck?.cancel()
         limitCheck = viewModelScope.launch {
             val result = withContext(Dispatchers.IO) { readProcessLimit(app) }
@@ -1345,6 +1348,7 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     override fun onCleared() {
+        wireless.close()
         previewGeneration.incrementAndGet()
         previewJob?.cancel()
         cleanupCurrentPreviewTemp()

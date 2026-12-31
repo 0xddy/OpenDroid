@@ -1,0 +1,103 @@
+package io.opendroid.app.wireless
+
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.util.zip.GZIPOutputStream
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+class HostSetupTest {
+    @get:Rule val temp = TemporaryFolder()
+    private val stamp = "6.6.66-android15\n#1 SMP PREEMPT\n"
+    private val setup by lazy { HostSetup(temp.root, stamp) }
+
+    private fun compress(text: String): ByteArray = ByteArrayOutputStream().apply {
+        GZIPOutputStream(this).use { it.write(text.encodeToByteArray()) }
+    }.toByteArray()
+
+    @Test
+    fun onlyLocalUnprivilegedPortNumbers() {
+        assertEquals(35565, localPort("35565"))
+        assertEquals(65535, localPort("65535"))
+        for (text in listOf("", "22", "0000", "+9999", "65536", "127.0.0.1:5555", "1234\n")) {
+            assertNull(localPort(text))
+        }
+    }
+
+    @Test
+    fun neverPublishInvalidOrStaleKernelData() {
+        val valid = compress("# test\nCONFIG_ARM64=y\n")
+        val inputs = mutableMapOf(
+            HostCommand.KERNEL to stamp.encodeToByteArray(),
+            HostCommand.POLICY to "33".encodeToByteArray(),
+            HostCommand.CONFIG to valid,
+        )
+        setup.importKernel(inputs::getValue)
+        assertTrue(setup.isCurrent())
+        assertFalse(HostSetup(temp.root, "new kernel").isCurrent())
+        for ((command, bad) in listOf(
+            HostCommand.KERNEL to "other".encodeToByteArray(),
+            HostCommand.POLICY to "0".encodeToByteArray(),
+            HostCommand.POLICY to "33\nerror".encodeToByteArray(),
+            HostCommand.CONFIG to compress("# test\nCONFIG_X86=y\n"),
+            HostCommand.CONFIG to valid.copyOf(valid.size - 2),
+            HostCommand.CONFIG to compress("\nCONFIG_ARM64=y\n" + "A".repeat(4194304)),
+        )) {
+            val old = inputs.put(command, bad)!!
+            assertThrows(SetupFailure::class.java) { setup.importKernel(inputs::getValue) }
+            inputs[command] = old
+            assertTrue(setup.isCurrent())
+            assertArrayEquals(valid, File(temp.root, "kernel-info/config.gz").readBytes())
+        }
+    }
+
+    @Test
+    fun repeatedDisableAndRestoreRespectOriginal() {
+        for (initial in listOf("true", "1", "null", "false", "0")) {
+            var value = initial
+            val commands = mutableListOf<HostCommand>()
+            fun run(command: HostCommand): ByteArray {
+                if (command == HostCommand.MONITOR) return value.encodeToByteArray()
+                commands += command
+                value = when (command) {
+                    HostCommand.ENABLE -> "true"
+                    HostCommand.ONE -> "1"
+                    HostCommand.REMOVE -> "null"
+                    HostCommand.DISABLE -> "false"
+                    else -> error("Unexpected command")
+                }
+                return byteArrayOf()
+            }
+            repeat(2) { setup.changeMonitor(false, ::run) }
+            val changed = initial !in setOf("false", "0")
+            assertEquals(changed, setup.canRestore)
+            if (changed) setup.changeMonitor(true, ::run)
+            assertEquals(initial, value)
+            assertEquals(if (changed) 2 else 0, commands.size)
+            assertFalse(setup.canRestore)
+        }
+    }
+
+    @Test
+    fun preserveBackupOnRefusalOrExternalChange() {
+        var current = "null"
+        fun denied(cmd: HostCommand): ByteArray = when (cmd) {
+            HostCommand.MONITOR -> current.encodeToByteArray()
+            HostCommand.DISABLE -> byteArrayOf()
+            else -> error("Unexpected write")
+        }
+        assertThrows(SetupFailure::class.java) { setup.changeMonitor(false, ::denied) }
+        assertTrue(setup.canRestore)
+        current = "true"
+        assertThrows(SetupFailure::class.java) { setup.changeMonitor(true, ::denied) }
+        assertTrue(setup.canRestore)
+        assertEquals("null", File(temp.root, "original-phantom-monitor").readText())
+    }
+}

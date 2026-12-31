@@ -51,6 +51,8 @@ if [ -z "$APP_APK" ]; then
 fi
 
 REQUIRED_LIBS=(
+  "lib/arm64-v8a/libconscrypt_jni.so"
+  "lib/arm64-v8a/libspake2.so"
   "lib/arm64-v8a/libvine_runtime.so"
   "lib/arm64-v8a/libopendroid_rootfs.so"
   "lib/arm64-v8a/libvine_helper.so"
@@ -126,6 +128,10 @@ if [ -x "$AAPT2" ]; then
   MANIFEST_DUMP="$("$AAPT2" dump xmltree "$APP_APK" --file AndroidManifest.xml)"
   if ! grep -Fq 'package="io.opendroid.app"' <<< "$MANIFEST_DUMP"; then
     echo "ERROR: APK package is not io.opendroid.app" >&2
+    exit 1
+  fi
+  if grep -Eq 'android[.]permission[.](READ_PHONE_STATE|READ_EXTERNAL_STORAGE|WRITE_EXTERNAL_STORAGE|WRITE_SECURE_SETTINGS)' <<< "$MANIFEST_DUMP"; then
+    echo "ERROR: Unexpected phone, storage or privileged settings permission in the merged manifest" >&2
     exit 1
   fi
   if grep -qiE 'wayondroid|vineos|hexadecinull' <<< "$MANIFEST_DUMP"; then
