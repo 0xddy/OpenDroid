@@ -187,8 +187,10 @@ internal fun InstanceDetailScreen(
     }
 
     if (showGappsPicker) {
+        val apiLevel = state.metadata?.apiLevel
+        val matchingGapps = builtInGapps.filter { it.spec.apiLevel == apiLevel }
         val builtInFileNames = builtInGapps.map { it.spec.fileName }.toSet()
-        val extraLocalPackages = localGapps.filter { it.summary.valid && it.file.name !in builtInFileNames }
+        val extraLocalPackages = localGapps.filter { it.summary.valid && it.summary.apiLevel == apiLevel && it.file.name !in builtInFileNames }
         AlertDialog(
             onDismissRequest = { showGappsPicker = false },
             shape = RoundedCornerShape(28.dp),
@@ -198,17 +200,17 @@ internal fun InstanceDetailScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         if (hasGmsInRootfs) {
-                            "镜像已内置 GMS，也可切换内置扩展包。"
+                            "已检测到 Google 服务，可切换同版本扩展包。"
                         } else {
-                            "直接选用内置 Google 服务包，无需外部找包。"
+                            "仅可使用与本机镜像（API $apiLevel）匹配的 ARM64 扩展包。"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    for (entry in builtInGapps) {
+                    for (entry in matchingGapps) {
                         val cached = entry.cachedFile
                         val selected = cached != null && state.systemAddons.gappsArchivePath == cached.absolutePath
-                        val isRecommended = entry.spec.id == BuiltInRomCatalog.ID_GAPPS_CORE
+                        val isRecommended = entry.spec.coreGappsRangeTrim
                         FilledTonalButton(
                             onClick = {
                                 showGappsPicker = false
@@ -542,7 +544,7 @@ internal fun InstanceDetailScreen(
                         resolvedEnv = resolvedEnv,
                         hasGmsInRootfs = hasGmsInRootfs,
                         gappsDownload = romDownload?.takeIf {
-                            it.romId == BuiltInRomCatalog.ID_GAPPS_CORE || it.romId == BuiltInRomCatalog.ID_GAPPS_FULL
+                            builtInGapps.any { entry -> entry.spec.id == it.romId && entry.spec.apiLevel == state.metadata?.apiLevel }
                         },
                         onShowGappsPicker = { showGappsPicker = true },
                         onShowEnvEditor = { showEnvEditor = true },

@@ -24,6 +24,7 @@ import io.opendroid.engine.api.TouchContact
 import io.opendroid.image.BuiltInRomCatalog
 import io.opendroid.image.BuiltInRomSpec
 import io.opendroid.image.ImageCheckResult
+import io.opendroid.image.ImageCompatibility
 import io.opendroid.image.RomDownloadProgress
 import io.opendroid.image.RomDownloader
 import io.opendroid.image.VromInspection
@@ -63,7 +64,11 @@ sealed interface VromPreviewState {
         val sourceLabel: String,
         val stagedFile: File,
         val deleteStagedAfterUse: Boolean,
-    ) : VromPreviewState
+    ) : VromPreviewState {
+        val includesGapps: Boolean
+            get() = listOf(inspection.fileName, inspection.manifest.displayName, inspection.manifest.description)
+                .any { it.contains("gapps", ignoreCase = true) }
+    }
 
     data class Invalid(
         val displayLabel: String,
@@ -378,7 +383,7 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
         val preview = _vromPreview.value as? VromPreviewState.Valid ?: return
         createInstanceFromPendingPreview(
             options = CreateInstanceOptions(
-                name = preview.inspection.manifest.displayName.ifBlank { "OpenDroid Android 13" },
+                name = preview.inspection.manifest.displayName,
                 autoStart = autoStart,
             ),
             onCreated = onCreated,
@@ -390,37 +395,18 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
         onCreated: (String) -> Unit = {},
     ) {
         val preview = _vromPreview.value as? VromPreviewState.Valid ?: return
-        _vromPreview.value = null
-        val isGappsImage = preview.inspection.fileName.contains("gapps", ignoreCase = true) ||
-            preview.inspection.manifest.displayName.contains("gapps", ignoreCase = true) ||
-            preview.inspection.manifest.description.contains("gapps", ignoreCase = true)
-        if (options.googleServicesEnabled && !isGappsImage && options.gappsArchivePath.isBlank()) {
-            val cachedGapps = firstValidCachedGappsFile()
-            if (cachedGapps != null) {
-                createInstanceFromVromFile(
-                    vromFile = preview.stagedFile,
-                    deleteSourceAfterUse = preview.deleteStagedAfterUse,
-                    options = options.copy(gappsArchivePath = cachedGapps.absolutePath),
-                    onCreated = onCreated,
-                )
-            } else {
-                downloadBuiltInGapps { gappsFile ->
-                    createInstanceFromVromFile(
-                        vromFile = preview.stagedFile,
-                        deleteSourceAfterUse = preview.deleteStagedAfterUse,
-                        options = options.copy(gappsArchivePath = gappsFile.absolutePath),
-                        onCreated = onCreated,
-                    )
-                }
-            }
-            return
+        fun create(resolved: CreateInstanceOptions) {
+            if (_vromPreview.value !== preview) return
+            _vromPreview.value = null
+            createInstanceFromVromFile(preview.stagedFile, preview.deleteStagedAfterUse, resolved, onCreated)
         }
-        createInstanceFromVromFile(
-            vromFile = preview.stagedFile,
-            deleteSourceAfterUse = preview.deleteStagedAfterUse,
-            options = options,
-            onCreated = onCreated,
-        )
+        if (options.googleServicesEnabled && !preview.includesGapps && options.gappsArchivePath.isBlank()) {
+            withMatchingGapps(preview.inspection.manifest.apiLevel) { file ->
+                create(options.copy(gappsArchivePath = file.absolutePath))
+            }
+        } else {
+            create(options)
+        }
     }
 
     fun createFromBuiltInRom(
@@ -429,83 +415,51 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
         onCreated: (String) -> Unit = {},
     ) {
         val status = _builtInRoms.value.firstOrNull { it.spec.id == romId } ?: return
-        val cached = status.cachedFile
-
-        // If user enabled Google Services on a non-GMS built-in preset (e.g. ColorOS 13):
-        // 1) If no local .vrom is cached yet, download the native GAPPS .vrom directly (single download, GMS baked in).
-        // 2) If a local VANILLA .vrom is already cached, attach cached MindTheGapps or auto-download built-in MindTheGapps.
-        if (options.googleServicesEnabled && !status.spec.includesGoogleServices) {
-            val gappsRomStatus = _builtInRoms.value.firstOrNull { it.spec.id == BuiltInRomCatalog.ID_ANDROID13_GAPPS }
-            if (gappsRomStatus?.cachedFile != null && gappsRomStatus.cachedFile.isFile) {
-                createInstanceFromVromFile(
-                    vromFile = gappsRomStatus.cachedFile,
-                    deleteSourceAfterUse = false,
-                    options = options,
-                    onCreated = onCreated,
-                )
-                return
+        ImageCompatibility.pageSizeError(status.spec.pageSizes, compatibility.value.pageSizeBytes)?.let {
+            _bannerMessage.value = it
+            return
+        }
+        val variant = if (options.googleServicesEnabled && !status.spec.includesGoogleServices) {
+            _builtInRoms.value.firstOrNull {
+                it.spec.includesGoogleServices && it.spec.apiLevel == status.spec.apiLevel &&
+                    compatibility.value.pageSizeBytes in it.spec.pageSizes && (it.isReadyLocally || !status.isReadyLocally)
             }
-            if (cached == null || !cached.isFile) {
-                downloadBuiltInRom(BuiltInRomCatalog.ID_ANDROID13_GAPPS) { downloadedFile ->
-                    createInstanceFromVromFile(
-                        vromFile = downloadedFile,
-                        deleteSourceAfterUse = false,
-                        options = options,
-                        onCreated = onCreated,
-                    )
+        } else {
+            null
+        }
+        val selected = variant ?: status
+        fun create(rom: File) {
+            if (options.googleServicesEnabled && !selected.spec.includesGoogleServices) {
+                withMatchingGapps(selected.spec.apiLevel) { file ->
+                    createInstanceFromVromFile(rom, false, options.copy(gappsArchivePath = file.absolutePath), onCreated)
                 }
-                return
-            }
-            val cachedGapps = firstValidCachedGappsFile()
-            if (cachedGapps != null) {
-                createInstanceFromVromFile(
-                    vromFile = cached,
-                    deleteSourceAfterUse = false,
-                    options = options.copy(gappsArchivePath = cachedGapps.absolutePath),
-                    onCreated = onCreated,
-                )
             } else {
-                downloadBuiltInGapps { gappsFile ->
-                    createInstanceFromVromFile(
-                        vromFile = cached,
-                        deleteSourceAfterUse = false,
-                        options = options.copy(gappsArchivePath = gappsFile.absolutePath),
-                        onCreated = onCreated,
-                    )
-                }
+                createInstanceFromVromFile(rom, false, options, onCreated)
             }
-            return
         }
+        val cached = selected.cachedFile
+        if (cached != null && cached.isFile) create(cached) else downloadBuiltInRom(selected.spec.id, ::create)
+    }
 
-        if (cached != null && cached.isFile) {
-            createInstanceFromVromFile(
-                vromFile = cached,
-                deleteSourceAfterUse = false,
-                options = options,
-                onCreated = onCreated,
-            )
-            return
+    private fun withMatchingGapps(apiLevel: Int, onReady: (File) -> Unit) {
+        val cached = _localGapps.value.firstOrNull {
+            it.summary.valid && it.summary.apiLevel == apiLevel && it.file.isFile
         }
-        downloadBuiltInRom(romId) { downloadedFile ->
-            createInstanceFromVromFile(
-                vromFile = downloadedFile,
-                deleteSourceAfterUse = false,
-                options = options,
-                onCreated = onCreated,
-            )
+        val core = BuiltInRomCatalog.coreGappsFor(apiLevel)
+        when {
+            cached != null -> onReady(cached.file)
+            core != null -> downloadBuiltInGapps(core.id, onReady)
+            else -> _bannerMessage.value = "暂无匹配 API $apiLevel 的 Google 服务包，请导入同版本 ARM64 包。"
         }
     }
 
-    fun firstValidCachedGappsFile(): File? =
-        _localGapps.value.firstOrNull { it.summary.valid && it.file.isFile }?.file
-
     fun downloadBuiltInGapps(
-        specId: String = BuiltInRomCatalog.ID_GAPPS_CORE,
+        specId: String,
         onReady: (File) -> Unit = {},
     ) {
-        val spec = BuiltInRomCatalog.findById(specId) ?: BuiltInRomCatalog.builtInGappsCore
+        val spec = BuiltInRomCatalog.builtInGappsPackages.firstOrNull { it.id == specId } ?: return
         val existing = File(app.gappsDir, spec.fileName)
-        if (existing.isFile && runtime.inspectGappsArchive(existing).valid) {
+        if (existing.isFile && runtime.inspectGappsArchive(existing).let { it.valid && it.apiLevel == spec.apiLevel }) {
             refreshLocalFiles()
             onReady(existing)
             return
@@ -524,9 +478,9 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
                     onSuccess = { file ->
                         val info = runtime.inspectGappsArchive(file)
                         _romDownload.value = null
-                        if (!info.valid) {
+                        if (!info.valid || info.apiLevel != spec.apiLevel) {
                             file.delete()
-                            _bannerMessage.value = info.reason
+                            _bannerMessage.value = info.reason.ifBlank { "下载的 Google 服务包版本不匹配" }
                             return@fold
                         }
                         refreshLocalFiles()
@@ -589,7 +543,7 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
 
     /**
      * Enables Google Services without forcing manual external file selection:
-     * uses built-in rootfs GMS, any locally cached MindTheGapps ZIP, or auto-downloads MindTheGapps 13.
+     * uses built-in GMS or a package matching the guest API level.
      */
     fun enableGoogleServicesSmart(instanceId: String) {
         val current = controller.observe(instanceId).value
@@ -598,18 +552,7 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
             updateSystemAddons(instanceId, addons.copy(googleServicesEnabled = true))
             return
         }
-        val cached = firstValidCachedGappsFile()
-        if (cached != null) {
-            updateSystemAddons(
-                instanceId,
-                addons.copy(
-                    googleServicesEnabled = true,
-                    gappsArchivePath = cached.absolutePath,
-                ),
-            )
-            return
-        }
-        downloadBuiltInGapps { downloaded ->
+        withMatchingGapps(current.metadata?.apiLevel ?: return) { downloaded ->
             val latest = controller.observe(instanceId).value.systemAddons
             updateSystemAddons(
                 instanceId,
@@ -641,7 +584,10 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
                         _romDownload.value = null
                         refreshLocalFiles()
                         _bannerMessage.value = "镜像已就绪：${spec.title}"
-                        withContext(Dispatchers.Main) { onReady(file) }
+                        withContext(Dispatchers.Main) {
+                            downloadJob = null // onReady may start the matching GApps download.
+                            onReady(file)
+                        }
                     },
                     onFailure = { err ->
                         _romDownload.value = null
@@ -693,7 +639,7 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
                     InstanceCommand.ImportAndCreate(
                         operationId = "import-${System.nanoTime()}",
                         instanceId = instanceId,
-                        name = options.name.trim().ifBlank { "OpenDroid Android 13" },
+                        name = options.name.trim(),
                         vromPath = vromFile.absolutePath,
                         displayWidth = w,
                         displayHeight = h,
@@ -732,7 +678,7 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
                 InstanceCommand.ImportAndCreate(
                     operationId = "import-${System.nanoTime()}",
                     instanceId = instanceId,
-                    name = "OpenDroid Android 13",
+                    name = "", // Use the verified manifest display name.
                     vromPath = vromFile.absolutePath,
                     displayWidth = w,
                     displayHeight = h,
@@ -1097,6 +1043,13 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
     fun updateSystemAddons(instanceId: String, addons: SystemAddonsConfig) {
         runtime.scope.launch(Dispatchers.IO) {
             val prev = controller.observe(instanceId).value
+            if (addons.googleServicesEnabled && addons.gappsArchivePath.isNotBlank()) {
+                val info = runtime.inspectGappsArchive(File(addons.gappsArchivePath))
+                if (!info.valid || info.apiLevel != prev.metadata?.apiLevel) {
+                    _bannerMessage.value = info.reason.ifBlank { "Google 服务包与当前 Android 版本不匹配，请重新选择。" }
+                    return@launch
+                }
+            }
             val receipt = controller.submit(
                 InstanceCommand.UpdateSystemAddons(
                     operationId = "addons-${System.nanoTime()}",
@@ -1126,7 +1079,7 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch(Dispatchers.IO) {
             _isImportingAddon.value = true
             _bannerMessage.value = "正在校验并导入 Google 服务扩展包…"
-            val rawName = (queryDisplayName(uri) ?: "MindTheGapps-13-arm64.zip")
+            val rawName = (queryDisplayName(uri) ?: "Gapps-${System.currentTimeMillis()}.zip")
                 .replace(Regex("[^A-Za-z0-9._-]"), "_")
                 .let { if (it.endsWith(".zip", ignoreCase = true)) it else "$it.zip" }
             val dest = File(app.gappsDir, rawName)

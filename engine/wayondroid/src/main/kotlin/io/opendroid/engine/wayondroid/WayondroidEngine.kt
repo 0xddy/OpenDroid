@@ -249,8 +249,12 @@ class WayondroidEngine(
                 throw IllegalStateException(err)
             }
             if (beforeStartOverlay != null) {
-                withContext(Dispatchers.IO) {
-                    beforeStartOverlay.invoke(id, instanceDir)
+                try {
+                    withContext(Dispatchers.IO) { beforeStartOverlay.invoke(id, instanceDir) }
+                } catch (e: Exception) {
+                    // Nothing has been dispatched to the helper yet.
+                    activeRuns.remove(id.value)
+                    throw e
                 }
             }
 
@@ -551,7 +555,7 @@ class WayondroidEngine(
                                     instanceId = id,
                                     runId = active.runId,
                                     stage = EngineStage.BOOTING,
-                                    message = "正在启动 Android 13 容器（首次启动需要解包和编译系统应用）…",
+                                    message = "正在启动 Android 容器（首次启动需要解包和编译系统应用）…",
                                 ),
                             )
                         }
@@ -564,7 +568,7 @@ class WayondroidEngine(
                                     runId = active.runId,
                                     stage = EngineStage.BOOT_COMPLETED,
                                     bootCompleted = true,
-                                    message = "Android 13 系统服务已就绪，等待桌面首帧渲染…",
+                                    message = "Android 系统服务已就绪，等待桌面首帧渲染…",
                                 ),
                             )
                         }

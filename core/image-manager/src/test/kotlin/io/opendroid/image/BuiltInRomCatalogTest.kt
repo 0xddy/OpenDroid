@@ -42,16 +42,52 @@ class BuiltInRomCatalogTest {
     }
 
     @Test
+    fun selectsOnlyMatchingRomAndGoogleServicesVersions() {
+        assertEquals(BuiltInRomCatalog.ID_COLOROS_13, BuiltInRomCatalog.preferredRom(4096)?.id)
+        assertNull(BuiltInRomCatalog.preferredRom(16384))
+        assertNull(BuiltInRomCatalog.coreGappsFor(34))
+        assertNull(BuiltInRomCatalog.coreGappsFor(37))
+        val tmp = Files.createTempDirectory("opendroid-version").toFile()
+        try {
+            val cached = File(tmp, BuiltInRomCatalog.builtInGappsCore.fileName)
+            for (api in listOf(33, 35, 36)) {
+                val spec = BuiltInRomCatalog.coreGappsFor(api)!!
+                assertTrue(spec.downloadUrl.contains("MindTheGapps/${api - 20}.0.0-arm64/"))
+                assertTrue(spec.coreGappsRangeTrim)
+                // Even an old 13 cache name must defer to the actual package.
+                ZipOutputStream(cached.outputStream()).use { zip ->
+                    zip.putNextEntry(ZipEntry("build.prop"))
+                    zip.write("arch=arm64\nversion=$api\nversion_nice=${api - 20}.0.0\n".toByteArray())
+                }
+                assertEquals(api, GappsVersion.apiLevel(cached))
+            }
+            for (props in listOf("arch=x86_64\nversion=33", "arch=arm64\nversion=36\nversion_nice=15.0.0")) {
+                ZipOutputStream(cached.outputStream()).use { zip ->
+                    zip.putNextEntry(ZipEntry("build.prop"))
+                    zip.write(props.toByteArray())
+                }
+                assertNull(GappsVersion.apiLevel(cached))
+            }
+            ZipOutputStream(cached.outputStream()).use { it.putNextEntry(ZipEntry("system/product/legacy.apk")) }
+            assertEquals(33, GappsVersion.apiLevel(cached))
+            assertNull(GappsVersion.apiLevel(cached.copyTo(File(tmp, "unknown.zip"))))
+        } finally {
+            tmp.deleteRecursively()
+        }
+    }
+
+    @Test
     fun romDownloaderRangeTrimsOnlyCorePlayStoreEntriesFromRemoteZip() = runTest {
         val expectedPhonesky = "play-store-apk-data".repeat(1000).toByteArray()
         val expectedGmsCore = "gms-core-apk-data".repeat(2000).toByteArray()
-        val zipBytes = ByteArrayOutputStream().apply {
+        fun mockPackage(api: Int) = ByteArrayOutputStream().apply {
             ZipOutputStream(this).use { zos ->
                 fun put(name: String, content: ByteArray) {
                     zos.putNextEntry(ZipEntry(name))
                     zos.write(content)
                     zos.closeEntry()
                 }
+                put("build.prop", "arch=arm64\nversion=$api\nversion_nice=${api - 20}.0.0\n".toByteArray())
                 put("system/product/priv-app/Phonesky/Phonesky.apk", expectedPhonesky)
                 put("system/product/priv-app/GmsCore/GmsCore.apk", expectedGmsCore)
                 put("system/system_ext/priv-app/GoogleServicesFramework/GoogleServicesFramework.apk", "gsf-data".toByteArray())
@@ -63,7 +99,9 @@ class BuiltInRomCatalogTest {
         }.toByteArray()
 
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val archives = listOf(33, 35, 36).associateWith { mockPackage(it) }
         server.createContext("/mindthegapps.zip") { exchange ->
+            val zipBytes = archives.getValue(exchange.requestURI.query.toInt())
             if (exchange.requestMethod == "HEAD") {
                 exchange.responseHeaders.add("Accept-Ranges", "bytes")
                 exchange.responseHeaders.add("Content-Length", zipBytes.size.toString())
@@ -90,13 +128,27 @@ class BuiltInRomCatalogTest {
         val tempDir = Files.createTempDirectory("opendroid-gapps-core").toFile()
         try {
             val port = server.address.port
-            val spec = BuiltInRomCatalog.builtInGappsCore.copy(
-                downloadUrl = "http://127.0.0.1:$port/mindthegapps.zip",
+            fun localSpec(api: Int) = BuiltInRomCatalog.coreGappsFor(api)!!.copy(
+                downloadUrl = "http://127.0.0.1:$port/mindthegapps.zip?$api",
+                fallbackUrls = emptyList(),
                 expectedBytes = 64 * 1024L,
             )
+            for (api in listOf(35, 36)) {
+                val trimmed = RomDownloader().download(localSpec(api), tempDir).getOrThrow()
+                assertEquals(api, GappsVersion.apiLevel(trimmed))
+                ZipFile(trimmed).use { zip ->
+                    assertNotNull(zip.getEntry("system/product/priv-app/GmsCore/GmsCore.apk"))
+                    assertNull(zip.getEntry("system/product/priv-app/VelvetTitan/VelvetTitan.apk"))
+                }
+            }
+            val spec = localSpec(33)
             val result = RomDownloader().download(spec, tempDir)
             assertTrue("Core Range download must succeed: ${result.exceptionOrNull()}", result.isSuccess)
+            val wrong = spec.copy(fileName = "wrong-version.zip", androidVersion = "16")
+            assertTrue(RomDownloader().download(wrong, tempDir).isFailure)
+            assertFalse(File(tempDir, wrong.fileName).exists())
             val outZip = result.getOrThrow()
+            assertEquals(33, GappsVersion.apiLevel(outZip))
             ZipFile(outZip).use { zf ->
                 val phoneskyEntry = zf.getEntry("system/product/priv-app/Phonesky/Phonesky.apk")
                 val gmsEntry = zf.getEntry("system/product/priv-app/GmsCore/GmsCore.apk")

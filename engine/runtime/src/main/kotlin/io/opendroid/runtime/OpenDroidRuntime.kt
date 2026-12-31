@@ -31,6 +31,7 @@ import io.opendroid.guest.GuestOverlayProvisioner
 import io.opendroid.guest.GuestPackageIdentityResolver
 import io.opendroid.image.DefaultImageManager
 import io.opendroid.image.HostImageEnvironment
+import io.opendroid.image.ImageCompatibility
 import io.opendroid.instance.DefaultInstanceController
 import io.opendroid.instance.DeviceEnvironmentProfile
 import io.opendroid.instance.InstanceCommand
@@ -73,9 +74,10 @@ data class HostCompatibilityReport(
     val nativeLoaded: Boolean,
     val hostProbeSummary: String,
 ) {
+    val hasSupportedPageSize: Boolean get() = pageSizeBytes in ImageCompatibility.supportedPageSizes
     val isCompatible: Boolean
         get() = "arm64-v8a" in supportedAbis &&
-            pageSizeBytes == 4096 &&
+            hasSupportedPageSize &&
             missingBinaries.isEmpty() &&
             nativeLoaded
 }
@@ -97,6 +99,7 @@ data class GappsPackageSummary(
     val hasPlayServices: Boolean,
     val hasGsf: Boolean,
     val reason: String = "",
+    val apiLevel: Int? = null,
 )
 
 /**
@@ -142,9 +145,11 @@ class OpenDroidRuntime(
             ),
             scope = scope,
             beforeStartOverlay = { id, instanceDir ->
+                ImageCompatibility.verifyGuestElf(instanceDir, currentHostImageEnvironment().pageSizeBytes)
                 val instState = controller.observe(id.value).value
                 overlayProvisioner.apply(
                     instanceDir = instanceDir,
+                    apiLevel = checkNotNull(instState.metadata).apiLevel,
                     containerRootEnabled = permissions.isContainerRootEnabled(id),
                     hostLenses = cameraSource.enumerateLenses(),
                     hostSensors = hostProfileReader.enumerateHostSensors(),
@@ -304,6 +309,7 @@ class OpenDroidRuntime(
             hasPlayServices = info.hasPlayServices,
             hasGsf = info.hasGsf,
             reason = info.reason,
+            apiLevel = info.apiLevel,
         )
     }
 
@@ -438,7 +444,7 @@ class OpenDroidRuntime(
     }
 
     fun currentHostImageEnvironment(): HostImageEnvironment {
-        val pageSize = runCatching { Os.sysconf(OsConstants._SC_PAGESIZE).toInt() }.getOrDefault(4096)
+        val pageSize = runCatching { Os.sysconf(OsConstants._SC_PAGESIZE).toInt() }.getOrDefault(0)
         val freeBytes = runCatching { StatFs(instancesDir.absolutePath).availableBytes }.getOrDefault(0L)
         return HostImageEnvironment(
             supportedAbis = Build.SUPPORTED_ABIS.toSet(),

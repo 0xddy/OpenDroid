@@ -49,6 +49,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
@@ -85,21 +86,21 @@ internal fun CreateInstanceScreen(
     val isCreating by vm.isCreatingInstance.collectAsStateWithLifecycle()
     val banner by vm.bannerMessage.collectAsStateWithLifecycle()
 
-    // 0 = 内置镜像, 1 = 本地文件
-    var sourceTab by rememberSaveable { mutableIntStateOf(if (!initialLocalVromPath.isNullOrBlank()) 1 else 0) }
-    var selectedBuiltInId by rememberSaveable { mutableStateOf(BuiltInRomCatalog.ID_COLOROS_13) }
+    val initialBuiltIn = BuiltInRomCatalog.preferredRom(compat.pageSizeBytes)
+    // Prefer a compatible built-in image. Until a universal ROM ships, 16 KB hosts open local import.
+    var sourceTab by rememberSaveable {
+        mutableIntStateOf(if (!initialLocalVromPath.isNullOrBlank() || initialBuiltIn == null) 1 else 0)
+    }
+    var selectedBuiltInId by rememberSaveable { mutableStateOf(initialBuiltIn?.id.orEmpty()) }
     var selectedLocalPath by rememberSaveable { mutableStateOf(initialLocalVromPath.orEmpty()) }
 
-    val initialBuiltIn = remember(selectedBuiltInId) {
-        BuiltInRomCatalog.findById(selectedBuiltInId) ?: BuiltInRomCatalog.entries.first()
-    }
     var customNameEdited by rememberSaveable { mutableStateOf(false) }
-    var instanceName by rememberSaveable { mutableStateOf(initialBuiltIn.defaultInstanceName) }
-    var selectedPresetId by rememberSaveable { mutableStateOf(initialBuiltIn.defaultPresetId) }
+    var instanceName by rememberSaveable { mutableStateOf(initialBuiltIn?.defaultInstanceName ?: "OpenDroid") }
+    var selectedPresetId by rememberSaveable { mutableStateOf(initialBuiltIn?.defaultPresetId ?: "host") }
     var resolutionId by rememberSaveable { mutableStateOf(DisplayResolutionPreset.AUTO.id) }
     var ramMb by rememberSaveable { mutableIntStateOf(2048) }
     var rootEnabled by rememberSaveable { mutableStateOf(false) }
-    var gmsEnabled by rememberSaveable { mutableStateOf(initialBuiltIn.includesGoogleServices) }
+    var gmsEnabled by rememberSaveable { mutableStateOf(initialBuiltIn?.includesGoogleServices == true) }
     var screenOffEnabled by rememberSaveable { mutableStateOf(false) }
 
     var showNameDialog by remember { mutableStateOf(false) }
@@ -128,15 +129,14 @@ internal fun CreateInstanceScreen(
     }
 
     // Update default name when a local file preview succeeds (unless user manually edited name).
-    LaunchedEffect(vromPreview) {
+    LaunchedEffect(vromPreview, sourceTab) {
         val valid = vromPreview as? VromPreviewState.Valid ?: return@LaunchedEffect
         if (sourceTab == 1 && !customNameEdited) {
-            instanceName = valid.inspection.manifest.displayName.ifBlank { "OpenDroid 13" }
+            instanceName = valid.inspection.manifest.displayName.ifBlank { "OpenDroid" }
         }
     }
 
     val selectedBuiltInStatus = builtInRoms.firstOrNull { it.spec.id == selectedBuiltInId }
-        ?: builtInRoms.firstOrNull()
     val resolution = DisplayResolutionPreset.entries.firstOrNull { it.id == resolutionId }
         ?: DisplayResolutionPreset.AUTO
     val presetLabel = DeviceProfilePresets.all.firstOrNull { it.id == selectedPresetId }?.label
@@ -151,25 +151,34 @@ internal fun CreateInstanceScreen(
         gmsEnabled = status.spec.includesGoogleServices
     }
 
+    val localPreview = vromPreview as? VromPreviewState.Valid
+    val selectedApi = if (sourceTab == 0) selectedBuiltInStatus?.spec?.apiLevel else localPreview?.inspection?.manifest?.apiLevel
+    val selectedHasBuiltInGms = if (sourceTab == 0) {
+        selectedBuiltInStatus?.spec?.includesGoogleServices == true
+    } else {
+        localPreview?.includesGapps == true
+    }
+    val coreGapps = selectedApi?.let(BuiltInRomCatalog::coreGappsFor)
+    val hasCachedGapps = localGapps.any { it.summary.valid && it.summary.apiLevel == selectedApi }
+    val gmsAvailable = selectedHasBuiltInGms || hasCachedGapps || coreGapps != null
+
     fun buildOptions(autoStart: Boolean) = CreateInstanceOptions(
-        name = instanceName.trim().ifBlank { "OpenDroid 13" },
+        name = instanceName.trim().ifBlank { "OpenDroid" },
         presetId = selectedPresetId,
         resolution = resolution,
         ramMb = ramMb,
         containerRootEnabled = rootEnabled,
-        googleServicesEnabled = gmsEnabled,
+        googleServicesEnabled = gmsEnabled && gmsAvailable,
         keepAliveScreenOff = screenOffEnabled,
         autoStart = autoStart,
     )
 
-    val hasCachedGapps = localGapps.any { it.summary.valid }
     val busy = isCreating || romDownload != null
     val canSubmit = compat.isCompatible && !busy && when (sourceTab) {
-        0 -> selectedBuiltInStatus != null
+        0 -> selectedBuiltInStatus != null && compat.pageSizeBytes in selectedBuiltInStatus.spec.pageSizes
         else -> vromPreview is VromPreviewState.Valid
     }
-    val selectedHasBuiltInGms = sourceTab == 0 && selectedBuiltInStatus?.spec?.includesGoogleServices == true
-    val needsGappsDownload = gmsEnabled && !selectedHasBuiltInGms && !hasCachedGapps
+    val needsGappsDownload = gmsEnabled && coreGapps != null && !selectedHasBuiltInGms && !hasCachedGapps
     val needsRomDownload = sourceTab == 0 && selectedBuiltInStatus != null && !selectedBuiltInStatus.isReadyLocally
     val needsDownload = needsRomDownload || needsGappsDownload
 
@@ -528,6 +537,14 @@ internal fun CreateInstanceScreen(
 
             if (sourceTab == 0) {
                 ExpressiveSectionHeader("选择系统")
+                if (initialBuiltIn == null) {
+                    Text(
+                        "暂无适配本机 ${compat.pageSizeBytes / 1024} KB 页的内置镜像。请从「本地文件」导入兼容的 .vrom。",
+                        modifier = Modifier.padding(horizontal = 12.dp),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 ExpressiveTileGroup {
                     for (entry in builtInRoms) {
                         tile {
@@ -535,6 +552,7 @@ internal fun CreateInstanceScreen(
                             BuiltInRomTile(
                                 icon = builtInRomIcon(entry.spec.id),
                                 entry = entry,
+                                compatible = compat.pageSizeBytes in entry.spec.pageSizes,
                                 selected = selected,
                                 onClick = { applyBuiltInSelection(entry) },
                             )
@@ -551,7 +569,7 @@ internal fun CreateInstanceScreen(
                             subtitle = if (selectedLocalPath.isBlank() && vromPreview is VromPreviewState.Valid) {
                                 (vromPreview as VromPreviewState.Valid).inspection.fileName
                             } else {
-                                "Android 13 ARM64"
+                                "ARM64 · 本机 ${compat.pageSizeBytes / 1024} KB 页"
                             },
                             enabled = compat.isCompatible && !busy,
                             onClick = { pickVrom.launch(arrayOf("*/*")) },
@@ -583,7 +601,7 @@ internal fun CreateInstanceScreen(
                     ExpressiveActionRow(
                         icon = OpenDroidIcons.EditName,
                         title = "名称",
-                        trailingText = instanceName.ifBlank { "OpenDroid 13" },
+                        trailingText = instanceName.ifBlank { "OpenDroid" },
                         onClick = { showNameDialog = true },
                     )
                 }
@@ -618,16 +636,19 @@ internal fun CreateInstanceScreen(
                 }
                 tile {
                     val gmsSub = when {
+                        selectedApi == null -> "请先选择兼容的系统镜像"
+                        !gmsAvailable -> "暂无匹配 API $selectedApi 的扩展包"
                         selectedHasBuiltInGms -> "镜像已内置 · Play 商店与服务"
                         gmsEnabled && hasCachedGapps -> "已就绪 · 启动时自动注入"
-                        gmsEnabled -> "将自动获取 Play 核心包（89 MB）"
+                        gmsEnabled && coreGapps != null -> "将自动获取 Play 核心包（${formatBytes(coreGapps.expectedBytes)}）"
                         else -> "Play 商店与服务"
                     }
                     ExpressiveToggleRow(
                         icon = OpenDroidIcons.GooglePlay,
                         title = "Google 服务",
                         subtitle = gmsSub,
-                        checked = gmsEnabled,
+                        checked = gmsEnabled && gmsAvailable,
+                        enabled = gmsAvailable,
                         onCheckedChange = { gmsEnabled = it },
                     )
                 }
@@ -647,6 +668,8 @@ internal fun CreateInstanceScreen(
     }
 }
 
+private fun pageLabel(sizes: List<Int>) = sizes.sorted().joinToString("·") { "${it / 1024}K" }
+
 private fun builtInRomIcon(romId: String): ImageVector = when (romId) {
     BuiltInRomCatalog.ID_COLOROS_13 -> OpenDroidIcons.ColorOsEmblem
     BuiltInRomCatalog.ID_ANDROID13_GAPPS -> OpenDroidIcons.GooglePlay
@@ -657,6 +680,7 @@ private fun builtInRomIcon(romId: String): ImageVector = when (romId) {
 private fun BuiltInRomTile(
     icon: ImageVector,
     entry: BuiltInRomStatus,
+    compatible: Boolean,
     selected: Boolean,
     onClick: () -> Unit,
 ) {
@@ -664,7 +688,8 @@ private fun BuiltInRomTile(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .alpha(if (compatible) 1f else 0.65f)
+            .clickable(enabled = compatible, onClick = onClick)
             .padding(horizontal = 18.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -684,7 +709,7 @@ private fun BuiltInRomTile(
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                text = entry.spec.subtitle,
+                text = "${pageLabel(entry.spec.pageSizes)} · ${entry.spec.subtitle}",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
@@ -693,12 +718,16 @@ private fun BuiltInRomTile(
         }
         Surface(
             shape = RoundedCornerShape(50),
-            color = if (entry.isReadyLocally) semantics.runningContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+            color = if (compatible && entry.isReadyLocally) semantics.runningContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
         ) {
             Text(
-                text = if (entry.isReadyLocally) "已就绪" else formatBytes(entry.spec.expectedBytes),
+                text = when {
+                    !compatible -> "仅 ${entry.spec.pageSizes.first() / 1024} KB 页"
+                    entry.isReadyLocally -> "已就绪"
+                    else -> formatBytes(entry.spec.expectedBytes)
+                },
                 style = MaterialTheme.typography.labelSmall,
-                color = if (entry.isReadyLocally) semantics.running else MaterialTheme.colorScheme.onSurfaceVariant,
+                color = if (compatible && entry.isReadyLocally) semantics.running else MaterialTheme.colorScheme.onSurfaceVariant,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 softWrap = false,
@@ -815,7 +844,7 @@ private fun CompactLocalPreviewStatus(preview: VromPreviewState) {
                         modifier = Modifier.size(18.dp),
                     )
                     Text(
-                        "校验通过 · Android ${ins.manifest.androidVersion} · ${formatBytes(ins.fileSizeBytes)}",
+                        "校验通过 · Android ${ins.manifest.androidVersion} · ${pageLabel(ins.manifest.pageSizes)} · ${formatBytes(ins.fileSizeBytes)}",
                         style = MaterialTheme.typography.bodySmall,
                         color = semantics.running,
                         fontWeight = FontWeight.Medium,

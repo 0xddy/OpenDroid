@@ -178,6 +178,62 @@ class DefaultInstanceControllerTest {
     }
 
     @Test
+    fun legacyInstanceOn16kIsRejectedBeforeAnyWriteOrEngineStart() = runTest {
+        val root = Files.createTempDirectory("opendroid-pages").toFile()
+        try {
+            val engine = FakeEngine()
+            val controller = DefaultInstanceController(
+                engine, DefaultImageManager(), PermissionPolicyManager(), RecordingHardwareBroker(), root,
+                { HostImageEnvironment(setOf("arm64-v8a"), 16384, Long.MAX_VALUE) }, backgroundScope,
+            )
+            val dir = File(root, "legacy").apply { mkdirs() }
+            val meta = File(dir, DefaultInstanceController.METADATA_FILENAME)
+            val original = """{"instanceId":"legacy","name":"Old","imageSha256":"a","imageDisplayName":"OD13","androidVersion":"13","apiLevel":33,"createdAtMs":1}"""
+            meta.writeText(original)
+            val receipt = controller.submit(InstanceCommand.Start("start", "legacy"))
+            assertFalse(receipt.accepted)
+            assertEquals(EngineErrorCode.INSTANCE_INCOMPATIBLE, receipt.errorCode)
+            assertTrue(receipt.message.contains("16 KB"))
+            assertEquals(0, engine.startCount.get())
+            assertEquals(original, meta.readText())
+            assertEquals(listOf(meta), dir.listFiles()!!.toList())
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun failed16kPreflightOnCachedRootfsDoesNotStartServiceOrIncrementBootCount() = runTest {
+        val root = Files.createTempDirectory("opendroid-retry").toFile()
+        try {
+            val engine = FakeEngine()
+            val controller = DefaultInstanceController(
+                engine, DefaultImageManager(), PermissionPolicyManager(), RecordingHardwareBroker(), root,
+                { HostImageEnvironment(setOf("arm64-v8a"), 16384, Long.MAX_VALUE) }, backgroundScope,
+            )
+            val dir = writeSeedMetadata(root, InstanceMetadata(
+                instanceId = "cached", name = "Test", imageSha256 = "a", imageDisplayName = "Android",
+                androidVersion = "16", apiLevel = 36, createdAtMs = 1, pageSizes = listOf(4096, 16384),
+            ))
+            File(dir, "rootless/rootfs/system/bin").mkdirs()
+            File(dir, "rootless/rootfs/system/bin/init").writeText("invalid")
+            File(dir, "rootless/rootfs.stamp").writeText("vine-rootfs 1")
+            val metadata = File(dir, DefaultInstanceController.METADATA_FILENAME)
+            val original = metadata.readText()
+            repeat(3) {
+                val receipt = controller.submit(InstanceCommand.Start("start-$it", "cached"))
+                assertFalse(receipt.accepted)
+                assertTrue(receipt.message.contains("/system/bin/init"))
+                assertEquals(InstanceStatus.INCOMPATIBLE, controller.observe("cached").value.status)
+                assertEquals(original, metadata.readText())
+            }
+            assertEquals(0, engine.startCount.get())
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
     fun desktopReadyRequiresBothBootCompletedAndFirstFrameAndIgnoresStaleRunEvents() = runTest(UnconfinedTestDispatcher()) {
         val root = Files.createTempDirectory("opendroid-test-dup").toFile()
         try {

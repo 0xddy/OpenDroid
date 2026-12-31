@@ -112,7 +112,7 @@ internal fun ResourcesScreen(
                         ExpressiveActionRow(
                             icon = OpenDroidIcons.RomDisc,
                             title = "下载或导入系统镜像",
-                            subtitle = "ColorOS 13 · Android 13",
+                            subtitle = "ARM64 · 本机 ${compat.pageSizeBytes / 1024} KB 页",
                             enabled = compat.isCompatible,
                             onClick = { onOpenCreateWithVrom(null) },
                         )
@@ -167,8 +167,7 @@ internal fun ResourcesScreen(
 
             // Section 2: Built-in + Local Google Services / GApps packages
             val activeAddonDl = romDownload?.takeIf {
-                it.romId == BuiltInRomCatalog.ID_GAPPS_CORE ||
-                    it.romId == BuiltInRomCatalog.ID_GAPPS_FULL ||
+                builtInGapps.any { entry -> entry.spec.id == it.romId } ||
                     it.romId == BuiltInRomCatalog.ID_APP_AURORA_STORE
             }
             if (activeAddonDl != null) {
@@ -241,7 +240,7 @@ internal fun ResourcesScreen(
                             horizontalArrangement = Arrangement.spacedBy(14.dp),
                         ) {
                             Icon(
-                                imageVector = if (entry.spec.id == BuiltInRomCatalog.ID_GAPPS_CORE) OpenDroidIcons.GooglePlay else OpenDroidIcons.PackageZip,
+                                imageVector = if (entry.spec.coreGappsRangeTrim) OpenDroidIcons.GooglePlay else OpenDroidIcons.PackageZip,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(22.dp),

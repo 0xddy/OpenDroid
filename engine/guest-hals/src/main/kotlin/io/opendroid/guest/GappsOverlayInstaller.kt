@@ -1,5 +1,6 @@
 package io.opendroid.guest
 
+import io.opendroid.image.GappsVersion
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
@@ -17,10 +18,11 @@ data class GappsArchiveInfo(
     val hasPlayServices: Boolean,
     val hasGsf: Boolean,
     val reason: String = "",
+    val apiLevel: Int? = null,
 )
 
 /**
- * Privileged Android 13 system add-on overlay injector for MindTheGapps / standard GApps ZIPs.
+ * Privileged Android system add-on overlay injector for MindTheGapps / standard GApps ZIPs.
  *
  * Extracts privileged APKs (`PrebuiltGmsCore`, `Phonesky`, `GoogleServicesFramework`),
  * `privapp-permissions-*.xml`, `sysconfig`, and framework jars into the guest `rootfs/system/`
@@ -35,6 +37,7 @@ class GappsOverlayInstaller(
         rootfs: File,
         enabled: Boolean,
         gappsArchivePath: String,
+        apiLevel: Int = 33,
     ) {
         val manifestFile = File(instanceDir, MANIFEST_REL_PATH)
         val zipFile = gappsArchivePath.trim().takeIf { it.isNotEmpty() }?.let(::File)
@@ -44,6 +47,9 @@ class GappsOverlayInstaller(
             return
         }
 
+        if (GappsVersion.apiLevel(zipFile) != apiLevel) {
+            throw IOException("Google 服务包与当前系统（API $apiLevel）不匹配，请重新选择同版本 ARM64 包。")
+        }
         val sourceSig = "source=${zipFile.absolutePath}|${zipFile.length()}|${zipFile.lastModified()}"
         if (isAlreadyApplied(rootfs, manifestFile, sourceSig)) {
             return
@@ -254,7 +260,7 @@ class GappsOverlayInstaller(
                 var playStore = false
                 var playServices = false
                 var gsf = false
-                ZipFile(zipFile).use { zip ->
+                val apiLevel = ZipFile(zipFile).use { zip ->
                     val entries = zip.entries()
                     while (entries.hasMoreElements()) {
                         val e = entries.nextElement()
@@ -270,8 +276,9 @@ class GappsOverlayInstaller(
                             xmls++
                         }
                     }
+                    GappsVersion.read(zip, zipFile.name)
                 }
-                val valid = apks > 0
+                val valid = apks > 0 && apiLevel != null
                 GappsArchiveInfo(
                     valid = valid,
                     fileName = zipFile.name,
@@ -281,10 +288,11 @@ class GappsOverlayInstaller(
                     hasPlayStore = playStore,
                     hasPlayServices = playServices,
                     hasGsf = gsf,
-                    reason = if (valid) {
-                        ""
-                    } else {
-                        "未在压缩包内找到标准 system/product/priv-app 结构（请使用 MindTheGapps Android 13 arm64 ZIP）"
+                    apiLevel = apiLevel,
+                    reason = when {
+                        apiLevel == null -> "无法确认 Google 服务包的 ARM64 架构和系统版本，请选择包含 build.prop 的 MindTheGapps ZIP。"
+                        apks == 0 -> "未在压缩包内找到标准系统 APK。"
+                        else -> ""
                     },
                 )
             } catch (e: Exception) {

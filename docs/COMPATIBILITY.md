@@ -7,6 +7,8 @@
 | 设备 / 环境 | 架构 & 页大小 | 宿主系统 | GPU / 渲染模式 | 引擎提交 | 状态 | 备注 |
 | --- | --- | --- | --- | --- | --- | --- |
 | Android 16 ARM64 Emulator (`Topnode_Pixel9`) | `arm64-v8a` / 4 KB | Android 16 (API 36) | 软件渲染 (`SOFTWARE`) | `10fd8b4` | 研发基线已验 | M1/M2/M3 主路径已验；需关闭幻影进程限制；无头 macOS QEMU CoreAudio 麦克风需在真机复验 |
+| Android 16 AVD (`OpenDroid_API36_4K`) | `arm64-v8a` / 4 KB | Android 16 (API 36) | 软件渲染 | `10fd8b4` | 桌面及重启实测 | 仓库 `od13-compressed.vrom` 搭配 ColorOS 13 预设。默认子进程限制触发一次 exit=137，关闭限制后，同一实例又两次进入桌面并正常停机，未新增异常记录 |
+| Android 16 AVD (`OpenDroid_API36_16K`) | `arm64-v8a` / 16 KB | Android 16 (API 36) | 宿主 UI | `10fd8b4` | 宿主与拦截实测 | `google_apis_ps16k`，宿主冷启动通过。4 KB 镜像导入被拒绝，伪声明镜像在启动前被拦截 |
 | Adreno 参考真机（候选） | `arm64-v8a` / 4 KB | Android 14–17 | Adreno / 待测 | `10fd8b4` | 待真机验证 | 需完成 R01–R11 与 20 次重启基准 |
 | Mali / Xclipse 参考真机（候选） | `arm64-v8a` / 4 KB | Android 14–17 | Mali 或 Xclipse / 待测 | `10fd8b4` | 待真机验证 | 需完成 R01–R11 与 20 次重启基准 |
 
@@ -25,3 +27,14 @@
 | R09 停机、删除与中断恢复 | 已实现并实测通过 | 不跟软链删除、释放空间预估、外部 `.vrom` 保留、停机确认严格校验 |
 | R10 版本与脱敏诊断导出 | 已实现并实测通过 | 严格白名单字段、匿名运行编号、预览快照一致导出、无原始日志与隐私泄露 |
 | R11 升级兼容与只读保护 | 已实现并实测通过 | 同签名覆盖 M1 旧实例保留数据；`rootfs.stamp`/格式版本不兼容时只读拦截不写盘 |
+
+## 3. 新版引擎第一阶段验证记录
+
+两个独立 AVD 使用 `adb shell getconf PAGE_SIZE` 确认内核页大小。检查结果分为宿主、镜像导入和 Guest 运行三层。
+
+| 范围 | 结果 |
+| --- | --- |
+| R14 宿主 | 两种页大小均可安装并冷启动宿主 App。16 KB AVD 首页显示环境就绪，默认进入本地导入，三个旧内置项显示“仅 4 KB 页”且不可选。 |
+| A4 旧包 | 原始 Android 13 包缺省按 4096 字节处理，导入前阻止创建。单独复制并仅增加双页声明后，启动前报告 `/system/bin/init` 的 `p_align=4096`，拒绝启动时原包与实例均保留。对已解包的错误实例连续重试 5 次，宿主进程未退出、启动计数未增加。 |
+| R15 版本和扩展包 | 已验证跨版本清单与 ZIP64。按实际包内 `build.prop` 匹配 ARM64 API 33、35、36。仅旧版精简缓存 `MindTheGapps-13-Core-PlayStore.zip` 在无版本文件时沿用 API 33。新增版本的 HTTP Range 通过本地服务测试，线上核对了 [MindTheGapps 15](https://github.com/MindTheGapps/15.0.0-arm64/releases/tag/MindTheGapps-15.0.0-arm64-20260915_032013) 和 [MindTheGapps 16](https://github.com/MindTheGapps/16.0.0-arm64/releases/tag/MindTheGapps-16.0.0-arm64-20261023_034858) 的 ZIP 目录、架构及版本字段。尚未实测新版 Guest 中的 Google 服务。 |
+| 待验证 | Android 16 / 17 Guest 冷启动、联网、应用安装与 HAL，双页通用 ROM 的构建和两种宿主上的启动，以及 16 KB 真机验收。 |

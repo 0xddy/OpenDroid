@@ -117,6 +117,7 @@ COMMON_LDFLAGS = [
     "-Wl,--build-id=none",
     "-Wl,-z,noexecstack",
     "-Wl,-z,relro",
+    "-Wl,-z,max-page-size=16384",
 ]
 
 

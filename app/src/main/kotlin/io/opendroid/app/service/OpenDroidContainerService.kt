@@ -29,9 +29,10 @@ class OpenDroidContainerService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent == null || intent.action == ACTION_STOP) {
-            releaseWakeLock()
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
+            if (stopSelfResult(startId)) {
+                releaseWakeLock()
+                stopForeground(STOP_FOREGROUND_REMOVE)
+            }
             return START_NOT_STICKY
         }
         val title = intent.getStringExtra(EXTRA_TITLE) ?: "OpenDroid 容器正在运行"
@@ -85,7 +86,7 @@ class OpenDroidContainerService : Service() {
             "OpenDroid 容器运行状态",
             NotificationManager.IMPORTANCE_LOW,
         ).apply {
-            description = "保持本地 Android 13 容器在前台服务中稳定运行"
+            description = "保持本地 Android 容器在前台服务中稳定运行"
         }
         manager.createNotificationChannel(channel)
     }
@@ -132,7 +133,10 @@ class OpenDroidContainerService : Service() {
         }
 
         fun stop(context: Context) {
-            runCatching { context.stopService(Intent(context, OpenDroidContainerService::class.java)) }
+            // Queue STOP behind any pending START. A direct stopService() can tear down
+            // the service before it has called startForeground() on a fast boot failure.
+            val intent = Intent(context, OpenDroidContainerService::class.java).setAction(ACTION_STOP)
+            runCatching { context.startService(intent) }
         }
     }
 }

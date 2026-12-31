@@ -48,6 +48,7 @@ class GuestOverlayProvisioner(
         environment: ResolvedDeviceEnvironment? = null,
         googleServicesEnabled: Boolean = false,
         gappsArchivePath: String = "",
+        apiLevel: Int = 33,
     ) {
         // Clear any stale bridge descriptor & framebuffer from interrupted runs.
         runCatching { Files.deleteIfExists(File(instanceDir, BridgeWireProtocol.DESCRIPTOR_RELATIVE_PATH).toPath()) }
@@ -59,13 +60,14 @@ class GuestOverlayProvisioner(
 
         cleanupLegacyArtifacts(rootfs)
         ensureDefaultLegacyHalBindings(rootfs)
-        patchAndroid13LibvintfGkiCompat(rootfs)
+        if (apiLevel == 33) patchAndroid13LibvintfGkiCompat(rootfs)
         applyRootOverlay(rootfs, containerRootEnabled)
         GappsOverlayInstaller(chmodFn).apply(
             instanceDir = instanceDir,
             rootfs = rootfs,
             enabled = googleServicesEnabled,
             gappsArchivePath = gappsArchivePath,
+            apiLevel = apiLevel,
         )
         applySensorsHalOverlay(rootfs, hostSensors)
         applyGnssHalOverlay(rootfs)
@@ -73,7 +75,7 @@ class GuestOverlayProvisioner(
         applyVibratorHalOverlay(rootfs)
         applyCameraHalOverlay(rootfs, hostLenses)
         stripObsoleteHidlEntries(rootfs)
-        relaxLegacyCompatMatrixEntries(rootfs)
+        if (apiLevel == 33) relaxLegacyCompatMatrixEntries(rootfs)
         if (environment != null) {
             applyDeviceEnvironmentProps(instanceDir, rootfs, environment)
         }

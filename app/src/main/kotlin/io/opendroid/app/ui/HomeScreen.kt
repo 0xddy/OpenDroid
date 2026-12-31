@@ -175,7 +175,7 @@ private fun HostStatusPillBar(compat: HostCompatibilityReport) {
                         softWrap = false,
                     )
                     Text(
-                        text = "· ARM64 · ${compat.pageSizeBytes / 1024}KB",
+                        text = "· ${if ("arm64-v8a" in compat.supportedAbis) "ARM64" else compat.supportedAbis.firstOrNull() ?: "未知架构"} · ${compat.pageSizeBytes / 1024}KB",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -192,7 +192,8 @@ private fun HostStatusPillBar(compat: HostCompatibilityReport) {
             }
             if (!compat.isCompatible) {
                 val err = buildList {
-                    if (compat.pageSizeBytes != 4096) add("非 4KB 页")
+                    if (!compat.hasSupportedPageSize) add("仅支持 4 KB 或 16 KB 页")
+                    if ("arm64-v8a" !in compat.supportedAbis) add("需要 ARM64 设备")
                     if (compat.missingBinaries.isNotEmpty()) add("缺 ${compat.missingBinaries.joinToString()}")
                     if (!compat.nativeLoaded) add("引擎未加载")
                 }.joinToString(" · ")

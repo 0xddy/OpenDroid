@@ -18,6 +18,7 @@ import io.opendroid.engine.api.TouchAction
 import io.opendroid.engine.api.TouchContact
 import io.opendroid.image.HostImageEnvironment
 import io.opendroid.image.ImageCheckResult
+import io.opendroid.image.ImageCompatibility
 import io.opendroid.image.ImageException
 import io.opendroid.image.ImageManager
 import io.opendroid.permission.HardwareSharePolicy
@@ -375,6 +376,7 @@ class DefaultInstanceController(
                             imageDisplayName = inspection.manifest.displayName,
                             androidVersion = inspection.manifest.androidVersion,
                             apiLevel = inspection.manifest.apiLevel,
+                            pageSizes = inspection.manifest.pageSizes,
                             lastSuccessfulEngineCommit = "",
                             requiredCapabilities = InstanceMetadata.DEFAULT_REQUIRED_CAPABILITIES,
                             createdAtMs = System.currentTimeMillis(),
@@ -521,8 +523,11 @@ class DefaultInstanceController(
 
                 // R11 read-only pre-boot compatibility & provisioned-data integrity checks before any writes or launch.
                 val caps = engine.capabilities()
+                val pageSize = hostEnvironmentProvider().pageSizeBytes
                 val incompatibleReason = checkCompatibility(meta, caps)
+                    ?: ImageCompatibility.pageSizeError(meta.pageSizes, pageSize)
                     ?: metadataStore.checkProvisionedIntegrity(instanceDir)
+                    ?: checkExtractedImage(instanceDir, pageSize)
                 if (incompatibleReason != null) {
                     updateState(cmd.instanceId) {
                         it.copy(
@@ -593,7 +598,7 @@ class DefaultInstanceController(
                         status = InstanceStatus.BOOTING,
                         bootStage = BootStage.STARTING,
                         progress = 0.25f,
-                        stageMessage = "正在启动容器引擎与 Android 13 系统服务…",
+                        stageMessage = "正在启动容器引擎与 Android ${meta.androidVersion} 系统服务…",
                         activeRunId = runId.value,
                         bootCompleted = false,
                         firstFrameRendered = false,
@@ -650,23 +655,24 @@ class DefaultInstanceController(
                 } catch (e: Exception) {
                     if (e is CancellationException) throw e
                     val msg = e.message ?: "容器启动失败"
+                    val code = (e as? ImageException)?.errorCode ?: EngineErrorCode.START_FAILED
                     val failedMeta = updatedMeta.copy(lastOperationPhase = "error", wasRunningBeforeExit = false)
                     runCatching { metadataStore.writeAtomic(instanceDir, failedMeta) }
                     updateState(cmd.instanceId) {
                         it.copy(
-                            status = InstanceStatus.ERROR,
+                            status = if (code == EngineErrorCode.INSTANCE_INCOMPATIBLE) InstanceStatus.INCOMPATIBLE else InstanceStatus.ERROR,
                             bootStage = BootStage.NONE,
                             stageMessage = "启动失败",
                             activeRunId = null,
                             bootCompleted = false,
                             firstFrameRendered = false,
                             lastFailedStage = BootStage.STARTING,
-                            errorCode = EngineErrorCode.START_FAILED,
+                            errorCode = code,
                             errorMessage = msg,
                             metadata = failedMeta,
                         )
                     }
-                    OperationReceipt(cmd.operationId, accepted = false, message = msg, errorCode = EngineErrorCode.START_FAILED)
+                    OperationReceipt(cmd.operationId, accepted = false, message = msg, errorCode = code)
                 }
             }
         } finally {
@@ -1425,7 +1431,7 @@ class DefaultInstanceController(
                         status = InstanceStatus.BOOTING,
                         bootStage = BootStage.STARTING,
                         progress = 0.7f,
-                        stageMessage = event.message.ifBlank { "正在启动 Android 13 init 与系统服务…" },
+                        stageMessage = event.message.ifBlank { "正在启动 Android init 与系统服务…" },
                     )
                 }
 
@@ -1466,7 +1472,7 @@ class DefaultInstanceController(
                             stageMessage = if (alreadyHasFrame) {
                                 event.message.ifBlank { "桌面就绪" }
                             } else {
-                                "Android 13 系统服务已启动，等待首帧画面…"
+                                "Android 系统服务已启动，等待首帧画面…"
                             },
                             metadata = meta ?: it.metadata,
                             hardwareShares = permissions.hardwareSharePolicy(id),
@@ -1540,6 +1546,18 @@ class DefaultInstanceController(
 
                 EngineStage.IDLE, EngineStage.STOPPING -> Unit
             }
+        }
+    }
+
+    // Reject incompatible cached rootfs before recording a boot or starting the foreground service.
+    // New or interrupted extractions are checked by the runtime once extraction has completed.
+    private fun checkExtractedImage(instanceDir: File, pageSize: Int): String? {
+        if (pageSize != 16384 || !File(instanceDir, "rootless/rootfs.stamp").isFile) return null
+        return try {
+            ImageCompatibility.verifyGuestElf(instanceDir, pageSize)
+            null
+        } catch (e: ImageException) {
+            e.message
         }
     }
 

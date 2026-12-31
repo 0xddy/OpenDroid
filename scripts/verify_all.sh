@@ -26,14 +26,13 @@ echo "=== [2/5] Running all 13 module unit test suites ==="
 echo "=== [3/5] Building standalone OpenDroid & Probe debug APKs ==="
 ./gradlew :app:assembleDebug :samples:probe:assembleDebug
 
-echo "=== [4/5] Verifying APK native packaging, Manifest isolation, and zero-fingerprint guest binaries ==="
+echo "=== [4/5] Verifying APK packaging, 16 KB ELF alignment, Manifest isolation and guest binaries ==="
 APP_APK=""
 for candidate in \
   "$ROOT_DIR/app/build/outputs/apk/debug/app-debug.apk" \
   "${HOME}/AndroidDev/builds/OpenDroid/app/outputs/apk/debug/app-debug.apk"; do
-  if [ -f "$candidate" ]; then
+  if [ -f "$candidate" ] && { [ -z "$APP_APK" ] || [ "$candidate" -nt "$APP_APK" ]; }; then
     APP_APK="$candidate"
-    break
   fi
 done
 
@@ -79,19 +78,26 @@ REQUIRED_GUEST_ASSETS=(
   "assets/guest/android.hardware.camera.provider-service.xml"
 )
 
-APK_LISTING="$(unzip -l "$APP_APK")"
+APK_LISTING="$(unzip -Z1 "$APP_APK")"
 for lib in "${REQUIRED_LIBS[@]}"; do
-  if ! printf '%s\n' "$APK_LISTING" | grep -q "$lib"; then
+  if ! grep -Fxq "$lib" <<< "$APK_LISTING"; then
     echo "ERROR: Required native binary missing from APK: $lib" >&2
     exit 1
   fi
 done
 for asset in "${REQUIRED_GUEST_ASSETS[@]}"; do
-  if ! printf '%s\n' "$APK_LISTING" | grep -q "$asset"; then
+  if ! grep -Fxq "$asset" <<< "$APK_LISTING"; then
     echo "ERROR: Required guest overlay asset missing from APK: $asset" >&2
     exit 1
   fi
 done
+
+SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+if [ -z "$SDK_DIR" ] && [ -f local.properties ]; then
+  SDK_DIR="$(sed -n 's/^sdk.dir=//p' local.properties)"
+fi
+python3 scripts/verify_elf_alignment.py "$APP_APK" \
+  --ndk-dir "$SDK_DIR/ndk/27.3.13750724" --required "${REQUIRED_GUEST_BINARIES[@]}"
 
 # Zero-fingerprint audit on all packaged guest ARM64 binaries
 AUDIT_DIR="$(mktemp -d)"
@@ -106,14 +112,14 @@ for bin in "${REQUIRED_GUEST_BINARIES[@]}"; do
 done
 echo "OK: All ${#REQUIRED_LIBS[@]} ARM64 native binaries and ${#REQUIRED_GUEST_ASSETS[@]} guest overlay assets packaged cleanly (0 container fingerprints in ${#REQUIRED_GUEST_BINARIES[@]} guest binaries)."
 
-AAPT2="${ANDROID_HOME:-}/build-tools/36.0.0/aapt2"
+AAPT2="$SDK_DIR/build-tools/36.0.0/aapt2"
 if [ -x "$AAPT2" ]; then
   MANIFEST_DUMP="$("$AAPT2" dump xmltree "$APP_APK" --file AndroidManifest.xml)"
-  if ! printf '%s\n' "$MANIFEST_DUMP" | grep -q 'package="io.opendroid.app"'; then
+  if ! grep -Fq 'package="io.opendroid.app"' <<< "$MANIFEST_DUMP"; then
     echo "ERROR: APK package is not io.opendroid.app" >&2
     exit 1
   fi
-  if printf '%s\n' "$MANIFEST_DUMP" | grep -qiE 'wayondroid|vineos|hexadecinull'; then
+  if grep -qiE 'wayondroid|vineos|hexadecinull' <<< "$MANIFEST_DUMP"; then
     echo "ERROR: Upstream Wayondroid/VineOS component leaked into merged AndroidManifest.xml" >&2
     exit 1
   fi

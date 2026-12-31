@@ -1,10 +1,13 @@
 # OpenDroid
 
-在一部未 Root 的 Android 手机上启动第二套 Android 13 容器，提供独立宿主 APK、实例管理、权限策略与硬件共享框架。
+在未 Root 的 Android 手机上启动 Android 13 容器，提供独立宿主 APK、实例管理、权限策略与硬件共享框架。
+
+宿主已支持 ARM64 4 KB 和 16 KB 页检测。可导入 Android 13–17（API 33–37）镜像进行兼容性测试。已验证的容器桌面仍为 4 KB 宿主上的 Android 13。16 KB 宿主需要专门对齐的镜像，当前内置镜像均为 4 KB。
 
 - [产品需求文档](docs/OpenDroid-PRD.md)
 - [技术开发文档](docs/OpenDroid-DEV.md)
 - [可复现构建清单](docs/BUILD-MANIFEST.md)
+- [引擎版本与补丁索引](patches/wayondroid/README.md)
 - [设备兼容性与验证状态](docs/COMPATIBILITY.md)
 - [单机型验收记录模板](docs/ACCEPTANCE-TEMPLATE.yaml)
 

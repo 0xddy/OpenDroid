@@ -41,6 +41,72 @@ class DefaultImageManagerTest {
     }
 
     @Test
+    fun checksVersionPairsPageDeclarationsAndLegacyDefaults() = runTest {
+        val dir = Files.createTempDirectory("opendroid-pages").toFile()
+        try {
+            val manager = DefaultImageManager()
+            val image = File(dir, "test.vrom")
+            val sys = "sys".toByteArray()
+            val host = HostImageEnvironment(setOf("arm64-v8a"), 4096, Long.MAX_VALUE)
+            fun build(api: Int, pages: String = "") {
+                buildVrom(
+                    image,
+                    """{"kind":"waydroid","displayName":"Test","androidVersion":"${api - 20}","apiLevel":$api,
+                    "supportedAbis":["arm64-v8a"],"sha256":{"system.img":"${sha256(sys)}"}$pages}""",
+                    sys,
+                    null,
+                )
+            }
+            build(33)
+            val builtin = BuiltInRomCatalog.preferredRom(4096)!!
+            assertTrue(builtin.matchesRom(image))
+            assertFalse(builtin.copy(androidVersion = "16").matchesRom(image))
+            assertFalse(builtin.copy(pageSizes = listOf(4096, 16384)).matchesRom(image))
+            val legacy = (manager.inspect(image, host) as ImageCheckResult.Valid).inspection
+            assertEquals(listOf(4096), legacy.manifest.pageSizes)
+            val rejected = manager.inspect(image, host.copy(pageSizeBytes = 16384)) as ImageCheckResult.Invalid
+            assertTrue(rejected.reason.contains("16 KB"))
+            for (api in 32..38) {
+                build(api, ""","pageSizes":[4096,16384]""")
+                for (pageSize in listOf(4096, 8192, 16384)) {
+                    val result = manager.inspect(image, host.copy(pageSizeBytes = pageSize))
+                    assertEquals(api in 33..37 && pageSize != 8192, result is ImageCheckResult.Valid)
+                }
+            }
+            for (invalid in listOf("[]", "[8192]", "[4096,4096]", "[4096,65536]", "null", "4096")) {
+                build(36, ""","pageSizes":$invalid""")
+                assertTrue(manager.inspect(image, host) is ImageCheckResult.Invalid)
+            }
+            build(36, ""","pageSizes":[16384]""")
+            assertTrue(manager.inspect(image, host) is ImageCheckResult.Invalid)
+            assertTrue(manager.inspect(image, host.copy(pageSizeBytes = 16384)) is ImageCheckResult.Valid)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun corruptPayloadNeverCommitsOrDeletesSource() = runTest {
+        val dir = Files.createTempDirectory("opendroid-sha").toFile()
+        try {
+            val image = File(dir, "bad.vrom")
+            buildVrom(
+                image,
+                """{"kind":"waydroid","displayName":"Test","androidVersion":"16","apiLevel":36,
+                "supportedAbis":["arm64-v8a"],"pageSizes":[4096,16384],"sha256":{"system.img":"${"0".repeat(64)}"}}""",
+                vendorBytes = null,
+            )
+            val result = DefaultImageManager().unpackToInstance(
+                image, File(dir, "instance"), HostImageEnvironment(setOf("arm64-v8a"), 16384, Long.MAX_VALUE),
+            )
+            assertEquals(EngineErrorCode.IMAGE_INVALID, (result.exceptionOrNull() as ImageException).errorCode)
+            assertEquals(listOf(image), dir.listFiles()!!.toList())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun rejectsMissingSha256AndWrongAndroidVersionAndLowSpace() = runTest {
         val dir = Files.createTempDirectory("opendroid-img-test").toFile()
         try {
@@ -61,11 +127,11 @@ class DefaultImageManagerTest {
             assertTrue(r1 is ImageCheckResult.Invalid)
             assertEquals(EngineErrorCode.IMAGE_INVALID, (r1 as ImageCheckResult.Invalid).errorCode)
 
-            // Wrong API level (Android 14 / API 34)
+            // Mismatched Android release and API level
             val wrongApi = File(dir, "wrong-api.vrom")
             buildVrom(
                 wrongApi,
-                """{"kind":"waydroid","displayName":"OD14","androidVersion":"14","apiLevel":34,"supportedAbis":["arm64-v8a"],"sha256":{"system.img":"${sha256(sys)}","vendor.img":"${sha256(ven)}"}}""",
+                """{"kind":"waydroid","displayName":"OD14","androidVersion":"14","apiLevel":33,"supportedAbis":["arm64-v8a"],"sha256":{"system.img":"${sha256(sys)}","vendor.img":"${sha256(ven)}"}}""",
                 sys,
                 ven,
             )

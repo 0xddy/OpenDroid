@@ -76,6 +76,7 @@ data class InstanceMetadata(
     val pendingCleanup: Boolean = false,
     val lastOperationPhase: String = "idle",
     val wasRunningBeforeExit: Boolean = false,
+    val pageSizes: List<Int> = listOf(4096),
 ) {
     companion object {
         const val CURRENT_INSTANCE_FORMAT_VERSION = 1

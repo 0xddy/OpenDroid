@@ -39,7 +39,17 @@ data class BuiltInRomSpec(
     val expectedSha256: String,
     val allowLocalVanillaReuse: Boolean = false,
     val coreGappsRangeTrim: Boolean = false,
-)
+    val pageSizes: List<Int> = listOf(4096),
+    val fullArchiveSha256: String = "",
+) {
+    val apiLevel: Int get() = androidVersion.toInt() + 20
+
+    internal fun matchesRom(file: File): Boolean {
+        val manifest = DefaultImageManager.peekManifest(file) ?: return false
+        return manifest.kind == "waydroid" && manifest.apiLevel == apiLevel &&
+            manifest.androidVersion == androidVersion && manifest.pageSizes.toSet() == pageSizes.toSet()
+    }
+}
 
 data class RomDownloadProgress(
     val romId: String,
@@ -80,7 +90,7 @@ object BuiltInRomCatalog {
     /** Built-in slim Google Play Store + Play Services + GSF core package (~89 MB via HTTP Range). */
     val builtInGappsCore: BuiltInRomSpec = BuiltInRomSpec(
         id = ID_GAPPS_CORE,
-        title = "Google Play 核心包",
+        title = "Google Play 核心包 · Android 13",
         subtitle = "Play 商店 · Play 服务 · GSF",
         badge = "推荐",
         androidVersion = "13",
@@ -118,10 +128,42 @@ object BuiltInRomCatalog {
     /** Default GApps package used when enabling Google Services automatically. */
     val builtInGapps: BuiltInRomSpec = builtInGappsCore
 
+    private fun corePackage(
+        release: Int,
+        build: String,
+        assetId: Long,
+        coreBytes: Long,
+        fullSha256: String,
+    ): BuiltInRomSpec {
+        val repo = "MindTheGapps/$release.0.0-arm64"
+        val tag = "MindTheGapps-$release.0.0-arm64-$build"
+        return builtInGappsCore.copy(
+            id = "gapps_${release}_play_core",
+            title = "Google Play 核心包 · Android $release",
+            androidVersion = release.toString(),
+            fileName = "MindTheGapps-$release-Core-PlayStore.zip",
+            downloadUrl = "https://github.com/$repo/releases/download/$tag/$tag.zip",
+            fallbackUrls = listOf("https://api.github.com/repos/$repo/releases/assets/$assetId"),
+            expectedBytes = coreBytes,
+            fullArchiveSha256 = fullSha256,
+        )
+    }
+
     val builtInGappsPackages: List<BuiltInRomSpec> = listOf(
         builtInGappsCore,
         builtInGappsFull,
+        corePackage(
+            15, "20260915_032013", 564782336, 136_952_677L,
+            "e979601ef70b03d9214ea24ca7a103cb408ab102718fff38ec170a6ca03e263d",
+        ),
+        corePackage(
+            16, "20261023_034858", 667884217, 159_164_189L,
+            "6929593937cd85541228e4e5db9cbb5455338bf33c75eabf610de632ac155810",
+        ),
     )
+
+    fun coreGappsFor(apiLevel: Int): BuiltInRomSpec? =
+        builtInGappsPackages.firstOrNull { it.coreGappsRangeTrim && it.apiLevel == apiLevel }
 
     /** Open-source GPL-3.0 Aurora Store (anonymous Google Play Market client, 9.5 MB). */
     val builtInAuroraStore: BuiltInRomSpec = BuiltInRomSpec(
@@ -196,6 +238,9 @@ object BuiltInRomCatalog {
         ),
     )
 
+    fun preferredRom(hostPageSize: Int): BuiltInRomSpec? =
+        entries.firstOrNull { hostPageSize in it.pageSizes }
+
     fun findById(id: String): BuiltInRomSpec? =
         entries.firstOrNull { it.id == id }
             ?: builtInGappsPackages.firstOrNull { it.id == id }
@@ -208,7 +253,7 @@ object BuiltInRomCatalog {
     fun findCachedFile(spec: BuiltInRomSpec, searchDirs: List<File>): File? {
         for (dir in searchDirs) {
             val exact = File(dir, spec.fileName)
-            if (exact.isFile && exact.length() > MIN_VROM_BYTES) {
+            if (exact.isFile && exact.length() > MIN_VROM_BYTES && spec.matchesRom(exact)) {
                 return exact
             }
         }
@@ -217,7 +262,7 @@ object BuiltInRomCatalog {
                 val match = dir.listFiles { f ->
                     f.isFile && f.name.endsWith(".vrom", ignoreCase = true) &&
                         f.name.contains("gapps", ignoreCase = true) &&
-                        f.length() > MIN_VROM_BYTES
+                        f.length() > MIN_VROM_BYTES && spec.matchesRom(f)
                 }.orEmpty().firstOrNull()
                 if (match != null) return match
             }
@@ -226,7 +271,7 @@ object BuiltInRomCatalog {
                 val match = dir.listFiles { f ->
                     f.isFile && f.name.endsWith(".vrom", ignoreCase = true) &&
                         !f.name.contains("gapps", ignoreCase = true) &&
-                        f.length() > MIN_VROM_BYTES
+                        f.length() > MIN_VROM_BYTES && spec.matchesRom(f)
                 }.orEmpty().sortedBy { it.name }.firstOrNull()
                 if (match != null) return match
             }
@@ -237,7 +282,9 @@ object BuiltInRomCatalog {
     fun findCachedAddonFile(spec: BuiltInRomSpec, searchDirs: List<File>): File? {
         for (dir in searchDirs) {
             val exact = File(dir, spec.fileName)
-            if (exact.isFile && exact.length() > 1024L * 1024L) {
+            if (exact.isFile && exact.length() > 1024L * 1024L &&
+                (!spec.includesGoogleServices || GappsVersion.apiLevel(exact) == spec.apiLevel)
+            ) {
                 return exact
             }
         }
@@ -246,6 +293,7 @@ object BuiltInRomCatalog {
 
     internal fun isCoreGappsEntry(entryName: String): Boolean {
         val low = entryName.replace('\\', '/').trimStart('/').lowercase(Locale.ROOT)
+        if (entryName == "build.prop") return true
         if (low.isEmpty() || low.endsWith("/") || low.contains("..")) return false
         if (CORE_EXCLUDED_TOKENS.any { it in low }) return false
         return CORE_ALLOWED_PREFIXES.any { low.startsWith(it) }
@@ -303,7 +351,8 @@ class RomDownloader(
         targetDir.mkdirs()
         val destFile = File(targetDir, spec.fileName)
         if (destFile.isFile && destFile.length() > 0L) {
-            if (spec.expectedSha256.isBlank() || sha256File(destFile).equals(spec.expectedSha256, ignoreCase = true)) {
+            val matchesGapps = !spec.coreGappsRangeTrim || GappsVersion.apiLevel(destFile) == spec.apiLevel
+            if (matchesGapps && (spec.expectedSha256.isBlank() || sha256File(destFile).equals(spec.expectedSha256, ignoreCase = true))) {
                 return@withContext Result.success(destFile)
             }
             destFile.delete()
@@ -342,7 +391,7 @@ class RomDownloader(
                             urlString = urlStr,
                             partFile = partFile,
                             fallbackTotalBytes = spec.expectedBytes,
-                            expectedSha256 = expectedHash,
+                            expectedSha256 = spec.fullArchiveSha256.ifBlank { expectedHash },
                             onProgress = onProgress,
                         )
                     }
@@ -355,6 +404,9 @@ class RomDownloader(
                         expectedSha256 = expectedHash,
                         onProgress = onProgress,
                     )
+                }
+                if (spec.coreGappsRangeTrim && GappsVersion.apiLevel(partFile) != spec.apiLevel) {
+                    throw ImageException(EngineErrorCode.IMAGE_INVALID, "Google 服务包与 Android ${spec.androidVersion} 不匹配")
                 }
                 if (destFile.exists()) destFile.delete()
                 if (!partFile.renameTo(destFile)) {
@@ -422,6 +474,7 @@ class RomDownloader(
         }
 
         val kept = parseCentralDirectory(cdBytes).filter { BuiltInRomCatalog.isCoreGappsEntry(it.name) }
+        if (kept.any { it.name == "build.prop" && it.uncompressedSize !in 1L..4096L }) return@withContext false
         if (kept.isEmpty() || kept.any { it.method != ZipEntry.STORED && it.method != ZipEntry.DEFLATED }) {
             return@withContext false
         }
@@ -519,6 +572,7 @@ class RomDownloader(
                 readTimeout = readTimeoutMs
                 requestMethod = "GET"
                 setRequestProperty("User-Agent", "OpenDroid/1.0")
+                setRequestProperty("Accept", "application/octet-stream")
                 setRequestProperty("Range", "bytes=0-0")
             }
             try {
@@ -550,6 +604,7 @@ class RomDownloader(
             readTimeout = readTimeoutMs
             requestMethod = "GET"
             setRequestProperty("User-Agent", "OpenDroid/1.0")
+            setRequestProperty("Accept", "application/octet-stream")
             setRequestProperty("Range", "bytes=$start-$endInclusive")
         }
         val code = conn.responseCode
@@ -633,6 +688,7 @@ class RomDownloader(
                     readTimeout = readTimeoutMs
                     requestMethod = "GET"
                     setRequestProperty("User-Agent", "OpenDroid/1.0")
+                    setRequestProperty("Accept", "application/octet-stream")
                 }
                 val code = next.responseCode
                 if (code in 301..308 && code != 304) {

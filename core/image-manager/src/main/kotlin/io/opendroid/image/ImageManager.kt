@@ -26,6 +26,7 @@ data class VromManifest(
     val description: String = "",
     val supportedAbis: List<String>,
     val sha256: Map<String, String>,
+    val pageSizes: List<Int> = listOf(4096),
 )
 
 data class VromInspection(
@@ -71,8 +72,6 @@ interface ImageManager {
 }
 
 class DefaultImageManager : ImageManager {
-    private val json = Json { ignoreUnknownKeys = true }
-
     override suspend fun inspect(vromFile: File, env: HostImageEnvironment): ImageCheckResult =
         withContext(Dispatchers.IO) {
             if (!vromFile.isFile || !vromFile.canRead()) {
@@ -81,28 +80,9 @@ class DefaultImageManager : ImageManager {
                     "镜像文件不存在或无法读取：${vromFile.name}",
                 )
             }
-            if (env.pageSizeBytes != EXPECTED_PAGE_SIZE_BYTES) {
-                return@withContext ImageCheckResult.Invalid(
-                    EngineErrorCode.IMAGE_INVALID,
-                    "当前镜像仅支持 4 KB 内存页，本机内存页为 ${env.pageSizeBytes / 1024} KB，请更换兼容镜像。",
-                )
-            }
-
             try {
                 ZipFile(vromFile).use { zip ->
-                    val manifestEntry = zip.getEntry(MANIFEST_NAME)
-                        ?: return@withContext ImageCheckResult.Invalid(
-                            EngineErrorCode.IMAGE_INVALID,
-                            "镜像缺少 manifest.json，不是有效的 .vrom 镜像包。",
-                        )
-                    if (manifestEntry.size <= 0L || manifestEntry.size > MAX_MANIFEST_BYTES) {
-                        return@withContext ImageCheckResult.Invalid(
-                            EngineErrorCode.IMAGE_INVALID,
-                            "manifest.json 大小异常（${manifestEntry.size} B），已拒绝加载。",
-                        )
-                    }
-                    val manifestText = readBoundedUtf8(zip.getInputStream(manifestEntry), MAX_MANIFEST_BYTES)
-                    val manifest = json.decodeFromString(VromManifest.serializer(), manifestText)
+                    val manifest = decodeManifest(readManifestText(zip))
 
                     if (manifest.kind != "waydroid") {
                         return@withContext ImageCheckResult.Invalid(
@@ -110,11 +90,14 @@ class DefaultImageManager : ImageManager {
                             "首版仅支持 Waydroid 免 Root 镜像（kind=waydroid），当前镜像类型为 ${manifest.kind}。",
                         )
                     }
-                    if (manifest.androidVersion != SUPPORTED_ANDROID_VERSION || manifest.apiLevel != SUPPORTED_API_LEVEL) {
+                    if (manifest.apiLevel !in 33..37 || manifest.androidVersion != (manifest.apiLevel - 20).toString()) {
                         return@withContext ImageCheckResult.Invalid(
                             EngineErrorCode.IMAGE_INVALID,
-                            "首版仅支持 Android 13 (API 33) 镜像，当前镜像声明为 Android ${manifest.androidVersion} (API ${manifest.apiLevel})。",
+                            "镜像须为 Android 13–17（API 33–37），且版本号与 API 一致。当前为 Android ${manifest.androidVersion}（API ${manifest.apiLevel}）。",
                         )
+                    }
+                    ImageCompatibility.pageSizeError(manifest.pageSizes, env.pageSizeBytes)?.let { reason ->
+                        return@withContext ImageCheckResult.Invalid(EngineErrorCode.IMAGE_INVALID, reason)
                     }
                     if (manifest.displayName.isBlank()) {
                         return@withContext ImageCheckResult.Invalid(
@@ -159,7 +142,14 @@ class DefaultImageManager : ImageManager {
                         }
                     }
 
-                    val unpackBytes = entries.sumOf { (_, e) -> e.size.coerceAtLeast(0L) }
+                    // Check each ZIP64 size before adding so even a forged Long.MAX_VALUE cannot wrap.
+                    if (entries.any { (_, entry) -> entry.size !in 1L..MAX_UNPACK_BYTES }) {
+                        return@withContext ImageCheckResult.Invalid(
+                            EngineErrorCode.IMAGE_INVALID,
+                            "镜像分区大小无效或超过解包上限。",
+                        )
+                    }
+                    val unpackBytes = entries.sumOf { (_, e) -> e.size }
                     if (unpackBytes > MAX_UNPACK_BYTES) {
                         return@withContext ImageCheckResult.Invalid(
                             EngineErrorCode.IMAGE_INVALID,
@@ -224,13 +214,20 @@ class DefaultImageManager : ImageManager {
 
         try {
             ZipFile(vromFile).use { zip ->
-                val manifestEntry = zip.getEntry(MANIFEST_NAME)
-                    ?: throw ImageException(EngineErrorCode.IMAGE_INVALID, "镜像缺少 manifest.json")
-                val manifestText = readBoundedUtf8(zip.getInputStream(manifestEntry), MAX_MANIFEST_BYTES)
+                val manifestText = readManifestText(zip)
+                if (decodeManifest(manifestText) != inspection.manifest) {
+                    throw ImageException(EngineErrorCode.IMAGE_INVALID, "校验后镜像清单发生变化，请重新选择文件。")
+                }
                 File(stagingDir, MANIFEST_NAME).writeText(manifestText)
 
                 val wanted = PAYLOAD_ENTRIES.mapNotNull { name -> zip.getEntry(name)?.let { name to it } }
-                val totalBytes = wanted.sumOf { it.second.size.coerceAtLeast(0L) }
+                val totalBytes = inspection.estimatedUnpackBytes
+                if (wanted.none { it.first == "system.img" } ||
+                    wanted.any { it.second.size !in 1L..MAX_UNPACK_BYTES } ||
+                    wanted.sumOf { it.second.size } != totalBytes
+                ) {
+                    throw ImageException(EngineErrorCode.IMAGE_INVALID, "校验后镜像分区发生变化，请重新选择文件。")
+                }
                 var writtenTotal = 0L
                 var lastReported = 0L
 
@@ -248,7 +245,7 @@ class DefaultImageManager : ImageManager {
                                 val read = input.read(buf)
                                 if (read < 0) break
                                 entryBytes += read
-                                if (writtenTotal + entryBytes > MAX_UNPACK_BYTES) {
+                                if (entryBytes > entry.size || writtenTotal + entryBytes > totalBytes) {
                                     throw ImageException(EngineErrorCode.IMAGE_INVALID, "镜像解包体积超过上限")
                                 }
                                 digest.update(buf, 0, read)
@@ -262,6 +259,9 @@ class DefaultImageManager : ImageManager {
                                 }
                             }
                         }
+                    }
+                    if (entryBytes != entry.size) {
+                        throw ImageException(EngineErrorCode.IMAGE_INVALID, "$name 实际大小与 ZIP 目录不一致，已保留原镜像。")
                     }
                     writtenTotal += entryBytes
 
@@ -299,24 +299,6 @@ class DefaultImageManager : ImageManager {
                 e
             }
             Result.failure(mapped)
-        }
-    }
-
-    private fun readBoundedUtf8(stream: java.io.InputStream, maxBytes: Long): String {
-        stream.use { input ->
-            val out = java.io.ByteArrayOutputStream()
-            val buf = ByteArray(8192)
-            var total = 0L
-            while (true) {
-                val n = input.read(buf)
-                if (n < 0) break
-                total += n
-                if (total > maxBytes) {
-                    throw ImageException(EngineErrorCode.IMAGE_INVALID, "manifest.json 超过允许大小上限")
-                }
-                out.write(buf, 0, n)
-            }
-            return out.toString(Charsets.UTF_8.name())
         }
     }
 
@@ -366,9 +348,29 @@ class DefaultImageManager : ImageManager {
 
     companion object {
         const val MANIFEST_NAME = "manifest.json"
-        const val EXPECTED_PAGE_SIZE_BYTES = 4096
-        private const val SUPPORTED_ANDROID_VERSION = "13"
-        private const val SUPPORTED_API_LEVEL = 33
+        private val json = Json { ignoreUnknownKeys = true }
+
+        private fun decodeManifest(text: String) = json.decodeFromString(VromManifest.serializer(), text)
+
+        // Catalog lookup must not hash gigabytes of payload just to identify a cached ROM.
+        internal fun peekManifest(file: File): VromManifest? = runCatching {
+            ZipFile(file).use { decodeManifest(readManifestText(it)) }
+        }.getOrNull()
+
+        private fun readManifestText(zip: ZipFile): String {
+            val entry = zip.getEntry(MANIFEST_NAME)
+                ?: throw ImageException(EngineErrorCode.IMAGE_INVALID, "镜像缺少 manifest.json。")
+            if (entry.size !in 1L..MAX_MANIFEST_BYTES) {
+                throw ImageException(EngineErrorCode.IMAGE_INVALID, "manifest.json 大小异常（${entry.size} B）。")
+            }
+            zip.getInputStream(entry).use { input ->
+                val bytes = ByteArray(entry.size.toInt())
+                java.io.DataInputStream(input).readFully(bytes)
+                if (input.read() != -1) throw ImageException(EngineErrorCode.IMAGE_INVALID, "manifest.json 超过声明大小")
+                return bytes.toString(Charsets.UTF_8)
+            }
+        }
+
         private val SHA256_REGEX = Regex("^[0-9a-fA-F]{64}$")
         private val PAYLOAD_ENTRIES = listOf("vendor.img", "system.img")
         private const val COPY_BUFFER_BYTES = 256 * 1024

@@ -321,6 +321,25 @@ class GuestOverlayAndIdentityTest {
             0x7f, 0x22, 0x00, 0xf1.toByte(),          // cmp x19, #8
             0x62, 0x01, 0x00, 0x54,                   // b.hs +0x2c
         )
+        val instanceDir = Files.createTempDirectory("od-vintf").toFile()
+        try {
+            val lib = File(instanceDir, "rootless/rootfs/system/lib64/libvintf.so")
+            lib.parentFile?.mkdirs()
+            lib.writeBytes(sample)
+            val overlay = GuestOverlayProvisioner(
+                openAsset = { ByteArrayInputStream(it.toByteArray()) },
+                chmodFn = { _, _ -> },
+                symlinkFn = { _, _ -> },
+            )
+            for (api in 34..37) {
+                overlay.apply(instanceDir, false, emptyList(), apiLevel = api)
+                assertTrue(sample.contentEquals(lib.readBytes()))
+            }
+            overlay.apply(instanceDir, false, emptyList(), apiLevel = 33)
+            assertFalse(sample.contentEquals(lib.readBytes()))
+        } finally {
+            instanceDir.deleteRecursively()
+        }
         val patched = GuestOverlayProvisioner.patchLibvintfGkiLevelClamp(sample)
         assertNotNull(patched)
         assertEquals(0xd2.toByte(), patched!![7])
@@ -380,6 +399,7 @@ class GuestOverlayAndIdentityTest {
                     zos.write(content.toByteArray(Charsets.UTF_8))
                     zos.closeEntry()
                 }
+                put("build.prop", "arch=arm64\nversion=33\nversion_nice=13.0.0\n")
                 put("META-INF/com/google/android/update-binary", "#!/sbin/sh")
                 put("system/product/priv-app/Phonesky/Phonesky.apk", "fake-play-store")
                 put("product/priv-app/PrebuiltGmsCore/PrebuiltGmsCore.apk", "fake-gms-core")
@@ -392,6 +412,7 @@ class GuestOverlayAndIdentityTest {
 
             val summary = GappsOverlayInstaller.inspectArchive(zipFile)
             assertTrue(summary.valid)
+            assertEquals(33, summary.apiLevel)
             assertEquals(3, summary.apkCount)
             assertEquals(1, summary.permissionXmlCount)
             assertTrue(summary.hasPlayStore)
@@ -400,6 +421,11 @@ class GuestOverlayAndIdentityTest {
 
             val installer = GappsOverlayInstaller { _, _ -> }
             assertFalse(GappsOverlayInstaller.hasGmsInRootfs(instanceDir))
+
+            org.junit.Assert.assertThrows(java.io.IOException::class.java) {
+                installer.apply(instanceDir, rootfs, enabled = true, gappsArchivePath = zipFile.absolutePath, apiLevel = 36)
+            }
+            assertTrue(rootfs.listFiles()!!.isEmpty())
 
             // Apply enabled -> extracts allowed priv-app & permissions, skips META-INF, SetupWizard, and traversal
             installer.apply(instanceDir, rootfs, enabled = true, gappsArchivePath = zipFile.absolutePath)
