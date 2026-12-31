@@ -146,3 +146,32 @@ Android 13 的 12 张预建表中，10 张采用该镜像的 `netd_shared/netd.o
 - `bash scripts/verify_all.sh` 通过，包含 13 个模块的测试任务。Debug 和未签名 Release 包的 25 个 ELF 均通过 16 KB 对齐检查，与上一轮 Debug 包相比未新增权限。运行验证使用 Debug 包。最终 APK、截图、日志摘录及 `SHA256SUMS` 位于本机 `images/R14-wireless/`，未纳入 Git。
 
 **覆盖范围**　16 KB 的 Probe 安装仍记录对齐检查告警，安装与显示成功。分屏手动配对和国产 ROM 真机尚未验证。无线调试准备取决于宿主允许本机配对、读取内核信息和修改相应设置。
+
+### R14 Probe 对齐检查与持续运行
+
+**告警原因**　Probe 只包含托管代码。LineageOS 23.0 的 [NativeLibraryHelper](https://github.com/LineageOS/android_frameworks_base/blob/lineage-23.0/core/java/com/android/internal/content/NativeLibraryHelper.java#L453-L495) 将找不到原生 ABI 的负返回值视为检查失败。16 KB 设备上的 [ScanPackageUtils](https://github.com/LineageOS/android_frameworks_base/blob/lineage-23.0/services/core/java/com/android/server/pm/ScanPackageUtils.java#L425-L455) 在没有显式声明页兼容模式时走到这个分支。旧版日志中的 `Error occurred while checking alignment of package : io.opendroid.probe` 因此不能作为某个 ELF 未对齐的证据。
+
+**修复**　从 OpenDroid `b5077cb` 起，Probe 按 [Android 页大小兼容模式说明](https://developer.android.com/guide/practices/page-sizes#compatibility-mode) 在自身清单中设置 `android:pageSizeCompat="disabled"`，使用系统页大小。Probe 通过 `Os.sysconf(_SC_PAGESIZE)` 展示进程实际读数。宿主、Guest 的系统属性和其他应用的检查路径均未修改。`scripts/verify_all.sh` 检查打包后的 Probe 清单并阻止引入原生库。若将来加入原生代码，应先接入 ELF 和 APK 对齐检查。
+
+**同机对照**　在两台测试机上依次安装定稿 Probe、旧 Probe（SHA-256 前缀 `d6573d420199`）并换回定稿。在 16 KB 下，只有旧版安装时出现上述告警。4 KB 对照组未出现该告警。以下持续运行测试重新创建了两台 AVD，仅使用定稿 APK。
+
+**测试构建**　宿主为 Android 16 ARM64，使用同一份 LineageOS 23.0 VROM 和 Wayondroid `9e45632`。两个 Debug APK 均通过签名验证。两端在首次安装、长测中途和结束、重启打开及覆盖安装后，均核对实际安装文件与交付文件的 SHA-256。
+
+| 文件 | SHA-256 |
+| --- | --- |
+| OpenDroid-r14-debug.apk | `5899d8d15d5ebf350b91c244257e20d0e0b077ddb4fb97f0440fdf5238f74f51` |
+| Probe-r14-debug.apk | `2acf5e79b9912e0a0badded2362cf09a783350ce2a3afb33126c95d38039c3c3` |
+| od16-lineage23-4k16k.vrom | `cc774824465c4c6f0ac52f978f1d838cf5cdec4cbfd1e4419784ee48029bb16d` |
+
+| 全新宿主 | Probe 读数 | 持续运行 | 约 30 秒一次的采样 | 交互写入 | Probe 对齐告警 |
+| --- | --- | --- | --- | --- | --- |
+| R14Soak_4K，内核 6.12.38 | 4096 B | 2060.23 秒 | 69 次 | 92 次，跨度 1931.182 秒 | 0 |
+| R14Soak_16K，内核 6.6.66 | 16384 B | 2058.12 秒 | 69 次 | 92 次，跨度 1929.749 秒 | 0 |
+
+1. 由电脑部署宿主 APK、传送镜像、驱动 UI 并采集结果。通过 App 配对、导入内核信息、备份并停用子进程监控，关闭无线调试。两端均从全新实例启动，收到 `BOOT_COMPLETED`，完成 LineageOS 首次设置，进入 Launcher3，再通过 OpenDroid 安装并打开 Probe。两端 `primaryCpuAbi=null`，16 KB 下 `dumpsys package` 显示 `pageSizeCompat=64`，4 KB 下为 0。
+2. 从 Guest 发布启动标志起，按宿主 `/proc/uptime` 计算跨度。两端均超过六个 300 秒检查周期。宿主 App、两个 helper、binderd 以及 Guest 的 19 个常驻 vendor 服务、wpa_supplicant、Zygote 和 SurfaceFlinger 保持原 PID。未观察到服务处于 `restarting`、宿主清理子进程、ANR 或原生崩溃。监控开关全程为 `false`，无线调试全程关闭。
+3. Probe 打开后，后续 66 次前台采样均为 Probe。另跟踪 Probe 和 system_server 共 63 次，覆盖 1863.84 秒，PID 均未变化。每约 21 秒点击一次「R03 写入测试记录」，逐次读回文件，确认时间戳递增。
+4. 长测完成后停止宿主，重新启动原实例。两端均记录重新扫描一个非系统应用，解锁后从应用抽屉打开已有 Probe，随后覆盖安装同一 APK 并启动。首装、启动扫包和覆盖安装三处均未复现告警。重启及覆盖安装后，记录文件均与第 92 次写入逐字节一致。最后通过 App 恢复子进程设置，并关闭无线调试。
+5. `bash scripts/verify_all.sh` 通过。宿主 Debug 和未签名 Release 包内各 25 个 ELF 通过 16 KB 对齐检查，两版 Probe 均通过 `zipalign -c -P 16 4`。旧清单、加入模拟原生库两个反向用例均被构建检查拒绝。本机 `images/R14-soak/` 保存 APK、截图、逐次采样 CSV、日志摘录及 `SHA256SUMS`，未纳入 Git。
+
+**验证边界**　本轮覆盖模拟器上约 34 分钟的前台持续运行。未覆盖国产 ROM 真机、后台休眠或高内存压力。Waydroid 的软件渲染、DMA-BUF 和桌面集成通知仍存在。此次清单设置仅针对 Probe，其他无原生库的应用仍可能触发该系统日志。
