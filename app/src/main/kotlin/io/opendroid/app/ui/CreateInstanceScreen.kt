@@ -35,10 +35,12 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import kotlin.math.roundToInt
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -129,6 +131,8 @@ internal fun CreateInstanceScreen(
     val selectedTemplate = VmQuickTemplates.all.firstOrNull { it.id == selectedTemplateId } ?: VmQuickTemplates.all.first()
 
     // Shared configuration state
+    val hostMaxRamMb = compat.totalRamMb.coerceAtLeast(1024)
+    val minRamMb = 1024.coerceAtMost(hostMaxRamMb)
     var selectedApiLevel by rememberSaveable { mutableIntStateOf(defaultApiLevel) }
     var customNameEdited by rememberSaveable { mutableStateOf(false) }
     var instanceName by rememberSaveable {
@@ -136,7 +140,7 @@ internal fun CreateInstanceScreen(
     }
     var selectedPresetId by rememberSaveable { mutableStateOf(selectedTemplate.defaultPresetId) }
     var resolutionId by rememberSaveable { mutableStateOf(selectedTemplate.defaultResolution.id) }
-    var ramMb by rememberSaveable { mutableIntStateOf(selectedTemplate.defaultRamMb) }
+    var ramMb by rememberSaveable { mutableIntStateOf(selectedTemplate.defaultRamMb.coerceIn(minRamMb, hostMaxRamMb)) }
 
     // Standard Create ROM selection
     var selectedLocalPath by rememberSaveable { mutableStateOf(initialLocalVromPath.orEmpty()) }
@@ -235,7 +239,7 @@ internal fun CreateInstanceScreen(
         selectedTemplateId = template.id
         selectedPresetId = template.defaultPresetId
         resolutionId = template.defaultResolution.id
-        ramMb = template.defaultRamMb
+        ramMb = template.defaultRamMb.coerceIn(minRamMb, hostMaxRamMb)
         rootEnabled = template.rootEnabled
         lsposedEnabled = template.lsposedEnabled && bundledAddons.lsposedBundled
         gmsEnabled = template.gmsEnabled
@@ -317,7 +321,7 @@ internal fun CreateInstanceScreen(
             name = instanceName.trim().ifBlank { "Android ${currentVersionChoice.androidVersion}" },
             presetId = selectedPresetId,
             resolution = resolution,
-            ramMb = ramMb,
+            ramMb = ramMb.coerceIn(minRamMb, hostMaxRamMb),
             containerRootEnabled = useRoot,
             lsposedEnabled = useLsposed,
             googleServicesEnabled = useGms,
@@ -373,9 +377,11 @@ internal fun CreateInstanceScreen(
     if (showSpecDialog) {
         SpecPickerDialog(
             resolutionId = resolutionId,
-            ramMb = ramMb,
+            ramMb = ramMb.coerceIn(minRamMb, hostMaxRamMb),
+            minRamMb = minRamMb,
+            hostMaxRamMb = hostMaxRamMb,
             onResolutionChange = { resolutionId = it },
-            onRamChange = { ramMb = it },
+            onRamChange = { ramMb = it.coerceIn(minRamMb, hostMaxRamMb) },
             onDismiss = { showSpecDialog = false },
         )
     }
@@ -656,7 +662,7 @@ private fun QuickCreateContent(
             ExpressiveActionRow(
                 icon = OpenDroidIcons.DisplaySpec,
                 title = "分辨率与内存",
-                trailingText = "${resolution.label} · ${ramMb / 1024} GB",
+                trailingText = "${resolution.label} · $ramMb MB",
                 onClick = onEditSpec,
             )
         }
@@ -846,7 +852,7 @@ private fun StandardStepBasicConfig(
             ExpressiveActionRow(
                 icon = OpenDroidIcons.DisplaySpec,
                 title = "分辨率与内存",
-                trailingText = "${resolution.label} · ${ramMb / 1024} GB",
+                trailingText = "${resolution.label} · $ramMb MB",
                 onClick = onEditSpec,
             )
         }
@@ -1030,7 +1036,7 @@ private fun StandardStepInitialServices(
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                text = "Android $androidVersion · $romTitle · $presetLabel · ${ramMb / 1024} GB",
+                text = "Android $androidVersion · $romTitle · $presetLabel · $ramMb MB",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 2,
@@ -1448,16 +1454,22 @@ private fun DevicePresetPickerDialog(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SpecPickerDialog(
     resolutionId: String,
     ramMb: Int,
+    minRamMb: Int,
+    hostMaxRamMb: Int,
     onResolutionChange: (String) -> Unit,
     onRamChange: (Int) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val ramOptions = listOf(2048 to "2 GB", 4096 to "4 GB", 6144 to "6 GB")
-    val ramIdx = ramOptions.indexOfFirst { it.first == ramMb }.coerceAtLeast(0)
+    val maxRamMb = hostMaxRamMb.coerceAtLeast(minRamMb)
+    val clampedRam = ramMb.coerceIn(minRamMb, maxRamMb)
+    val presetStops = remember(minRamMb, maxRamMb) {
+        buildRamPresetStops(minRamMb, maxRamMb)
+    }
 
     ExpressiveBottomSheet(
         title = "分辨率与内存",
@@ -1491,12 +1503,119 @@ private fun SpecPickerDialog(
         }
 
         ExpressiveSectionHeader("运行内存")
-        ExpressiveSegmentedTabs(
-            tabs = ramOptions.map { it.second },
-            selectedIndex = ramIdx,
-            onSelect = { onRamChange(ramOptions[it].first) },
-        )
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 18.dp, vertical = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "分配大小",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = "$clampedRam MB",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+
+                Slider(
+                    value = clampedRam.toFloat(),
+                    onValueChange = { raw ->
+                        val snapped = snapRamMb(raw, minRamMb, maxRamMb)
+                        onRamChange(snapped)
+                    },
+                    valueRange = minRamMb.toFloat()..maxRamMb.toFloat(),
+                    enabled = maxRamMb > minRamMb,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "$minRamMb MB",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = "宿主机上限 $maxRamMb MB",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
+                if (presetStops.isNotEmpty()) {
+                    Spacer(Modifier.height(2.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        for (stop in presetStops) {
+                            val selected = clampedRam == stop
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = if (selected) {
+                                    MaterialTheme.colorScheme.primaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerHigh
+                                },
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .clickable { onRamChange(stop) },
+                            ) {
+                                Text(
+                                    text = "${stop}M",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                    color = if (selected) {
+                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
+}
+
+internal fun snapRamMb(raw: Float, minRamMb: Int, maxRamMb: Int): Int {
+    if (maxRamMb <= minRamMb) return minRamMb
+    if (raw >= maxRamMb - 64f) return maxRamMb
+    val step = 128
+    val snapped = ((raw / step).roundToInt() * step)
+    return snapped.coerceIn(minRamMb, maxRamMb)
+}
+
+internal fun buildRamPresetStops(minRamMb: Int, maxRamMb: Int): List<Int> {
+    if (maxRamMb <= minRamMb) return listOf(minRamMb)
+    val candidates = listOf(1024, 2048, 3072, 4096, 6144, 8192, 12288)
+    val stops = candidates.filter { it in minRamMb..maxRamMb }.toMutableList()
+    if (stops.isEmpty()) stops.add(minRamMb)
+    if (maxRamMb - stops.last() >= 256) {
+        stops.add(maxRamMb)
+    }
+    return stops.distinct()
 }
 
 private fun pageLabel(sizes: List<Int>) = sizes.sorted().joinToString("·") { "${it / 1024}K" }

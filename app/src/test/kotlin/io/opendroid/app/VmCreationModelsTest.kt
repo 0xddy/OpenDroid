@@ -83,4 +83,19 @@ class VmCreationModelsTest {
         assertTrue(resolved13 is SelectedRomSource.BuiltInCatalogRom)
         assertEquals(BuiltInRomCatalog.ID_ANDROID13_VANILLA, (resolved13 as SelectedRomSource.BuiltInCatalogRom).status.spec.id)
     }
+
+    @Test
+    fun ramSliderStopsAndSnappingNeverExceedHostRam() {
+        val stops4k = io.opendroid.app.ui.buildRamPresetStops(1024, 3840)
+        assertTrue(stops4k.all { it in 1024..3840 })
+        assertEquals(listOf(1024, 2048, 3072, 3840), stops4k)
+
+        val stops12k = io.opendroid.app.ui.buildRamPresetStops(1024, 12288)
+        assertEquals(listOf(1024, 2048, 3072, 4096, 6144, 8192, 12288), stops12k)
+
+        assertEquals(2048, io.opendroid.app.ui.snapRamMb(2050f, 1024, 3840))
+        assertEquals(3840, io.opendroid.app.ui.snapRamMb(3830f, 1024, 3840))
+        assertEquals(3840, io.opendroid.app.ui.snapRamMb(9999f, 1024, 3840))
+        assertEquals(1024, io.opendroid.app.ui.snapRamMb(512f, 1024, 3840))
+    }
 }

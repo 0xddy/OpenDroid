@@ -1,5 +1,6 @@
 package io.opendroid.runtime
 
+import android.app.ActivityManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.database.sqlite.SQLiteDatabase
@@ -73,6 +74,7 @@ data class HostCompatibilityReport(
     val missingBinaries: List<String>,
     val nativeLoaded: Boolean,
     val hostProbeSummary: String,
+    val totalRamMb: Int = 4096,
 ) {
     val hasSupportedPageSize: Boolean get() = pageSizeBytes in ImageCompatibility.supportedPageSizes
     val isCompatible: Boolean
@@ -612,6 +614,26 @@ class OpenDroidRuntime(
         )
     }
 
+    private fun readHostTotalRamMb(): Int {
+        val am = appContext.getSystemService(ActivityManager::class.java)
+        if (am != null) {
+            val info = ActivityManager.MemoryInfo()
+            am.getMemoryInfo(info)
+            val mb = (info.totalMem / (1024L * 1024L)).toInt()
+            if (mb >= 512) return mb
+        }
+        val procKb = runCatching {
+            File("/proc/meminfo").useLines { lines ->
+                lines.firstOrNull { it.startsWith("MemTotal:") }
+                    ?.let { Regex("""\d+""").find(it)?.value?.toLongOrNull() }
+            }
+        }.getOrNull()
+        if (procKb != null && procKb >= 512L * 1024L) {
+            return (procKb / 1024L).toInt()
+        }
+        return 4096
+    }
+
     fun hostCompatibilityReport(): HostCompatibilityReport {
         val env = currentHostImageEnvironment()
         val missing = WayondroidHostProbe.verifyRequiredBinaries(appContext.applicationInfo.nativeLibraryDir)
@@ -626,6 +648,7 @@ class OpenDroidRuntime(
             missingBinaries = missing,
             nativeLoaded = WayondroidHostProbe.isNativeLoaded,
             hostProbeSummary = WayondroidHostProbe.hostProbeText(),
+            totalRamMb = readHostTotalRamMb(),
         )
     }
 

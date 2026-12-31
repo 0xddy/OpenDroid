@@ -766,7 +766,7 @@ private fun SystemAndEnvTab(
         add("${resolvedEnv.brand} ${resolvedEnv.model}".trim())
         if (meta != null) {
             add("${meta.displayWidth}×${meta.displayHeight}")
-            add("${(meta.ramMb / 1024).coerceAtLeast(1)} GB")
+            add("${meta.ramMb} MB")
         }
     }.joinToString(" · ")
 

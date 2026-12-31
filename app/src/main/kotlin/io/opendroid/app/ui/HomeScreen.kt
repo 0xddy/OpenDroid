@@ -296,7 +296,7 @@ private fun InstanceExpressiveCard(
         add("Android ${meta?.androidVersion ?: "13"}")
         if (meta != null) {
             add("${meta.displayWidth}×${meta.displayHeight}")
-            add("${(meta.ramMb / 1024).coerceAtLeast(1)} GB")
+            add("${meta.ramMb} MB")
         } else {
             add(presetLabel)
         }
