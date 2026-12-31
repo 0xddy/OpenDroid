@@ -3,7 +3,7 @@ import gzip
 import subprocess
 import unittest
 
-from prepare_r14_host import BACKUP, CAP, FLAG, Host, validate_kernel
+from prepare_r14_host import BACKUP, CAP, FLAG, VERIFIED, Host, validate_kernel
 
 
 class TestHost(Host):
@@ -11,6 +11,7 @@ class TestHost(Host):
         self.value = value
         self.limit = "null"
         self.saved = None
+        self.verified = None
         self.writes = []
         self.files_ready = False
 
@@ -19,6 +20,10 @@ class TestHost(Host):
             return self.value.encode()
         if command == f"device_config get {CAP}":
             return self.limit.encode()
+        if command == "dumpsys activity settings":
+            return f"  max_phantom_processes={self.limit}\n".encode()
+        if command == "settings get global boot_count":
+            return b"45\n"
         self.writes.append(command)
         if command == f"device_config put {CAP} 160":
             self.limit = "160"
@@ -40,12 +45,18 @@ class TestHost(Host):
             return b""
         if command.startswith("if test -f "):
             return self.saved or b"absent"
+        if command == f"rm -f {VERIFIED}":
+            self.verified = None
+            return b""
         if command == f"rm -f {BACKUP}":
             self.saved = None
             return b""
         raise AssertionError(command)
 
     def write(self, path, data):
+        if path == VERIFIED:
+            self.verified = data
+            return
         if not self.files_ready or path != BACKUP:
             raise AssertionError(path)
         self.saved = data
@@ -57,13 +68,20 @@ class PrepareHostTest(unittest.TestCase):
         host.change_monitor(False, raise_limit=True)
         self.assertEqual(host.saved, b"cap-null")
         self.assertEqual(host.limit, "160")
+        self.assertEqual(host.verified, b"45:160")
+        host.verified = None
+        host.change_monitor(False, raise_limit=True)
+        self.assertEqual(host.verified, b"45:160")
+        self.assertEqual(len(host.writes), 1)
         host.limit = "128"
         with self.assertRaises(ValueError):
             host.change_monitor(True)
         self.assertEqual(host.limit, "128")
+        self.assertIsNone(host.verified)
         host.limit = "160"
         host.change_monitor(True)
         self.assertEqual(host.limit, "null")
+        self.assertIsNone(host.verified)
         self.assertIsNone(host.saved)
         self.assertEqual(host.value, "true")
         host.limit = "500"

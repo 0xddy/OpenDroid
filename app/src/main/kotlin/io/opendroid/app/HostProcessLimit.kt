@@ -9,13 +9,18 @@ internal const val PHANTOM_FLAG = "settings_enable_monitor_phantom_procs"
 
 internal enum class ProcessLimit { UNRESTRICTED, MONITORED, DEFAULT, UNKNOWN }
 
-internal data class HostLaunchCheck(val limit: ProcessLimit, val needsKernelInfo: Boolean) {
-    val ready get() = limit == ProcessLimit.UNRESTRICTED && !needsKernelInfo
+internal data class HostLaunchCheck(val needsLimit: Boolean, val needsKernelInfo: Boolean) {
+    val ready get() = !needsLimit && !needsKernelInfo
 }
 
-// The monitor setting and the per-installation kernel snapshot have independent lifetimes.
-internal fun ProcessLimit.checkLaunch(guestApi: Int?, kernelCurrent: () -> Boolean): HostLaunchCheck =
-    HostLaunchCheck(this, (guestApi ?: 0) >= 36 && !kernelCurrent())
+// A raised cap leaves monitoring enabled. Neither setting proves that the
+// kernel snapshot required by Android 16 is still current.
+internal fun ProcessLimit.checkLaunch(
+    guestApi: Int?, verifiedLimit: Boolean = false, kernelCurrent: () -> Boolean,
+): HostLaunchCheck = HostLaunchCheck(
+    needsLimit = this != ProcessLimit.UNRESTRICTED && !verifiedLimit,
+    needsKernelInfo = (guestApi ?: 0) >= 36 && !kernelCurrent(),
+)
 
 // Android FeatureFlagUtils checks a nonempty Global value *before* the
 // developer-options property. A missing flag has a platform default.

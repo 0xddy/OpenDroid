@@ -29,6 +29,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -41,6 +42,7 @@ import io.opendroid.app.OpenDroidViewModel
 import io.opendroid.app.ui.icons.OpenDroidIcons
 import io.opendroid.app.ui.theme.OpenDroidSemantics
 import io.opendroid.app.ui.theme.ThemeMode
+import io.opendroid.app.wireless.HostReadiness
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -52,6 +54,9 @@ internal fun AboutScreen(
     val sanitizedReport by vm.sanitizedReportText.collectAsStateWithLifecycle()
     val banner by vm.bannerMessage.collectAsStateWithLifecycle()
     val semantics = OpenDroidSemantics.current
+    val readiness by produceState<HostReadiness?>(null, vm) {
+        if (android.os.Build.VERSION.SDK_INT >= 30) value = vm.wireless.readReadiness()
+    }
 
     var showThemeDialog by remember { mutableStateOf(false) }
     var showReportPreview by remember { mutableStateOf(false) }
@@ -169,8 +174,14 @@ internal fun AboutScreen(
                     tile {
                         ExpressiveActionRow(
                             icon = OpenDroidIcons.DeviceCertify,
-                            title = "无线调试准备宿主",
-                            trailingText = "本机配对",
+                            title = "本机准备",
+                            trailingContent = {
+                                val status = readiness
+                                if (status?.limitReady == true) LimitReadyBadge(status)
+                                else Text(if (status == null) "" else "查看设置",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            },
                             onClick = vm.wireless::show,
                         )
                     }

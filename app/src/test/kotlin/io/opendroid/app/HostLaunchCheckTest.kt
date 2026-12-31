@@ -16,6 +16,17 @@ class HostLaunchCheckTest {
     }
 
     @Test
+    fun verifiedCapSkipsPreparationWithoutDisablingMonitoring() {
+        for (limit in listOf(ProcessLimit.DEFAULT, ProcessLimit.MONITORED, ProcessLimit.UNKNOWN)) {
+            assertTrue(limit.checkLaunch(36, verifiedLimit = true) { true }.ready)
+            val stale = limit.checkLaunch(36, verifiedLimit = true) { false }
+            assertFalse(stale.needsLimit)
+            assertTrue(stale.needsKernelInfo)
+            assertFalse(stale.ready)
+        }
+    }
+
+    @Test
     fun aCurrentSnapshotDoesNotClearAProcessWarning() {
         for (limit in listOf(ProcessLimit.MONITORED, ProcessLimit.UNKNOWN, ProcessLimit.DEFAULT)) {
             assertFalse(limit.checkLaunch(36) { true }.ready)

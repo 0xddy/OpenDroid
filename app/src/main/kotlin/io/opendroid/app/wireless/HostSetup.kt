@@ -40,10 +40,20 @@ internal fun InputStream.readBounded(maxBytes: Int): ByteArray {
     }
 }
 
-internal class HostSetup(private val files: File, private val kernel: String) {
+internal class HostSetup(files: File, private val kernel: String, bootCount: Int? = null) {
     private val info = File(files, "kernel-info")
     private val marker = File(info, "kernel")
     private val backup = File(files, "original-phantom-monitor")
+    private val verified = File(files, "verified-phantom-limit")
+    private val stamp = bootCount?.takeIf { it >= 0 }?.let { "$it:$PROCESS_LIMIT" }
+
+    // The backup is written BEFORE changing DeviceConfig. Require independent
+    // evidence from ActivityManager, valid only until restore or a host reboot.
+    private fun ownsLimit() = backup.length() == LIMIT_BACKUP.length.toLong() && backup.readText() == LIMIT_BACKUP
+
+    fun hasVerifiedLimit() = runCatching {
+        stamp != null && ownsLimit() && verified.length() == stamp.length.toLong() && verified.readText() == stamp
+    }.getOrDefault(false)
 
     val canRestore get() = backup.isFile
     fun isCurrent() = runCatching {
@@ -74,15 +84,51 @@ internal class HostSetup(private val files: File, private val kernel: String) {
         marker.replaceWith(kernel.encodeToByteArray())
     }
 
-    // Keep monitoring enabled. Only replace an absent override and never
-    // delete a value that changed after our write.
-    fun changeLimit(restore: Boolean, run: (HostCommand) -> ByteArray): String {
-        fun current() = run(HostCommand.LIMIT).decodeToString().trim()
-        fun effective() = try {
-            run(HostCommand.ACTIVE_LIMIT).decodeToString().trim().substringAfter("max_phantom_processes=", "").toIntOrNull()
+    fun effectiveLimit(run: (HostCommand) -> ByteArray): Int? {
+        val active = try {
+            run(HostCommand.ACTIVE_LIMIT).decodeToString().trim()
+                .substringAfter("max_phantom_processes=", "").toIntOrNull()
         } catch (_: SetupFailure) {
             null
         }
+        if (active != null && active >= PROCESS_LIMIT && stamp != null && ownsLimit()) {
+            if (!hasVerifiedLimit()) verified.replaceWith(stamp.encodeToByteArray())
+        } else {
+            clearVerification()
+        }
+        return active
+    }
+
+    private fun clearVerification() = check(!verified.exists() || verified.delete())
+
+    // A DeviceConfig write can precede ActivityManager applying it. A backup
+    // protects the old value, but is never proof that the new one is active.
+    fun prepareLaunch(
+        kernelNeeded: Boolean,
+        limitNeeded: Boolean,
+        pause: (Long) -> Unit = Thread::sleep,
+        run: (HostCommand) -> ByteArray,
+    ) {
+        if (kernelNeeded && !isCurrent()) importKernel(run)
+        if (!limitNeeded || run(HostCommand.MONITOR).decodeToString().trim() in setOf("false", "0")) return
+        val active = effectiveLimit(run)
+            ?: throw SetupFailure("无法读取系统实际采用的子进程上限，未修改设置。请检查调试权限。")
+        if (active >= PROCESS_LIMIT) return
+        if (run(HostCommand.LIMIT).decodeToString().trim() != PROCESS_LIMIT.toString()) {
+            changeLimit(false, run)
+        }
+        for (attempt in 0..8) {
+            if (attempt > 0) pause(250)
+            if ((effectiveLimit(run) ?: 0) >= PROCESS_LIMIT) return
+        }
+        throw SetupFailure("系统尚未确认子进程上限，已暂停启动。请稍后重试，或在本机准备中恢复原设置。")
+    }
+
+    // Keep monitoring enabled. Only replace an absent override and never
+    // delete a value that changed after our write.
+    fun changeLimit(restore: Boolean, run: (HostCommand) -> ByteArray): String {
+        clearVerification()
+        fun current() = run(HostCommand.LIMIT).decodeToString().trim()
         val before = current()
         val raised = PROCESS_LIMIT.toString()
         if (restore) {
@@ -94,13 +140,13 @@ internal class HostSetup(private val files: File, private val kernel: String) {
             if (before != raised) throw SetupFailure("上限已由其他操作更改，未覆盖新值。")
         } else {
             if (backup.exists() || before != "null") throw SetupFailure("已有备份或自定义上限，未修改宿主。")
-            if ((effective() ?: 0) >= PROCESS_LIMIT) return "系统的子进程上限已经足够高，未修改设置。"
+            if ((effectiveLimit(run) ?: 0) >= PROCESS_LIMIT) return "系统的子进程上限已经足够高，未修改设置。"
             backup.replaceWith(LIMIT_BACKUP.encodeToByteArray())
         }
         verifyChange(if (restore) HostCommand.RESET_LIMIT else HostCommand.RAISE, run,
             before, if (restore) "null" else raised, restore, ::current)
         if (restore) return "已恢复系统默认的子进程上限。"
-        return if (effective() == PROCESS_LIMIT) "系统已确认上限为 $raised。可选择「仍然启动」，卸载前请恢复。"
+        return if (effectiveLimit(run) == PROCESS_LIMIT) "系统已确认上限为 $raised。卸载前请恢复。"
         else "已写入上限 $raised，暂未确认系统实际采用该值。卸载前请恢复。"
     }
 

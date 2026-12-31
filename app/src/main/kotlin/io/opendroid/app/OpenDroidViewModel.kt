@@ -852,13 +852,22 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
         checkJob = viewModelScope.launch {
             val api = controller.observe(pending.instanceId).value.metadata?.apiLevel
             val result = withContext(Dispatchers.IO) {
-                app.readProcessLimit().checkLaunch(api, wireless::hasCurrentKernelInfo)
+                app.readProcessLimit().checkLaunch(api, wireless.hasVerifiedLimit(), wireless::hasCurrentKernelInfo)
             }
             if (result.ready) {
                 completeLaunchCheck(true)
             } else {
                 _launchCheck.value = result
             }
+        }
+    }
+
+    internal fun prepareAndStart() {
+        val action = pendingLaunch ?: return
+        val check = _launchCheck.value ?: return
+        checkJob?.cancel()
+        wireless.prepareLaunch(check.needsKernelInfo, check.needsLimit) {
+            if (pendingLaunch === action) completeLaunchCheck(true)
         }
     }
 

@@ -110,6 +110,14 @@ fun OpenDroidRoot(
     }
 
     OpenDroidTheme(themeMode = themeMode) {
+        val wireless by vm.wireless.state.collectAsStateWithLifecycle()
+        if (wireless.visible) {
+            WirelessSetupScreen(vm.wireless, wireless) {
+                vm.wireless.close()
+                vm.recheckHostSetup()
+            }
+            return@OpenDroidTheme
+        }
         when (val screen = currentScreen) {
             is Screen.Tabs -> {
                 Scaffold(
@@ -196,17 +204,11 @@ fun OpenDroidRoot(
             )
         }
 
-        val wireless by vm.wireless.state.collectAsStateWithLifecycle()
-        if (wireless.visible) {
-            WirelessSetupDialog(vm.wireless, wireless) {
-                vm.wireless.close()
-                vm.recheckHostSetup()
-            }
-        } else launchCheck?.let { check ->
+        launchCheck?.let { check ->
             HostProcessDialog(
                 check = check,
                 onWireless = vm.wireless::show,
-                onRetry = vm::recheckHostSetup,
+                onPrepare = vm::prepareAndStart,
                 onContinue = { vm.completeLaunchCheck(true) },
                 onCancel = {
                     vm.completeLaunchCheck(false)

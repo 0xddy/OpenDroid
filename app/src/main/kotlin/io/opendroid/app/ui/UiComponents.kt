@@ -220,6 +220,7 @@ internal fun ExpressiveActionRow(
     trailingText: String = "",
     danger: Boolean = false,
     enabled: Boolean = true,
+    trailingContent: (@Composable () -> Unit)? = null,
     onClick: () -> Unit,
 ) {
     val semantics = OpenDroidSemantics.current
@@ -266,7 +267,9 @@ internal fun ExpressiveActionRow(
                 )
             }
         }
-        if (trailingText.isNotBlank()) {
+        if (trailingContent != null) {
+            trailingContent()
+        } else if (trailingText.isNotBlank()) {
             Text(
                 text = trailingText,
                 style = MaterialTheme.typography.labelMedium,

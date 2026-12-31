@@ -52,19 +52,34 @@ internal class LoopbackAdb : AbsAdbConnectionManager() {
         check(pair("127.0.0.1", port, code))
     }
 
-    fun applyLocal(port: Int, action: SetupAction, files: HostSetup): String {
+    // Opening the preparation page does not authorize a settings change.
+    fun verifyLocal(port: Int, files: HostSetup) = connected(port) {
+        if (Build.VERSION.SDK_INT >= 31 && files.canRestore) files.effectiveLimit(::execute)
+        "本机连接验证成功。"
+    }
+
+    fun prepareLocal(port: Int, files: HostSetup, kernel: Boolean, limit: Boolean) = connected(port) {
+        files.prepareLaunch(kernel, limit, run = ::execute)
+        "本机准备完成，正在启动…"
+    }
+
+    fun applyLocal(port: Int, action: SetupAction, files: HostSetup) = connected(port) {
+        when (action) {
+            SetupAction.IMPORT -> {
+                files.importKernel(::execute)
+                "已导入并校验本机内核信息，下次启动实例时生效。"
+            }
+            SetupAction.RAISE -> files.changeLimit(false, ::execute)
+            SetupAction.DISABLE, SetupAction.RESTORE ->
+                files.changeMonitor(action == SetupAction.RESTORE, ::execute)
+        }
+    }
+
+    private fun connected(port: Int, task: () -> String): String {
         require(port in 1024..65535)
         try {
             if (!connect("127.0.0.1", port)) throw IOException()
-            return when (action) {
-                SetupAction.IMPORT -> {
-                    files.importKernel(::execute)
-                    "已导入并校验本机内核信息，下次启动实例时生效。"
-                }
-                SetupAction.RAISE -> files.changeLimit(false, ::execute)
-                SetupAction.DISABLE, SetupAction.RESTORE ->
-                    files.changeMonitor(action == SetupAction.RESTORE, ::execute)
-            }
+            return task()
         } finally {
             disconnect()
         }

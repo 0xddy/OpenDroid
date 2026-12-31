@@ -6,6 +6,7 @@ import io
 import re
 import subprocess
 import sys
+import time
 import zlib
 
 FLAG = "settings_enable_monitor_phantom_procs"
@@ -14,6 +15,7 @@ LIMIT = "160"
 APP = "io.opendroid.app"
 INFO = "files/kernel-info"
 BACKUP = "files/original-phantom-monitor"
+VERIFIED = "files/verified-phantom-limit"
 
 
 def validate_kernel(stamp, policy, config):
@@ -62,10 +64,27 @@ class Host:
     def monitor(self):
         return self.shell(f"settings get global {FLAG}").strip().decode()
 
+    def verify_active_limit(self):
+        # Match HostSetup. A successful DeviceConfig write alone does not
+        # mean ActivityManager has adopted the new value.
+        for attempt in range(9):
+            if attempt:
+                time.sleep(0.25)
+            dump = self.shell("dumpsys activity settings")
+            match = re.search(rb"^\s*max_phantom_processes=(\d+)\s*$", dump, re.M)
+            if match and int(match[1]) >= int(LIMIT):
+                boot = self.shell("settings get global boot_count").strip()
+                if boot.isdigit():
+                    self.write(VERIFIED, boot + b":" + LIMIT.encode())
+                print("ActivityManager confirmed the process limit.")
+                return
+        raise ValueError("ActivityManager did not confirm the limit, retained the backup")
+
     def change_limit(self, restore):
         def read():
             return self.shell(f"device_config get {CAP}").decode().strip()
 
+        self.private(f"rm -f {VERIFIED}")
         current = read()
         if restore:
             if current == "null":
@@ -92,6 +111,8 @@ class Host:
             raise ValueError("cannot verify process limit, retained the backup")
         if restore:
             self.private(f"rm -f {BACKUP}")
+        else:
+            self.verify_active_limit()
         print(f"Verified {CAP} override = {actual}")
 
     def change_monitor(self, restore, raise_limit=False):
@@ -99,6 +120,11 @@ class Host:
         original = self.private(f"if test -f {BACKUP}; then cat {BACKUP}; else echo absent; fi").strip().decode()
         if restore and original == "cap-null":
             return self.change_limit(True)
+        if raise_limit and original == "cap-null":
+            self.private(f"rm -f {VERIFIED}")
+            if self.shell(f"device_config get {CAP}").decode().strip() != LIMIT:
+                raise ValueError("limit changed externally, refusing to overwrite")
+            return self.verify_active_limit()
         if raise_limit and original == "absent":
             return self.change_limit(False)
         if original not in ("absent", "true", "1", "null"):

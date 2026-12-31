@@ -19,11 +19,10 @@ internal class PairingReply(private val context: Context) {
     private val manager = context.getSystemService(NotificationManager::class.java)
     private var receiver: BroadcastReceiver? = null
     private var intent: PendingIntent? = null
+    private val channel = "wireless_pairing"
 
-    @SuppressLint("MissingPermission") // Check channel and user consent before posting.
-    fun post(submit: (String, () -> Unit) -> Unit): Boolean {
+    fun post(port: Int?, submit: (String, () -> Unit) -> Unit): Boolean {
         if (!manager.areNotificationsEnabled()) return false
-        val channel = "wireless_pairing"
         manager.createNotificationChannel(NotificationChannel(channel, "无线调试配对", NotificationManager.IMPORTANCE_DEFAULT))
         if (manager.getNotificationChannel(channel).importance == NotificationManager.IMPORTANCE_NONE) return false
 
@@ -44,17 +43,25 @@ internal class PairingReply(private val context: Context) {
             if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0
         val reply = PendingIntent.getBroadcast(context, 0, Intent(action).setPackage(context.packageName), flags)
         intent = reply
-        val input = RemoteInput.Builder("reply").setLabel("配对端口 空格 六位配对码").build()
+        update(port)
+        return true
+    }
+
+    @SuppressLint("MissingPermission") // Checked when creating this user-requested notification.
+    fun update(port: Int?) {
+        val reply = intent ?: return
+        val input = RemoteInput.Builder("reply").setLabel("六位配对码").build()
         val button = Notification.Action.Builder(null, "输入配对码", reply)
             .addRemoteInput(input).setAllowGeneratedReplies(false).build()
-        val text = "在系统配对弹窗打开时，回复「配对端口 空格 六位配对码」。自动发现端口时只需回复配对码。"
+        val text = if (port != null) "已自动识别本次端口 $port。保持弹窗打开，只回复六位配对码。"
+            else "请打开「使用配对码配对设备」。若未自动识别，回复本次端口、空格和六位配对码。"
         manager.notify(ID, Notification.Builder(context, channel)
             .setSmallIcon(io.opendroid.app.R.drawable.ic_wireless_pairing)
-            .setContentTitle("OpenDroid · 本机无线调试配对")
+            .setOnlyAlertOnce(true)
+            .setContentTitle(if (port != null) "已发现本机配对服务" else "正在等待配对弹窗")
             .setContentText(text).setStyle(Notification.BigTextStyle().bigText(text))
             .setVisibility(Notification.VISIBILITY_SECRET).setTimeoutAfter(120_000)
             .setAllowSystemGeneratedContextualActions(false).addAction(button).build())
-        return true
     }
 
     fun cancel() {
