@@ -38,3 +38,16 @@
 | A4 旧包 | 原始 Android 13 包缺省按 4096 字节处理，导入前阻止创建。单独复制并仅增加双页声明后，启动前报告 `/system/bin/init` 的 `p_align=4096`，拒绝启动时原包与实例均保留。对已解包的错误实例连续重试 5 次，宿主进程未退出、启动计数未增加。 |
 | R15 版本和扩展包 | 已验证跨版本清单与 ZIP64。按实际包内 `build.prop` 匹配 ARM64 API 33、35、36。仅旧版精简缓存 `MindTheGapps-13-Core-PlayStore.zip` 在无版本文件时沿用 API 33。新增版本的 HTTP Range 通过本地服务测试，线上核对了 [MindTheGapps 15](https://github.com/MindTheGapps/15.0.0-arm64/releases/tag/MindTheGapps-15.0.0-arm64-20260915_032013) 和 [MindTheGapps 16](https://github.com/MindTheGapps/16.0.0-arm64/releases/tag/MindTheGapps-16.0.0-arm64-20261023_034858) 的 ZIP 目录、架构及版本字段。尚未实测新版 Guest 中的 Google 服务。 |
 | 待验证 | Android 16 / 17 Guest 冷启动、联网、应用安装与 HAL，双页通用 ROM 的构建和两种宿主上的启动，以及 16 KB 真机验收。 |
+
+## 4. R12 的 APEX 验证记录
+
+本地 Wayondroid `858d37c` 使用预装模块。在独立的临时目录内，用两个 Android 16 ARM64 模拟器的系统包、`apexd.rc` 和本次 APK 的原生文件，先后运行首次准备与缓存复用。
+
+| 设备 | APEX | CAPEX | 验证结果 |
+| --- | ---: | ---: | --- |
+| `OpenDroid_API36_4K` | 23 | 24 | 47 个模块的名称、版本、分区、预装路径和状态与系统一致 |
+| `OpenDroid_API36_16K` | 24 | 24 | 48 个模块的相同字段与系统一致 |
+
+两台设备的 `linker64`、`libc.so` 和 `dex2oat64` 均与系统启用的文件逐字节相同。检查了三个 Guest init 服务及 shim 的安装内容。CAPEX 解压后的包存放在实例的 `/apex`，所以不比较设备的 `modulePath` 和安装时间。主机测试用属性回调检查了 `activated` 和 `ready` 的顺序。已有 ColorOS 13 实例覆盖安装后进入桌面并正常停机，未新增异常。
+
+这些测试覆盖启动前准备。尚未验证 Android 16 / 17 Guest 的 init、zygote 和 system_server 完整启动。shim 只负责启动状态，未实现 Binder apexservice、在线模块升级、回滚或快照。仅使用可信 ROM，ZIP CRC 和清单一致性检查无法验证 ROM 来源。

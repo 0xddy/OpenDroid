@@ -5,9 +5,18 @@
 - **上游基线仓库**: `https://github.com/yoro1836/wayondroid`
 - **上游基线提交**: `99f64b19a62500f03ee3b82175fe06ebcf54299c`
 - **子模块路径**: `third_party/wayondroid/`
-- **当前锁定 Fork 提交**: `10fd8b473d0cbbf20bfe3796d1a3a0ed7a9d3185`（分支 `opendroid/rootless-compat`）
+- **当前锁定 Fork 提交**: `858d37c7f713868943de8faca9210d8f152d62a0`（本地 `main`，尚未推送）
 
 | 补丁编号 | 涉及文件 | 目的 | Fork 提交号 | 对应上游基线 | 上游 PR | 移除条件 |
 | --- | --- | --- | --- | --- | --- | --- |
 | P01 | `tawcroot/src/netemu.c` | 当宿主 `rmem_max`/`wmem_max` 小于容器请求（如默认 `256 KiB` 宿主上 `ueventd` 申请 `16 MiB`）且 `SO_RCVBUFFORCE`/`SO_SNDBUFFORCE` 返回 `EPERM` 时，回退为 `SO_RCVBUF`/`SO_SNDBUF`，避免 `ueventd` 连续退出触发 `init` 致命重启 | `10fd8b4` | `99f64b1` | 待提 | 上游合入同等功能后移除 |
 | P02 | `tawcroot/src/syscalls_fs.c` | 在 `--init` 会话中拒绝打开宿主 `/sys/kernel/tracing/trace_marker` 与 `/sys/kernel/debug/tracing/trace_marker`，避免 Android 16 SELinux 允许 `open` 却拒绝 `getattr`（`fstat` 返回 `EACCES`）导致 `zygote64` 在 `FileDescriptorInfo::CreateFromFd` 中止 | `10fd8b4` | `99f64b1` | 待提 | 上游合入同等功能后移除 |
+| P03 | `rootless/rootless_apex*.cpp`、`rootless/rootless_prep.cpp`、`rootless/apexd_shim.c`、`rootless/ext4_extract.c`、CMake 与原生测试 | 解包预装 APEX / CAPEX，按清单生成版本目录和模块链接，支持缓存复用、失败重试及分阶段通知 Guest init | `858d37c`（本地） | `99f64b1` | 待提 | 上游合入等效功能并通过双页 AVD 和旧 ROM 回归后移除 |
+
+## 引擎开发与发布
+
+直接在 Fork 的 `main` 上按主题提交，基于已验证的 `10fd8b4` 演进。OpenDroid 通过 gitlink 锁定提交，不跟随分支头。
+
+- `origin` 指向 `https://github.com/0xddy/wayondroid.git`。上游 `https://github.com/yoro1836/wayondroid.git` 仅用于同步修复。有需要时通过 `git log --left-right main...upstream/main` 查看差异，用 `git cherry-pick -x` 保留来源。
+- 每次提交只改一个主题，使用 `[pagesize]`、`[apex]`、`[bpf]`、`[mountns]` 或 `[a16-a17]` 前缀。记录来源、许可、验证环境及回归结果。保留所有已被主仓库引用的提交。
+- 发布时先推送并确认 Fork 的目标提交可获取，再发布引用该提交的 OpenDroid 版本。运行 `bash scripts/verify_all.sh` 时，构建前后都要求子模块工作区干净且 HEAD 与主仓库已提交的 gitlink 一致。

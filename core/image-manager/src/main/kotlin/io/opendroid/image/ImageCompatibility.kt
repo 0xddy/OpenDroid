@@ -24,8 +24,8 @@ object ImageCompatibility {
         else -> null
     }
 
-    /** Called after ext4 extraction and before any guest overlay or init process is started. */
-    fun verifyGuestElf(instanceDir: File, hostBytes: Int) {
+    /** The runtime always verifies both binaries after extraction. Only preflight can defer a missing APEX linker. */
+    fun verifyGuestElf(instanceDir: File, hostBytes: Int, preflight: Boolean = false) {
         if (hostBytes == 4096) return
         require(hostBytes == 16384)
         val work = instanceDir.toPath().resolve("rootless")
@@ -36,6 +36,11 @@ object ImageCompatibility {
                     throw IOException("根文件系统无效")
                 }
                 val file = resolveGuestPath(root, name)
+                if (preflight && name == "system/bin/linker64" &&
+                    file == root.resolve("system/apex/com.android.runtime/bin/linker64") &&
+                    Files.notExists(file, NOFOLLOW_LINKS) &&
+                    Files.isDirectory(work.resolve("apex.pending"), NOFOLLOW_LINKS)
+                ) continue
                 if (!Files.isRegularFile(file, NOFOLLOW_LINKS)) throw IOException("文件不存在")
                 RandomAccessFile(file.toFile(), "r").use { verifyArm64(it, hostBytes.toLong()) }
             } catch (e: IOException) {

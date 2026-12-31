@@ -54,6 +54,28 @@ class ImageCompatibilityTest {
     }
 
     @Test
+    fun interruptedApexPreparationOnlyDefersTheMissingRuntimeLinkerDuringPreflight() {
+        val init = guestFile("system/bin/init")
+        init.writeBytes(elf())
+        Files.createSymbolicLink(guestFile("system/bin/linker64").toPath(), Paths.get("/apex/com.android.runtime/bin/linker64"))
+        fun preflight() = ImageCompatibility.verifyGuestElf(temp.root, 16384, preflight = true)
+        assertThrows(ImageException::class.java) { preflight() }
+        File(temp.root, "rootless/apex.pending").mkdir()
+        preflight()
+        assertThrows(ImageException::class.java) { verify16k() }
+        init.writeBytes(elf(4096))
+        assertThrows(ImageException::class.java) { preflight() }
+        init.writeBytes(elf())
+        Files.createSymbolicLink(guestFile("apex/com.android.runtime").toPath(), Paths.get("com.android.runtime@300"))
+        val linker = guestFile("apex/com.android.runtime@300/bin/linker64")
+        linker.writeBytes(elf(4096))
+        assertThrows(ImageException::class.java) { preflight() }
+        linker.writeBytes(elf())
+        preflight()
+        verify16k()
+    }
+
+    @Test
     fun inspectsEveryLoadOfBothFilesAndLeavesGuestUntouched() {
         val init = guestFile("system/bin/init")
         val linker = guestFile("system/bin/linker64")

@@ -136,6 +136,7 @@ object WayondroidHostProbe {
             "libbinderd.so",
             "libvine_wl.so",
             "libvine_lmkd.so",
+            "libvine_apexd_shim.so",
             "libvine_pulse.so",
             "libvine_gralloc.so",
             "libvine_vold_shim.so",

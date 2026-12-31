@@ -7,7 +7,13 @@ cd "$ROOT_DIR"
 echo "=== [1/5] Pre-build Wayondroid submodule verification ==="
 bash scripts/verify_submodule.sh
 
-echo "=== [2/5] Running all 13 module unit test suites ==="
+SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+if [ -z "$SDK_DIR" ] && [ -f local.properties ]; then
+  SDK_DIR="$(sed -n 's/^sdk.dir=//p' local.properties)"
+fi
+
+echo "=== [2/5] Running native APEX tests and all 13 module unit test suites ==="
+ANDROID_HOME="$SDK_DIR" python3 third_party/wayondroid/app/src/main/cpp/tests/native/test_apex.py
 ./gradlew \
   :engine:api:test \
   :engine:wayondroid:testDebugUnitTest \
@@ -49,6 +55,7 @@ REQUIRED_LIBS=(
   "lib/arm64-v8a/libbinderd.so"
   "lib/arm64-v8a/libvine_wl.so"
   "lib/arm64-v8a/libvine_lmkd.so"
+  "lib/arm64-v8a/libvine_apexd_shim.so"
   "lib/arm64-v8a/libvine_pulse.so"
   "lib/arm64-v8a/libvine_gralloc.so"
   "lib/arm64-v8a/libvine_vold_shim.so"
@@ -92,10 +99,6 @@ for asset in "${REQUIRED_GUEST_ASSETS[@]}"; do
   fi
 done
 
-SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
-if [ -z "$SDK_DIR" ] && [ -f local.properties ]; then
-  SDK_DIR="$(sed -n 's/^sdk.dir=//p' local.properties)"
-fi
 python3 scripts/verify_elf_alignment.py "$APP_APK" \
   --ndk-dir "$SDK_DIR/ndk/27.3.13750724" --required "${REQUIRED_GUEST_BINARIES[@]}"
 

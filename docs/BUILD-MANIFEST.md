@@ -7,10 +7,10 @@
 | 组件 | 仓库 | 锁定分支 / 提交 | 许可协议 |
 | --- | --- | --- | --- |
 | OpenDroid 主仓库 | `https://github.com/0xddy/OpenDroid` | `main`（参见 `git rev-parse HEAD`） | GNU GPL v3.0 |
-| Wayondroid Fork 子模块（`third_party/wayondroid`） | `https://github.com/0xddy/wayondroid` | `opendroid/rootless-compat` @ `10fd8b473d0cbbf20bfe3796d1a3a0ed7a9d3185` | GNU GPL v3.0（`tawcroot` 为 MIT） |
+| Wayondroid Fork 子模块（`third_party/wayondroid`） | `https://github.com/0xddy/wayondroid` | `main` @ `858d37c7f713868943de8faca9210d8f152d62a0` | GNU GPL v3.0（`tawcroot` 为 MIT） |
 | Wayondroid 上游基线 | `https://github.com/yoro1836/wayondroid` | `99f64b19a62500f03ee3b82175fe06ebcf54299c` | GNU GPL v3.0 |
 
-Fork 补丁明细与上游合入追踪见 [patches/wayondroid/README.md](../patches/wayondroid/README.md)（P01 `netemu.c` 套接字缓冲区权限回退、P02 `syscalls_fs.c` Android 16 `trace_marker` SELinux 兼容）。
+Fork 补丁明细与上游合入追踪见 [patches/wayondroid/README.md](../patches/wayondroid/README.md)（P01 `netemu.c` 套接字缓冲区权限回退、P02 `syscalls_fs.c` Android 16 `trace_marker` SELinux 兼容、P03 预装 APEX / CAPEX 解包与启动状态通知）。
 
 ## 2. 锁定工具链版本
 
@@ -25,11 +25,13 @@ Fork 补丁明细与上游合入追踪见 [patches/wayondroid/README.md](../patc
 | CMake | `3.22.1` | 构建 `:engine:wayondroid` 原生组件 |
 | Python | Python 3.9+ | 运行 `scripts/build_tawcroot.py` 与 `scripts/verify_elf_alignment.py` |
 
+原生 APEX 测试需要宿主 C/C++17 编译器、zlib 开发文件和 `mke2fs`。优先使用 PATH 内的工具，也可使用 Android SDK 的 `platform-tools/mke2fs`。
+
 ## 3. 源码构建产物与外部依赖边界
 
 ### 由本仓库公开源码直接构建
 
-- **宿主 APK**：`app-debug.apk`（`io.opendroid.app`），包含 10 个必需的 ARM64 原生二进制（`libvine_runtime.so`、`libopendroid_rootfs.so`、`libvine_helper.so`、`libtawcroot.so`、`libbinderd.so`、`libvine_wl.so`、`libvine_lmkd.so`、`libvine_pulse.so`、`libvine_gralloc.so`、`libvine_vold_shim.so`）以及 7 个由本仓库 `guest/` 源码通过 NDK 编译的零特征容器端 ARM64 组件（`assets/guest/su`、`android.hardware.sensors-service.multihal`、`android.hardware.gnss-service`、`android.hardware.health-service`、`android.hardware.vibrator-service`、`android.hardware.camera.provider-service`、`gralloc.sw_ext.so` 及 10 个标准 init `.rc` / VINTF XML 片段），无需单独安装 Wayondroid。
+- **宿主 APK**：`app-debug.apk`（`io.opendroid.app`），包含 11 个必需的 ARM64 原生二进制（`libvine_runtime.so`、`libopendroid_rootfs.so`、`libvine_helper.so`、`libtawcroot.so`、`libbinderd.so`、`libvine_wl.so`、`libvine_lmkd.so`、`libvine_apexd_shim.so`、`libvine_pulse.so`、`libvine_gralloc.so`、`libvine_vold_shim.so`）以及 7 个由本仓库 `guest/` 源码通过 NDK 编译的零特征容器端 ARM64 组件（`assets/guest/su`、`android.hardware.sensors-service.multihal`、`android.hardware.gnss-service`、`android.hardware.health-service`、`android.hardware.vibrator-service`、`android.hardware.camera.provider-service`、`gralloc.sw_ext.so` 及 10 个标准 init `.rc` / VINTF XML 片段），无需单独安装 Wayondroid。
 - **验收测试 APK**：`probe-debug.apk`（`io.opendroid.probe`），用于真机与容器对比测试（环境零特征、电池/马达/全传感器、R03、R04、R05–R08）。
 - **Guest 容器端补丁源码与工具**：`guest/su/opendroid_su.c`（R04 宿主受控 `su` 桥）、`guest/hals/gnss/gnss_hal.cpp`（R05 标准 AIDL `IGnss/default` v2 非模拟定位）、`guest/hals/sensors/opendroid_sensors.cpp`（R06 标准 AIDL `ISensors/default` v1 动态 12 类全传感器）、`guest/hals/camera/opendroid_camera.cpp`（R07 标准 AIDL `ICameraProvider/internal/0` v1 + `guest/hals/gralloc/opendroid_gralloc_sw.c`）、`guest/hals/health/health_hal.cpp`（标准 AIDL `IHealth/default` v1 电池镜像）、`guest/hals/vibrator/vibrator_hal.cpp`（标准 AIDL `IVibrator/default` v2 震动马达桥接）、`scripts/build_guest_hals.sh` 与离线 `.vrom` 注入脚本 `scripts/repack_vrom.py`。
 
@@ -40,18 +42,32 @@ Fork 补丁明细与上游合入追踪见 [patches/wayondroid/README.md](../patc
 
 ## 4. 从空目录复现构建
 
+当前版本在两个仓库中都只做了本地提交。已有工作区直接运行 `bash scripts/verify_all.sh`。在 Fork 和主仓库依次发布后，才可从空目录复现此版本。
+
 ```bash
 git clone --recursive https://github.com/0xddy/OpenDroid.git
 cd OpenDroid
 bash scripts/verify_all.sh
 ```
 
-说明：功能复现（13 个模块单测通过、至少 10 个必需 ARM64 `.so` 与 17 个零特征容器叠加层资源打包完整、Manifest 无上游泄漏、容器二进制零特征审计通过、构建前后子模块干净、容器可独立启动）与二进制逐字节一致分开记录。
+说明：功能复现（13 个模块单测通过、至少 11 个必需 ARM64 `.so` 与 17 个零特征容器叠加层资源打包完整、Manifest 无上游泄漏、容器二进制零特征审计通过、构建前后子模块干净、容器可独立启动）与二进制逐字节一致分开记录。
 
 ## 5. 内存页与镜像校验
 
-- `scripts/verify_all.sh` 用锁定 NDK 的 `llvm-readelf -lW` 审计 APK 内全部 `.so` 和 `assets/guest/` 下所有 ELF，包括依赖引入的库。每个文件必须有 `PT_LOAD`，每段对齐至少为 `0x4000` 且是 2 的幂，虚拟地址与文件偏移在 16 KB 页内的偏移必须相同。缺工具、缺文件或解析失败均阻断构建。当前 Debug APK 共检查 19 个 ELF。
+- `scripts/verify_all.sh` 用锁定 NDK 的 `llvm-readelf -lW` 审计 APK 内全部 `.so` 和 `assets/guest/` 下所有 ELF，包括依赖引入的库。每个文件必须有 `PT_LOAD`，每段对齐至少为 `0x4000` 且是 2 的幂，虚拟地址与文件偏移在 16 KB 页内的偏移必须相同。缺工具、缺文件或解析失败均阻断构建。当前 Debug APK 共检查 20 个 ELF。
 - `Zip64ImageTest` 在临时目录流式生成并解包一个 4 GiB + 5 B 的分区，需预留至少 5 GiB 临时空间。测试覆盖解包空间边界、进度、SHA-256 及 4 GiB 后的尾部数据。
 - 镜像清单要求 Android 13–17 与 API 33–37 一一对应。`pageSizes` 以字节为单位，缺省为 `[4096]`。只有已验证兼容两种页大小的镜像才应声明 `[4096, 16384]`。旧实例元数据继续使用格式版本 1。
 - 启动前先按实例元数据检查页大小。16 KB 宿主在 ext4 解包后、写入 Guest 叠加层之前再次检查 `/system/bin/init` 与 `/system/bin/linker64`。绝对符号链接在 Guest 根目录内解析。校验失败保留原包和实例文件。
 - 本轮核查了 `tawcroot` 的 `AT_PAGESZ` 传递、`vinefb` 读写双方从偏移 0 映射整文件和 `vine_lmkd` 的 `sysconf(_SC_PAGESIZE)`。子模块 `usercopy.c` 仍按 4 KiB 最小边界拆分字符串读取，PID 缓存映射请求长度为 4096。它们没有用作非零 mmap 文件偏移。动态化和 16 KB Guest 运行回归仍待引擎阶段验证。
+
+## 6. 预装 APEX 验证
+
+`scripts/verify_all.sh` 会运行 `test_apex.py`，使用临时 ext4 镜像检查解包、清单、链接、重试和启动状态。可在 macOS 或 Linux 单独运行带内存检查的测试。设备测试需要原厂 Android 16 ARM64 AVD，预留至少 1.5 GiB 临时空间，设置 `ANDROID_SERIAL` 和 `APK` 为目标设备序列号和本次构建的 APK 路径。
+
+```bash
+tests=third_party/wayondroid/app/src/main/cpp/tests/native
+SANITIZE=1 python3 "$tests/test_apex.py" -v
+python3 "$tests/test_apex_avd.py" "$ANDROID_SERIAL" "$APK" --ndk "$ANDROID_HOME/ndk/27.3.13750724"
+```
+
+测试覆盖情况及未完成项见 [兼容性记录](COMPATIBILITY.md)。格式依据见 [AOSP APEX](https://source.android.com/docs/core/ota/apex) 和 [ApexManifest](https://android.googlesource.com/platform/system/apex/+/refs/heads/main/proto/apex_manifest.proto)。

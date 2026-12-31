@@ -1554,7 +1554,7 @@ class DefaultInstanceController(
     private fun checkExtractedImage(instanceDir: File, pageSize: Int): String? {
         if (pageSize != 16384 || !File(instanceDir, "rootless/rootfs.stamp").isFile) return null
         return try {
-            ImageCompatibility.verifyGuestElf(instanceDir, pageSize)
+            ImageCompatibility.verifyGuestElf(instanceDir, pageSize, preflight = true)
             null
         } catch (e: ImageException) {
             e.message
