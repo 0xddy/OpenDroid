@@ -4,6 +4,9 @@ import android.content.Context
 import android.system.Os
 import io.github.muntashirakon.adb.AdbPairingRequiredException
 import io.github.muntashirakon.adb.android.AdbMdns
+import java.net.ConnectException
+import java.net.InetSocketAddress
+import java.net.Socket
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -15,6 +18,12 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withTimeout
+
+// Only check the device-local TLS connection service reported by AdbMdns.
+// Do not send any pairing data, ADB requests or user data here.
+internal fun localAdbAvailable(port: Int): Boolean = runCatching {
+    Socket().use { it.connect(InetSocketAddress("127.0.0.1", port), 500) }
+}.isSuccess
 
 internal enum class SetupAction { IMPORT, DISABLE, RESTORE }
 
@@ -44,6 +53,7 @@ internal class WirelessSetup(
     private val listeners = mutableListOf<AdbMdns>()
     private var reply: PairingReply? = null
     private var expiry: Job? = null
+    private var session = 0
 
     fun show() {
         if (state.value.visible) return
@@ -63,10 +73,20 @@ internal class WirelessSetup(
     private fun discover(type: String, pairing: Boolean) {
         // AdbMdns filters addresses against this device's own interfaces.
         // The connection always uses loopback, never the advertised IP.
+        val owner = session
         val listener = AdbMdns(context, type) { _, number ->
             scope.launch {
-                if (!state.value.visible) return@launch
+                if (!state.value.visible || owner != session) return@launch
                 val port = number.takeIf { it in 1024..65535 }
+                if (!pairing) {
+                    // NSD can replay an expired connection port after Wi-Fi
+                    // debugging restarts. A lost record can also arrive after
+                    // its replacement. Never open the single-use pairing port.
+                    val candidate = port ?: state.value.connectionPort ?: return@launch
+                    val reachable = runInterruptible(Dispatchers.IO) { localAdbAvailable(candidate) }
+                    if (owner != session || reachable != (port != null)) return@launch
+                    if (port == null && candidate != state.value.connectionPort) return@launch
+                }
                 mutable.value = if (pairing) state.value.copy(pairingPort = port)
                     else state.value.copy(connectionPort = port)
             }
@@ -152,6 +172,9 @@ internal class WirelessSetup(
                 throw e
             } catch (e: SetupFailure) {
                 report(e.message.orEmpty(), true)
+            } catch (_: ConnectException) {
+                report(if (pairing) "配对端口已关闭，请重新打开系统配对弹窗。"
+                    else "连接端口已失效。请核对无线调试主页的新端口，手动填写后重试。", true)
             } catch (_: AdbPairingRequiredException) {
                 report("本机尚未授权，请用新的配对码重新配对。", true)
             } catch (_: Exception) {
@@ -172,6 +195,7 @@ internal class WirelessSetup(
     }
 
     fun close() {
+        session++
         cancelReply()
         listeners.forEach { runCatching { it.stop() } }
         listeners.clear()

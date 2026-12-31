@@ -39,8 +39,10 @@ internal fun WirelessSetupDialog(setup: WirelessSetup, state: WirelessState, don
     val context = LocalContext.current
     val idle = !state.working
     var manual by remember { mutableStateOf(false) }
-    var pairPort by remember(state.pairingPort) { mutableStateOf(state.pairingPort?.toString().orEmpty()) }
-    var port by remember(state.connectionPort) { mutableStateOf(state.connectionPort?.toString().orEmpty()) }
+    var pairOverride by remember { mutableStateOf<String?>(null) }
+    var connectOverride by remember { mutableStateOf<String?>(null) }
+    val pairPort = pairOverride ?: state.pairingPort?.toString().orEmpty()
+    val port = connectOverride ?: state.connectionPort?.toString().orEmpty()
     var code by remember { mutableStateOf("") }
     var confirm by remember { mutableStateOf<SetupAction?>(null) }
 
@@ -75,7 +77,7 @@ internal fun WirelessSetupDialog(setup: WirelessSetup, state: WirelessState, don
                 }
                 if (manual) {
                     Text("分屏打开系统设置，填写配对弹窗内的端口和六位配对码。")
-                    PortInput("配对端口", pairPort, idle) { pairPort = it }
+                    PortInput("配对端口", pairPort, idle) { pairOverride = it }
                     OutlinedTextField(
                         value = code,
                         onValueChange = { code = it.filter { c -> c in '0'..'9' }.take(6) },
@@ -89,7 +91,7 @@ internal fun WirelessSetupDialog(setup: WirelessSetup, state: WirelessState, don
                         onClick = { setup.pair(localPort(pairPort), code); code = "" }) { Text("配对本机") }
                 }
                 Text("连接端口取自无线调试主页的「IP 地址和端口」，与配对端口不同。")
-                PortInput("连接端口 · 仅本机", port, idle) { port = it }
+                PortInput("连接端口 · 仅本机", port, idle) { connectOverride = it }
                 Text(if (state.kernelCurrent) "内核信息与本机版本匹配" else "尚无匹配的内核信息")
                 OutlinedButton(
                     enabled = idle, modifier = Modifier.fillMaxWidth(),

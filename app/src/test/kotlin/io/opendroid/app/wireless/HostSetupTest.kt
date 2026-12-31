@@ -2,6 +2,8 @@ package io.opendroid.app.wireless
 
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.net.InetAddress
+import java.net.ServerSocket
 import java.util.zip.GZIPOutputStream
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -29,6 +31,17 @@ class HostSetupTest {
         for (text in listOf("", "22", "0000", "+9999", "65536", "127.0.0.1:5555", "1234\n")) {
             assertNull(localPort(text))
         }
+    }
+
+    @Test
+    fun rejectsStaleLocalServiceAfterPortChanges() {
+        val old = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
+        val port = old.localPort
+        old.use {
+            assertTrue(localAdbAvailable(port))
+            it.accept().use { client -> assertEquals(-1, client.getInputStream().read()) }
+        }
+        assertFalse(localAdbAvailable(port))
     }
 
     @Test
