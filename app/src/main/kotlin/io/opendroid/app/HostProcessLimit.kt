@@ -24,10 +24,10 @@ internal fun processLimit(sdk: Int, global: String?, property: String?): Process
 
 // Called on IO. Avoid hidden API reflection, bound the child lifetime, and
 // never issue a settings write from the app.
-internal fun readProcessLimit(context: Context): ProcessLimit {
+internal fun Context.readProcessLimit(): ProcessLimit {
     val sdk = Build.VERSION.SDK_INT
     if (sdk < 31) return ProcessLimit.UNRESTRICTED
-    val global = runCatching { Settings.Global.getString(context.contentResolver, PHANTOM_FLAG) }
+    val global = runCatching { Settings.Global.getString(contentResolver, PHANTOM_FLAG) }
     if (global.isFailure) return ProcessLimit.UNKNOWN
     val property = if (global.getOrNull().isNullOrBlank() && sdk >= 34) {
         runCatching {

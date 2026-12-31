@@ -26,10 +26,10 @@ class HostSetupTest {
 
     @Test
     fun onlyLocalUnprivilegedPortNumbers() {
-        assertEquals(35565, localPort("35565"))
-        assertEquals(65535, localPort("65535"))
+        assertEquals(35565, "35565".toLocalAdbPortOrNull())
+        assertEquals(65535, "65535".toLocalAdbPortOrNull())
         for (text in listOf("", "22", "0000", "+9999", "65536", "127.0.0.1:5555", "1234\n")) {
-            assertNull(localPort(text))
+            assertNull(text.toLocalAdbPortOrNull())
         }
     }
 

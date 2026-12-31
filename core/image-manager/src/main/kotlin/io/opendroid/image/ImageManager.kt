@@ -26,7 +26,7 @@ data class VromManifest(
     val description: String = "",
     val supportedAbis: List<String>,
     val sha256: Map<String, String>,
-    val pageSizes: List<Int> = listOf(4096),
+    val pageSizes: List<Int> = listOf(ImageCompatibility.PAGE_4K),
 )
 
 data class VromInspection(
@@ -165,7 +165,7 @@ class DefaultImageManager : ImageManager {
                             "可用存储空间不足：首次创建与解包根文件系统至少需要 ${requiredBytes / MB} MB，当前可用 ${env.freeStorageBytes / MB} MB。",
                         )
                     }
-                    val archiveSha = sha256File(vromFile)
+                    val archiveSha = vromFile.sha256Hex()
                     ImageCheckResult.Valid(
                         VromInspection(
                             filePath = vromFile.absolutePath,
@@ -265,7 +265,7 @@ class DefaultImageManager : ImageManager {
                     }
                     writtenTotal += entryBytes
 
-                    val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
+                    val actualSha = digest.finishHex()
                     val expectedSha = inspection.manifest.sha256[name]
                         ?: throw ImageException(EngineErrorCode.IMAGE_INVALID, "manifest.json 缺少 $name 校验值")
                     if (!actualSha.equals(expectedSha, ignoreCase = true)) {
@@ -312,19 +312,6 @@ class DefaultImageManager : ImageManager {
         if (name.contains('/') || name.contains('\\') || name == "." || name == ".." || name.contains("..")) {
             throw ImageException(EngineErrorCode.IMAGE_INVALID, "非法镜像路径：$name")
         }
-    }
-
-    private fun sha256File(file: File): String {
-        val digest = MessageDigest.getInstance("SHA-256")
-        file.inputStream().buffered(COPY_BUFFER_BYTES).use { input ->
-            val buf = ByteArray(COPY_BUFFER_BYTES)
-            while (true) {
-                val n = input.read(buf)
-                if (n < 0) break
-                digest.update(buf, 0, n)
-            }
-        }
-        return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
     private fun deleteTreeNoFollow(root: File) {

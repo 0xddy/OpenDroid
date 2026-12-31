@@ -183,7 +183,7 @@ private fun HostStatusPillBar(compat: HostCompatibilityReport) {
                     )
                 }
                 Text(
-                    text = "可用 ${formatBytes(compat.freeStorageBytes)}",
+                    text = "可用 ${compat.freeStorageBytes.formatBytes()}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -309,7 +309,7 @@ private fun InstanceExpressiveCard(
             add("GMS")
         }
         if (state.systemAddons.keepAliveScreenOff) add("熄屏运行")
-        shareCountLabel(state.hardwareShares)?.let { add(it) }
+        state.hardwareShares.shareCountLabel()?.let { add(it) }
         if (state.systemAddons.autoInstallApkPaths.isNotEmpty()) {
             add("预装 ${state.systemAddons.autoInstallApkPaths.size}")
         }
@@ -343,7 +343,7 @@ private fun InstanceExpressiveCard(
                     )
                 }
                 ExpressiveStatusPill(
-                    text = statusLabel(state.status),
+                    text = state.status.statusLabel(),
                     dotColor = dotColor,
                     containerColor = pillBg,
                     textColor = pillText,
@@ -384,7 +384,7 @@ private fun InstanceExpressiveCard(
             if (state.status == InstanceStatus.UNPACKING || state.status == InstanceStatus.BOOTING) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
-                        text = state.stageMessage.ifBlank { stageTitle(state.status, state.bootStage) },
+                        text = state.stageMessage.ifBlank { state.status.stageTitle(state.bootStage) },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,

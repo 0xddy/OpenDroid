@@ -10,13 +10,22 @@ import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
 
+/** Old manifests default to 4 KB at deserialization. An explicitly invalid list is never a fallback. */
+fun List<Int>.isValidPageSizeDeclaration(): Boolean =
+    size in 1..ImageCompatibility.supportedPageSizes.size &&
+        all { it in ImageCompatibility.supportedPageSizes } && distinct().size == size
+
+fun List<Int>.supportsPageSize(hostBytes: Int): Boolean =
+    hostBytes in this && isValidPageSizeDeclaration()
+
 object ImageCompatibility {
-    val supportedPageSizes = setOf(4096, 16384)
+    const val PAGE_4K = 4096
+    const val PAGE_16K = 16384
+    val supportedPageSizes = setOf(PAGE_4K, PAGE_16K)
 
     fun pageSizeError(pageSizes: List<Int>, hostBytes: Int): String? = when {
         hostBytes !in supportedPageSizes -> "无法使用当前宿主页大小（$hostBytes 字节），仅支持 4 KB 或 16 KB。"
-        pageSizes.isEmpty() || pageSizes.any { it !in supportedPageSizes } ||
-            pageSizes.distinct().size != pageSizes.size -> "镜像的 pageSizes 声明无效，请检查 manifest.json。"
+        !pageSizes.isValidPageSizeDeclaration() -> "镜像的 pageSizes 声明无效，请检查 manifest.json。"
         hostBytes !in pageSizes -> {
             val supported = pageSizes.joinToString("、") { "${it / 1024} KB" }
             "镜像仅支持 $supported 页，本机需要 ${hostBytes / 1024} KB 兼容镜像。已保留原文件。"
@@ -26,8 +35,8 @@ object ImageCompatibility {
 
     /** The runtime always verifies both binaries after extraction. Only preflight can defer a missing APEX linker. */
     fun verifyGuestElf(instanceDir: File, hostBytes: Int, preflight: Boolean = false) {
-        if (hostBytes == 4096) return
-        require(hostBytes == 16384)
+        if (hostBytes == PAGE_4K) return
+        require(hostBytes == PAGE_16K)
         val work = instanceDir.toPath().resolve("rootless")
         val root = work.resolve("rootfs")
         for (name in listOf("system/bin/init", "system/bin/linker64")) {

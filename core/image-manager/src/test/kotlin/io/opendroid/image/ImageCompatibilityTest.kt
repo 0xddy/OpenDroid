@@ -16,6 +16,26 @@ import org.junit.rules.TemporaryFolder
 class ImageCompatibilityTest {
     @get:Rule val temp = TemporaryFolder()
 
+    @Test
+    fun selectionAndImportAgreeEvenIfAnInvalidListIncludesTheHostPageSize() {
+        val cases = mapOf(
+            emptyList<Int>() to emptySet<Int>(),
+            listOf(4096) to setOf(4096),
+            listOf(16384) to setOf(16384),
+            listOf(16384, 4096) to setOf(4096, 16384),
+            listOf(4096, 4096) to emptySet(),
+            listOf(4096, 8192) to emptySet(),
+            listOf(4096, 16384, 16384) to emptySet(),
+        )
+        for ((pages, accepted) in cases) {
+            assertEquals(accepted.isNotEmpty(), pages.isValidPageSizeDeclaration())
+            for (host in listOf(4096, 8192, 16384)) {
+                assertEquals(host in accepted, pages.supportsPageSize(host))
+                assertEquals(host in accepted, ImageCompatibility.pageSizeError(pages, host) == null)
+            }
+        }
+    }
+
     private fun elf(lastAlign: Long = 16384, lastAddress: Long = 0x4000): ByteArray {
         val buffer = ByteBuffer.allocate(64 + 56 * 2).order(ByteOrder.LITTLE_ENDIAN)
         buffer.putInt(0, 0x464c457f)

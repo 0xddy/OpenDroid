@@ -17,6 +17,18 @@ class DefaultImageManagerTest {
     private fun sha256(bytes: ByteArray): String =
         MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 
+    @Test
+    fun archiveDigestIncludesTheFinalPartialBuffer() = runTest {
+        val archive = Files.createTempFile("digest", ".vrom").toFile()
+        try {
+            val contents = ByteArray(1_000_000) { it.toByte() }
+            archive.writeBytes(contents)
+            assertEquals(sha256(contents), archive.sha256Hex())
+        } finally {
+            archive.delete()
+        }
+    }
+
     private fun buildVrom(
         file: File,
         manifestJson: String,

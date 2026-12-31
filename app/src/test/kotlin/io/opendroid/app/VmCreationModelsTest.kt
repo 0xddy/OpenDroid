@@ -1,10 +1,12 @@
 package io.opendroid.app
 
 import io.opendroid.image.BuiltInRomCatalog
+import io.opendroid.image.VromInspection
 import io.opendroid.image.VromManifest
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -94,6 +96,40 @@ class VmCreationModelsTest {
             bundledGmsApiLevels = setOf(33, 36),
         )
         assertEquals(36, VmVersionCatalog.preferredApiLevel(choicesWithLocal16, 4096))
+    }
+
+    @Test
+    fun selectionUsesCompatibleLocalThenCachedThenRemoteAndHonorsManualChoice() {
+        val local = LocalVromEntry(File("local.vrom"), manifest(33, listOf(4096), "local"))
+        val corrupt = LocalVromEntry(File("bad.vrom"), manifest(33, listOf(4096, 4096), "bad"))
+        val remote = BuiltInRomStatus(BuiltInRomCatalog.entries.first().copy(id = "remote"), null)
+        val cached = BuiltInRomStatus(remote.spec.copy(id = "cached"), File("cached.vrom"))
+        val choice = VmVersionCatalog.buildChoices(listOf(corrupt, local), listOf(remote, cached), emptySet())
+            .first { it.apiLevel == 33 }
+        assertFalse(LocalVromEntry(File("unreadable"), null).supportsPageSize(4096))
+        assertFalse(corrupt.supportsPageSize(4096))
+        assertFalse(choice.isCompatibleWithHost(8192))
+        assertEquals(SelectedRomSource.LocalFile(local), choice.resolveRom(4096, "", "", false, null))
+        assertEquals(SelectedRomSource.BuiltInCatalogRom(remote), choice.resolveRom(4096, "", "remote", false, null))
+        assertEquals(SelectedRomSource.BuiltInCatalogRom(cached),
+            choice.copy(readyLocalRoms = listOf(corrupt)).resolveRom(4096, "", "", false, null))
+        assertNull(choice.resolveRom(16384, "", "", false, null))
+        assertNull(choice.resolveRom(4096, "", "", true, VromPreviewState.Inspecting("pending")))
+        assertNull(choice.resolveRom(4096, "", "", true, VromPreviewState.Invalid("bad", "failed")))
+    }
+
+    @Test
+    fun pickedRomAddsItsVersionAndMustStillMatchTheHost() {
+        val m = manifest(35, listOf(16384), "Android 15")
+        val file = File("picked.vrom")
+        val preview = VromPreviewState.Valid(
+            VromInspection(file.path, file.name, 42, 84, 168, m, "a".repeat(64)), "test", file, true,
+        )
+        val choices = VmVersionCatalog.buildChoices(emptyList(), emptyList(), emptySet(), pickedManifest = m)
+        val choice = choices.first { it.apiLevel == 35 }
+        assertEquals(SelectedRomSource.PickedPreview(preview), choice.resolveRom(16384, "", "", true, preview))
+        assertNull(choice.resolveRom(4096, "", "", true, preview))
+        assertNull(choices.first { it.apiLevel == 36 }.resolveRom(16384, "", "", true, preview))
     }
 
     @Test

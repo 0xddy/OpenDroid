@@ -182,7 +182,7 @@ internal fun AboutScreen(
                     ExpressiveKeyValueRow("架构", "${compat.supportedAbis.firstOrNull() ?: "-"} · ${compat.pageSizeBytes / 1024} KB 页")
                 }
                 tile {
-                    ExpressiveKeyValueRow("可用空间", formatBytes(compat.freeStorageBytes))
+                    ExpressiveKeyValueRow("可用空间", compat.freeStorageBytes.formatBytes())
                 }
                 tile {
                     val ready = compat.missingBinaries.isEmpty() && compat.nativeLoaded

@@ -47,12 +47,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.opendroid.app.ui.icons.OpenDroidIcons
 import io.opendroid.app.ui.theme.OpenDroidSemantics
-import io.opendroid.engine.api.BridgeChannel
-import io.opendroid.engine.api.HardwareChannelMetrics
-import io.opendroid.instance.BootStage
 import io.opendroid.instance.InstanceStatus
-import io.opendroid.permission.HardwareSharePolicy
-import java.util.Locale
 
 internal enum class TilePosition { SINGLE, FIRST, MIDDLE, LAST }
 
@@ -483,53 +478,6 @@ internal fun statusBadgeStyle(status: InstanceStatus): Triple<Color, Color, Colo
                 MaterialTheme.colorScheme.onSurfaceVariant,
             )
     }
-}
-
-internal fun formatBytes(bytes: Long): String {
-    if (bytes < 1024L) return "$bytes B"
-    val kb = bytes / 1024.0
-    if (kb < 1024.0) return String.format(Locale.ROOT, "%.1f KB", kb)
-    val mb = kb / 1024.0
-    if (mb < 1024.0) return String.format(Locale.ROOT, "%.1f MB", mb)
-    return String.format(Locale.ROOT, "%.2f GB", mb / 1024.0)
-}
-
-internal fun statusLabel(status: InstanceStatus): String = when (status) {
-    InstanceStatus.STOPPED -> "已停止"
-    InstanceStatus.VALIDATING -> "校验中"
-    InstanceStatus.UNPACKING -> "解包中"
-    InstanceStatus.BOOTING -> "启动中"
-    InstanceStatus.RUNNING -> "运行中"
-    InstanceStatus.PAUSED -> "已暂停"
-    InstanceStatus.STOPPING -> "停止中"
-    InstanceStatus.ERROR -> "异常"
-    InstanceStatus.INCOMPATIBLE -> "不兼容"
-    InstanceStatus.INTERRUPTED -> "已中断"
-}
-
-internal fun stageTitle(status: InstanceStatus, stage: BootStage): String = when {
-    status == InstanceStatus.ERROR -> "启动失败"
-    status == InstanceStatus.INCOMPATIBLE -> "格式不兼容"
-    stage == BootStage.VALIDATING -> "校验镜像"
-    stage == BootStage.UNPACKING -> "解包系统"
-    stage == BootStage.STARTING -> "启动中"
-    stage == BootStage.DESKTOP_READY -> "就绪"
-    else -> statusLabel(status)
-}
-
-internal fun formatChannelTelemetry(metrics: HardwareChannelMetrics?, enabled: Boolean): String {
-    if (!enabled) return "已关闭"
-    if (metrics == null) return "就绪"
-    return when {
-        metrics.deliveredSamples > 0L -> "运行中 · ${metrics.deliveredSamples} 帧"
-        metrics.statusMessage.isNotBlank() -> metrics.statusMessage
-        else -> "运行中"
-    }
-}
-
-internal fun shareCountLabel(policy: HardwareSharePolicy): String? {
-    val count = policy.activeChannels().count { it != BridgeChannel.AUDIO_OUTPUT }
-    return if (count > 0) "硬件 $count" else null
 }
 
 /**

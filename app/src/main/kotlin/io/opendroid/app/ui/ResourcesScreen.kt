@@ -113,7 +113,7 @@ internal fun ResourcesScreen(
                 } else {
                     for (entry in localVromEntries) {
                         tile {
-                            val pageTag = entry.pageSizes.sorted().joinToString("·") { "${it / 1024}K" }
+                            val pageTag = entry.pageSizes.pageLabel()
                             val verTag = entry.androidVersion?.let { "Android $it" } ?: "未知版本"
                             val compatible = entry.supportsPageSize(compat.pageSizeBytes)
                             Row(
@@ -137,7 +137,7 @@ internal fun ResourcesScreen(
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                     Text(
-                                        "$verTag · $pageTag · ${formatBytes(entry.file.length())}",
+                                        "$verTag · $pageTag · ${entry.file.length().formatBytes()}",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
@@ -252,7 +252,7 @@ internal fun ResourcesScreen(
                                     if (entry.summary.valid) {
                                         val ver = entry.summary.apiLevel?.let { "Android ${it - 20}" } ?: "ARM64"
                                         Text(
-                                            "$ver · ${formatBytes(entry.file.length())} · ${entry.summary.apkCount} APK",
+                                            "$ver · ${entry.file.length().formatBytes()} · ${entry.summary.apkCount} APK",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             maxLines = 1,
@@ -325,7 +325,7 @@ internal fun ResourcesScreen(
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                     Text(
-                                        formatBytes(apk.length()),
+                                        apk.length().formatBytes(),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )

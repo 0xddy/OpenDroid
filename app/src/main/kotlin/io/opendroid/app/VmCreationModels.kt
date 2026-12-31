@@ -1,7 +1,9 @@
 package io.opendroid.app
 
 import io.opendroid.image.BuiltInRomCatalog
+import io.opendroid.image.ImageCompatibility
 import io.opendroid.image.VromManifest
+import io.opendroid.image.supportsPageSize
 import java.io.File
 
 /** Local `.vrom` archive scanned on device with its lightweight parsed manifest (no payload hash). */
@@ -12,13 +14,20 @@ data class LocalVromEntry(
     val apiLevel: Int? get() = manifest?.apiLevel
     val androidVersion: String? get() = manifest?.androidVersion
     val displayName: String get() = manifest?.displayName?.takeIf { it.isNotBlank() } ?: file.nameWithoutExtension
-    val pageSizes: List<Int> get() = manifest?.pageSizes ?: listOf(4096)
+    val pageSizes: List<Int> get() = manifest?.pageSizes.orEmpty()
     val includesGapps: Boolean
-        get() = listOf(file.name, manifest?.displayName.orEmpty(), manifest?.description.orEmpty())
-            .any { it.contains("gapps", ignoreCase = true) }
+        get() = manifest.hasGappsHint(file.name)
 
-    fun supportsPageSize(hostPageSize: Int): Boolean = hostPageSize in pageSizes
+    fun supportsPageSize(hostPageSize: Int): Boolean = pageSizes.supportsPageSize(hostPageSize)
 }
+
+internal fun VromManifest?.hasGappsHint(fileName: String): Boolean =
+    fileName.contains("gapps", ignoreCase = true) ||
+        this?.displayName.orEmpty().contains("gapps", ignoreCase = true) ||
+        this?.description.orEmpty().contains("gapps", ignoreCase = true)
+
+internal fun BuiltInRomStatus.supportsPageSize(hostPageSize: Int): Boolean =
+    spec.pageSizes.supportsPageSize(hostPageSize)
 
 /** Represents an Android major release choice in Step 2 of the VM creation wizard. */
 data class AndroidVersionChoice(
@@ -31,19 +40,20 @@ data class AndroidVersionChoice(
     val readyLocalRoms: List<LocalVromEntry>,
     val builtInRoms: List<BuiltInRomStatus>,
 ) {
-    fun isCompatibleWithHost(hostPageSize: Int): Boolean {
-        if (readyLocalRoms.any { it.supportsPageSize(hostPageSize) }) return true
-        if (builtInRoms.any { hostPageSize in it.spec.pageSizes }) return true
-        return hostPageSize == 4096 || supports16Kb
+    // A version may allow picking a file even when no compatible ROM is cached.
+    fun isCompatibleWithHost(hostPageSize: Int): Boolean = when (hostPageSize) {
+        ImageCompatibility.PAGE_4K -> true
+        ImageCompatibility.PAGE_16K -> supports16Kb || hasSelectableRomForHost(hostPageSize)
+        else -> false
     }
 
     fun hasReadyRomForHost(hostPageSize: Int): Boolean =
         readyLocalRoms.any { it.supportsPageSize(hostPageSize) } ||
-            builtInRoms.any { it.isReadyLocally && hostPageSize in it.spec.pageSizes }
+            builtInRoms.any { it.isReadyLocally && it.supportsPageSize(hostPageSize) }
 
     fun hasSelectableRomForHost(hostPageSize: Int): Boolean =
         readyLocalRoms.any { it.supportsPageSize(hostPageSize) } ||
-            builtInRoms.any { hostPageSize in it.spec.pageSizes }
+            builtInRoms.any { it.supportsPageSize(hostPageSize) }
 }
 
 /** Unified ROM choice selected in Step 3 (`选择 ROM`). */
@@ -51,6 +61,30 @@ sealed interface SelectedRomSource {
     data class LocalFile(val entry: LocalVromEntry) : SelectedRomSource
     data class BuiltInCatalogRom(val status: BuiltInRomStatus) : SelectedRomSource
     data class PickedPreview(val preview: VromPreviewState.Valid) : SelectedRomSource
+}
+
+/** Resolve the row highlight and the actual creation source together. Never replace a pending picker result. */
+internal fun AndroidVersionChoice.resolveRom(
+    hostPageSize: Int,
+    localPath: String,
+    builtInId: String,
+    usePreview: Boolean,
+    preview: VromPreviewState?,
+): SelectedRomSource? {
+    if (usePreview) {
+        val picked = preview as? VromPreviewState.Valid ?: return null
+        val manifest = picked.inspection.manifest
+        if (manifest.apiLevel != apiLevel || !manifest.pageSizes.supportsPageSize(hostPageSize)) return null
+        return SelectedRomSource.PickedPreview(picked)
+    }
+
+    val local = readyLocalRoms.filter { it.supportsPageSize(hostPageSize) }
+    val catalog = builtInRoms.filter { it.supportsPageSize(hostPageSize) }
+    local.firstOrNull { it.file.absolutePath == localPath }?.let { return SelectedRomSource.LocalFile(it) }
+    catalog.firstOrNull { it.spec.id == builtInId }?.let { return SelectedRomSource.BuiltInCatalogRom(it) }
+    local.firstOrNull()?.let { return SelectedRomSource.LocalFile(it) }
+    return (catalog.firstOrNull { it.isReadyLocally } ?: catalog.firstOrNull())
+        ?.let(SelectedRomSource::BuiltInCatalogRom)
 }
 
 object VmVersionCatalog {
@@ -67,12 +101,14 @@ object VmVersionCatalog {
         localVroms: List<LocalVromEntry>,
         builtInRoms: List<BuiltInRomStatus>,
         bundledGmsApiLevels: Set<Int>,
+        pickedManifest: VromManifest? = null,
     ): List<AndroidVersionChoice> {
         val knownApis = linkedSetOf(36, 33)
         for (entry in localVroms) {
             val api = entry.apiLevel
             if (api != null && api in 33..37) knownApis.add(api)
         }
+        pickedManifest?.apiLevel?.takeIf { it in 33..37 }?.let(knownApis::add)
         val orderedApis = knownApis.sortedDescending()
         return orderedApis.map { api ->
             val ver = (api - 20).toString()
@@ -85,12 +121,13 @@ object VmVersionCatalog {
                 .filterNot { it.spec.includesGoogleServices && api in bundledGmsApiLevels }
                 .filterNot { it.spec.id == BuiltInRomCatalog.ID_COLOROS_13 }
                 .filterNot { it.cachedFile != null && it.cachedFile.absolutePath in localCanonPaths }
-            val supports16k = api >= 35 || matchingLocal.any { 16384 in it.pageSizes }
-            val subtitle = when (api) {
-                36 -> "API 36 · 4K / 16K 页"
-                33 -> "API 33 · 仅 4K 页"
-                37 -> "API 37 · 4K / 16K 页"
-                35 -> "API 35 · 4K / 16K 页"
+            val supports16k = api >= 35 ||
+                matchingLocal.any { it.supportsPageSize(ImageCompatibility.PAGE_16K) } ||
+                matchingBuiltIn.any { it.supportsPageSize(ImageCompatibility.PAGE_16K) } ||
+                (pickedManifest?.apiLevel == api && pickedManifest.pageSizes.supportsPageSize(ImageCompatibility.PAGE_16K))
+            val subtitle = when {
+                supports16k -> "API $api · 4K / 16K 页"
+                api == 33 -> "API 33 · 仅 4K 页"
                 else -> "API $api"
             }
             AndroidVersionChoice(

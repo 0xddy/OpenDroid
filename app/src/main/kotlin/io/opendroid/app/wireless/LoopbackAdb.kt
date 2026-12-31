@@ -12,8 +12,8 @@ import java.security.cert.Certificate
 import java.util.concurrent.TimeUnit
 import javax.security.auth.x500.X500Principal
 
-internal fun localPort(input: String): Int? =
-    input.takeIf { it.length in 4..5 && it.all { c -> c in '0'..'9' } }
+internal fun String.toLocalAdbPortOrNull(): Int? =
+    takeIf { it.length in 4..5 && it.all { c -> c in '0'..'9' } }
         ?.toIntOrNull()?.takeIf { it in 1024..65535 }
 
 // One local identity. Android Settings controls revocation. The private key

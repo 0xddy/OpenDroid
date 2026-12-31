@@ -32,7 +32,7 @@ import androidx.compose.ui.unit.dp
 import io.opendroid.app.wireless.SetupAction
 import io.opendroid.app.wireless.WirelessSetup
 import io.opendroid.app.wireless.WirelessState
-import io.opendroid.app.wireless.localPort
+import io.opendroid.app.wireless.toLocalAdbPortOrNull
 
 @Composable
 internal fun WirelessSetupDialog(setup: WirelessSetup, state: WirelessState, done: () -> Unit) {
@@ -87,15 +87,15 @@ internal fun WirelessSetupDialog(setup: WirelessSetup, state: WirelessState, don
                         singleLine = true,
                         enabled = idle,
                     )
-                    Button(enabled = idle && code.length == 6 && localPort(pairPort) != null,
-                        onClick = { setup.pair(localPort(pairPort), code); code = "" }) { Text("配对本机") }
+                    Button(enabled = idle && code.length == 6 && pairPort.toLocalAdbPortOrNull() != null,
+                        onClick = { setup.pair(pairPort.toLocalAdbPortOrNull(), code); code = "" }) { Text("配对本机") }
                 }
                 Text("连接端口取自无线调试主页的「IP 地址和端口」，与配对端口不同。")
                 PortInput("连接端口 · 仅本机", port, idle) { connectOverride = it }
                 Text(if (state.kernelCurrent) "内核信息与本机版本匹配" else "尚无匹配的内核信息")
                 OutlinedButton(
                     enabled = idle, modifier = Modifier.fillMaxWidth(),
-                    onClick = { setup.apply(localPort(port), SetupAction.IMPORT) },
+                    onClick = { setup.apply(port.toLocalAdbPortOrNull(), SetupAction.IMPORT) },
                 ) { Text("导入内核信息") }
                 Button(enabled = idle, modifier = Modifier.fillMaxWidth(), onClick = {
                     confirm = if (state.canRestore) SetupAction.RESTORE else SetupAction.DISABLE
@@ -113,7 +113,7 @@ internal fun WirelessSetupDialog(setup: WirelessSetup, state: WirelessState, don
             text = { Text(if (action == SetupAction.DISABLE)
                 "此操作会影响本机所有应用，可能增加耗电和内存占用。将备份当前设置，清除数据或卸载前请在此恢复。"
                 else "恢复后，系统可能清理虚拟机的子进程。如果设置已由其他操作更改，将保留新值。") },
-            confirmButton = { Button(onClick = { confirm = null; setup.apply(localPort(port), action) }) { Text("确认") } },
+            confirmButton = { Button(onClick = { confirm = null; setup.apply(port.toLocalAdbPortOrNull(), action) }) { Text("确认") } },
             dismissButton = { TextButton(onClick = { confirm = null }) { Text("取消") } },
         )
     }

@@ -44,14 +44,24 @@ class UiFormattersTest {
 
     @Test
     fun formatsBytesStatusesAndShareCountsCleanly() {
-        assertEquals("512 B", formatBytes(512L))
-        assertEquals("1.5 KB", formatBytes(1536L))
-        assertEquals("2.0 MB", formatBytes(2L * 1024 * 1024))
-        assertEquals("1.50 GB", formatBytes(1536L * 1024 * 1024))
-        assertEquals("运行中", statusLabel(InstanceStatus.RUNNING))
-        assertEquals("启动中", stageTitle(InstanceStatus.BOOTING, BootStage.STARTING))
-        assertNull(shareCountLabel(HardwareSharePolicy()))
-        assertEquals("硬件 2", shareCountLabel(HardwareSharePolicy(location = true, camera = true)))
+        assertEquals("512 B", 512L.formatBytes())
+        assertEquals("1.5 KB", 1536L.formatBytes())
+        assertEquals("2.0 MB", (2L * 1024 * 1024).formatBytes())
+        assertEquals("1.50 GB", (1536L * 1024 * 1024).formatBytes())
+        assertEquals("运行中", InstanceStatus.RUNNING.statusLabel())
+        assertEquals("启动中", InstanceStatus.BOOTING.stageTitle(BootStage.STARTING))
+        assertNull(HardwareSharePolicy().shareCountLabel())
+        assertEquals("硬件 2", HardwareSharePolicy(location = true, camera = true).shareCountLabel())
+    }
+
+    @Test
+    fun pageLabelsDoNotIndexInvalidDeclarations() {
+        assertEquals("4K·16K", listOf(16384, 4096).pageLabel())
+        assertEquals("仅 4 KB 页", listOf(4096).pageMismatchLabel())
+        for (pages in listOf(emptyList(), listOf(8192), listOf(4096, 4096))) {
+            assertEquals("页大小无效", pages.pageLabel())
+            assertEquals("页大小无效", pages.pageMismatchLabel())
+        }
     }
 
     @Test

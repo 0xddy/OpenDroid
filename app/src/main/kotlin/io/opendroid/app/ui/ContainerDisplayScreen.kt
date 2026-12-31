@@ -185,7 +185,7 @@ internal fun ContainerDisplayScreen(
                         )
                     }
                     Text(
-                        text = stageTitle(state.status, state.bootStage),
+                        text = state.status.stageTitle(state.bootStage),
                         style = MaterialTheme.typography.titleMedium,
                         color = Color.White,
                     )
@@ -210,7 +210,7 @@ internal fun ContainerDisplayScreen(
                         if (isEngineExit137(message)) {
                             val context = LocalContext.current
                             val limit by produceState(ProcessLimit.UNKNOWN, context, message) {
-                                value = withContext(Dispatchers.IO) { readProcessLimit(context) }
+                                value = withContext(Dispatchers.IO) { context.readProcessLimit() }
                             }
                             val hint = childProcessExitHint(limit, Build.MANUFACTURER)
                             Text(hint, style = MaterialTheme.typography.bodySmall, color = Color.White)

@@ -117,7 +117,7 @@ internal class WirelessSetup(
         val parts = input.trim().split(Regex("\\s+"))
         val port = when (parts.size) {
             1 -> state.value.pairingPort
-            2 -> localPort(parts[0])
+            2 -> parts[0].toLocalAdbPortOrNull()
             else -> null
         }
         pair(port, parts.last(), finish)

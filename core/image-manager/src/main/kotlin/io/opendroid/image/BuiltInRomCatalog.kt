@@ -39,7 +39,7 @@ data class BuiltInRomSpec(
     val expectedSha256: String,
     val allowLocalVanillaReuse: Boolean = false,
     val coreGappsRangeTrim: Boolean = false,
-    val pageSizes: List<Int> = listOf(4096),
+    val pageSizes: List<Int> = listOf(ImageCompatibility.PAGE_4K),
     val fullArchiveSha256: String = "",
 ) {
     val apiLevel: Int get() = androidVersion.toInt() + 20
@@ -47,7 +47,9 @@ data class BuiltInRomSpec(
     internal fun matchesRom(file: File): Boolean {
         val manifest = DefaultImageManager.peekManifest(file) ?: return false
         return manifest.kind == "waydroid" && manifest.apiLevel == apiLevel &&
-            manifest.androidVersion == androidVersion && manifest.pageSizes.toSet() == pageSizes.toSet()
+            manifest.androidVersion == androidVersion && manifest.pageSizes.isValidPageSizeDeclaration() &&
+            pageSizes.isValidPageSizeDeclaration() && manifest.pageSizes.containsAll(pageSizes) &&
+            manifest.pageSizes.size == pageSizes.size
     }
 }
 
@@ -239,7 +241,7 @@ object BuiltInRomCatalog {
     )
 
     fun preferredRom(hostPageSize: Int): BuiltInRomSpec? =
-        entries.firstOrNull { hostPageSize in it.pageSizes }
+        entries.firstOrNull { it.pageSizes.supportsPageSize(hostPageSize) }
 
     fun findById(id: String): BuiltInRomSpec? =
         entries.firstOrNull { it.id == id }
@@ -352,7 +354,7 @@ class RomDownloader(
         val destFile = File(targetDir, spec.fileName)
         if (destFile.isFile && destFile.length() > 0L) {
             val matchesGapps = !spec.coreGappsRangeTrim || GappsVersion.apiLevel(destFile) == spec.apiLevel
-            if (matchesGapps && (spec.expectedSha256.isBlank() || sha256File(destFile).equals(spec.expectedSha256, ignoreCase = true))) {
+            if (matchesGapps && (spec.expectedSha256.isBlank() || destFile.sha256Hex().equals(spec.expectedSha256, ignoreCase = true))) {
                 return@withContext Result.success(destFile)
             }
             destFile.delete()
@@ -745,7 +747,7 @@ class RomDownloader(
             onProgress(RomDownloadProgress(romId, downloaded, contentLength.coerceAtLeast(downloaded), speedBps))
 
             if (expectedSha256.isNotBlank()) {
-                val actual = digest.digest().joinToString("") { "%02x".format(it) }
+                val actual = digest.finishHex()
                 if (!actual.equals(expectedSha256, ignoreCase = true)) {
                     throw ImageException(EngineErrorCode.IMAGE_INVALID, "下载镜像校验失败（SHA-256 不匹配）")
                 }
@@ -753,19 +755,6 @@ class RomDownloader(
         } finally {
             conn?.disconnect()
         }
-    }
-
-    private fun sha256File(file: File): String {
-        val digest = MessageDigest.getInstance("SHA-256")
-        file.inputStream().buffered(BUFFER_BYTES).use { input ->
-            val buf = ByteArray(BUFFER_BYTES)
-            while (true) {
-                val n = input.read(buf)
-                if (n < 0) break
-                digest.update(buf, 0, n)
-            }
-        }
-        return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
     companion object {
