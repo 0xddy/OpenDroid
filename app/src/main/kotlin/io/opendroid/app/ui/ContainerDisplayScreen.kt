@@ -21,17 +21,19 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -48,12 +50,15 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.opendroid.app.OpenDroidViewModel
+import io.opendroid.app.ui.theme.OpenDroidColors
+import io.opendroid.app.ui.theme.SystemBarAppearance
 import io.opendroid.engine.api.TouchAction
 import io.opendroid.engine.api.TouchContact
 import kotlinx.coroutines.delay
@@ -63,8 +68,11 @@ internal fun ContainerDisplayScreen(
     vm: OpenDroidViewModel,
     instanceId: String,
     onBack: () -> Unit,
-    onOpenDetail: () -> Unit,
+    onOpenDetail: (initialTab: Int) -> Unit,
 ) {
+    // Always use light status/nav bar icons over the pure black container display.
+    SystemBarAppearance(lightIcons = true)
+
     val state by vm.controller.observe(instanceId).collectAsStateWithLifecycle()
     val health by remember(instanceId) { vm.observeHealth(instanceId) }.collectAsStateWithLifecycle()
     val currentState by rememberUpdatedState(state)
@@ -139,9 +147,6 @@ internal fun ContainerDisplayScreen(
         else -> 9f / 16f
     }
 
-    // Only mount SurfaceView once the guest has rendered a live frame in the current run.
-    // Keeping SurfaceView unmounted during boot prevents Android BLAST SurfaceView punch-through
-    // from flickering behind the animated loading screen.
     val showGuestSurface = state.isActive && guestFrames > 0L
 
     Box(modifier = Modifier.fillMaxSize().background(Color.Black).statusBarsPadding().navigationBarsPadding()) {
@@ -149,7 +154,7 @@ internal fun ContainerDisplayScreen(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(bottom = 64.dp),
+                    .padding(bottom = 60.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 ContainerSurfaceView(
@@ -163,27 +168,40 @@ internal fun ContainerDisplayScreen(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(bottom = 64.dp)
+                    .padding(bottom = 60.dp)
                     .background(Color.Black),
                 contentAlignment = Alignment.Center,
             ) {
                 Column(
-                    modifier = Modifier.padding(24.dp),
+                    modifier = Modifier.padding(28.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     if (state.isActive) {
-                        CircularProgressIndicator(color = Color.White)
+                        CircularProgressIndicator(
+                            color = OpenDroidColors.Indigo,
+                            trackColor = Color(0xFF1F2633),
+                            strokeWidth = 3.dp,
+                            modifier = Modifier.size(36.dp),
+                        )
                     }
                     Text(
                         text = stageTitle(state.status, state.bootStage),
                         style = MaterialTheme.typography.titleMedium,
                         color = Color.White,
                     )
+                    if (state.isActive) {
+                        LinearProgressIndicator(
+                            progress = { state.progress.coerceIn(0.15f, 0.95f) },
+                            color = OpenDroidColors.Indigo,
+                            trackColor = Color(0xFF1F2633),
+                            modifier = Modifier.width(200.dp).height(5.dp).clip(RoundedCornerShape(50)),
+                        )
+                    }
                     Text(
                         text = state.stageMessage.ifBlank { "等待容器首帧输出…" },
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = Color.White.copy(alpha = 0.8f),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color(0xFFB4BCD0),
                     )
                     if (!state.errorMessage.isNullOrBlank()) {
                         Text(
@@ -192,13 +210,13 @@ internal fun ContainerDisplayScreen(
                             color = Color(0xFFFF8A80),
                         )
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         OutlinedButton(
                             onClick = {
                                 showOverlayDiag = !showOverlayDiag
                                 if (showOverlayDiag) vm.loadRawDebugLog(instanceId)
                             },
-                        ) { Text(if (showOverlayDiag) "隐藏调试" else "查看实时调试") }
+                        ) { Text(if (showOverlayDiag) "隐藏调试" else "查看实时调试", color = Color.White) }
                         if (!state.isActive) {
                             Button(onClick = { vm.startInstance(instanceId) }) { Text("重新启动") }
                         }
@@ -236,7 +254,7 @@ internal fun ContainerDisplayScreen(
                     style = MaterialTheme.typography.bodySmall,
                     modifier = Modifier.weight(1f),
                 )
-                TextButton(onClick = onOpenDetail) {
+                TextButton(onClick = { onOpenDetail(3) }) {
                     Text("查看详情", color = Color(0xFFFFE082))
                 }
                 TextButton(onClick = { dismissedIncidentId = activeAlert.id }) {
@@ -268,13 +286,13 @@ internal fun ContainerDisplayScreen(
             }
         }
 
-        // Bottom control bar required by PRD §2
+        // Sleek bottom control dock
         Row(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .height(64.dp)
-                .background(Color(0xFF181818))
+                .height(60.dp)
+                .background(Color(0xFF12151C))
                 .padding(horizontal = 4.dp),
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically,
@@ -285,22 +303,31 @@ internal fun ContainerDisplayScreen(
             IconButton(onClick = { vm.pressKey(instanceId, KeyEvent.KEYCODE_HOME) }) {
                 Icon(Icons.Filled.Home, contentDescription = "容器主页", tint = Color.White)
             }
-            IconButton(onClick = onOpenDetail) {
-                Icon(Icons.Filled.Apps, contentDescription = "应用与详情", tint = Color.White)
+            IconButton(onClick = { onOpenDetail(0) }) {
+                Icon(Icons.Filled.Settings, contentDescription = "管理设置", tint = Color.White)
             }
-            TextButton(onClick = { vm.revokeAllHardwareShares(instanceId) }) {
-                Icon(Icons.Filled.Security, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+            val activeShareCount = state.hardwareShares.activeChannels().size
+            TextButton(onClick = {
+                if (activeShareCount > 0) vm.revokeAllHardwareShares(instanceId) else onOpenDetail(2)
+            }) {
+                Icon(
+                    Icons.Filled.Security,
+                    contentDescription = null,
+                    tint = if (activeShareCount > 0) OpenDroidColors.Emerald else Color(0xFF9CA3AF),
+                    modifier = Modifier.size(16.dp),
+                )
                 Spacer(Modifier.width(4.dp))
                 Text(
-                    if (state.hardwareShares.activeChannels().isEmpty()) "无共享" else "停共享",
+                    if (activeShareCount == 0) "硬件" else "共享($activeShareCount)",
                     color = Color.White,
+                    style = MaterialTheme.typography.labelMedium,
                 )
             }
             TextButton(onClick = {
                 vm.onHostBackgrounded()
                 onBack()
             }) {
-                Text("回宿主", color = Color.White)
+                Text("回宿主", color = Color.White, style = MaterialTheme.typography.labelMedium)
             }
             IconButton(onClick = {
                 vm.stopInstance(instanceId)

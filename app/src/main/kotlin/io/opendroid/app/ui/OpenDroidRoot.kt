@@ -1,12 +1,23 @@
 package io.opendroid.app.ui
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Devices
+import androidx.compose.material.icons.filled.Extension
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -15,17 +26,25 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.opendroid.app.OpenDroidViewModel
+import io.opendroid.app.ui.theme.OpenDroidTheme
 import io.opendroid.permission.RootGrantScope
 
+enum class TopTab(val label: String, val icon: ImageVector) {
+    MACHINES("虚拟机", Icons.Filled.Devices),
+    RESOURCES("镜像与扩展", Icons.Filled.Extension),
+    ABOUT("系统与关于", Icons.Filled.Info),
+}
+
 sealed interface Screen {
-    data object Home : Screen
-    data class Detail(val instanceId: String) : Screen
+    data class Tabs(val tab: TopTab = TopTab.MACHINES) : Screen
+    data class Detail(val instanceId: String, val initialTab: Int = 0) : Screen
     data class Display(val instanceId: String) : Screen
-    data object About : Screen
 }
 
 @Composable
@@ -35,7 +54,7 @@ fun OpenDroidRoot(
 ) {
     var currentScreen by remember {
         mutableStateOf<Screen>(
-            if (initialDisplayInstanceId != null) Screen.Display(initialDisplayInstanceId) else Screen.Home,
+            if (initialDisplayInstanceId != null) Screen.Display(initialDisplayInstanceId) else Screen.Tabs(TopTab.MACHINES),
         )
     }
 
@@ -47,35 +66,67 @@ fun OpenDroidRoot(
 
     val pendingRoot by vm.pendingRootApproval.collectAsStateWithLifecycle()
 
-    MaterialTheme {
+    OpenDroidTheme {
         when (val screen = currentScreen) {
-            is Screen.Home -> HomeScreen(
-                vm = vm,
-                onOpenDetail = { currentScreen = Screen.Detail(it) },
-                onOpenDisplay = { currentScreen = Screen.Display(it) },
-                onOpenAbout = {
-                    vm.loadSanitizedReport(null)
-                    currentScreen = Screen.About
-                },
-            )
+            is Screen.Tabs -> {
+                Scaffold(
+                    bottomBar = {
+                        NavigationBar(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        ) {
+                            for (tab in TopTab.entries) {
+                                NavigationBarItem(
+                                    selected = screen.tab == tab,
+                                    onClick = {
+                                        if (tab == TopTab.ABOUT) vm.loadSanitizedReport(null)
+                                        if (tab == TopTab.RESOURCES) vm.refreshLocalFiles()
+                                        currentScreen = Screen.Tabs(tab)
+                                    },
+                                    icon = { Icon(tab.icon, contentDescription = tab.label) },
+                                    label = { Text(tab.label) },
+                                )
+                            }
+                        }
+                    },
+                ) { innerPadding ->
+                    Box(modifier = Modifier.fillMaxSize().padding(bottom = innerPadding.calculateBottomPadding())) {
+                        when (screen.tab) {
+                            TopTab.MACHINES -> HomeScreen(
+                                vm = vm,
+                                onOpenDetail = { id, tabIdx -> currentScreen = Screen.Detail(id, tabIdx) },
+                                onOpenDisplay = { currentScreen = Screen.Display(it) },
+                                onOpenResources = {
+                                    vm.refreshLocalFiles()
+                                    currentScreen = Screen.Tabs(TopTab.RESOURCES)
+                                },
+                            )
+
+                            TopTab.RESOURCES -> ResourcesScreen(
+                                vm = vm,
+                                onCreatedInstance = { newId, autoStart ->
+                                    currentScreen = if (autoStart) Screen.Display(newId) else Screen.Detail(newId)
+                                },
+                            )
+
+                            TopTab.ABOUT -> AboutScreen(vm = vm)
+                        }
+                    }
+                }
+            }
 
             is Screen.Detail -> InstanceDetailScreen(
                 vm = vm,
                 instanceId = screen.instanceId,
-                onBack = { currentScreen = Screen.Home },
+                initialTab = screen.initialTab,
+                onBack = { currentScreen = Screen.Tabs(TopTab.MACHINES) },
                 onOpenDisplay = { currentScreen = Screen.Display(screen.instanceId) },
             )
 
             is Screen.Display -> ContainerDisplayScreen(
                 vm = vm,
                 instanceId = screen.instanceId,
-                onBack = { currentScreen = Screen.Home },
-                onOpenDetail = { currentScreen = Screen.Detail(screen.instanceId) },
-            )
-
-            is Screen.About -> AboutScreen(
-                vm = vm,
-                onBack = { currentScreen = Screen.Home },
+                onBack = { currentScreen = Screen.Tabs(TopTab.MACHINES) },
+                onOpenDetail = { tabIdx -> currentScreen = Screen.Detail(screen.instanceId, tabIdx) },
             )
         }
 
@@ -102,7 +153,7 @@ fun OpenDroidRoot(
                             fontFamily = FontFamily.Monospace,
                         )
                         Text(
-                            "说明：授权仅对当前容器运行生效，绝不会影响宿主设备，也不能绕过真机硬件共享开关；容器重启或升级后将自动失效。",
+                            "说明：授权仅对当前容器运行生效，绝不影响宿主设备，也不能绕过宿主硬件共享开关；容器重启或升级后自动失效。",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -112,22 +163,16 @@ fun OpenDroidRoot(
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         OutlinedButton(
                             onClick = { vm.decideRootApproval(req.requestId, RootGrantScope.ONCE) },
-                        ) {
-                            Text("允许一次")
-                        }
+                        ) { Text("允许一次") }
                         Button(
                             onClick = { vm.decideRootApproval(req.requestId, RootGrantScope.THIS_RUN) },
-                        ) {
-                            Text("本次运行允许")
-                        }
+                        ) { Text("本次运行允许") }
                     }
                 },
                 dismissButton = {
                     TextButton(
                         onClick = { vm.decideRootApproval(req.requestId, RootGrantScope.DENIED) },
-                    ) {
-                        Text("拒绝")
-                    }
+                    ) { Text("拒绝") }
                 },
             )
         }

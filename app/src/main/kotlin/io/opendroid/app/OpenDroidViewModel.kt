@@ -2,6 +2,8 @@ package io.opendroid.app
 
 import android.Manifest
 import android.app.Application
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
@@ -23,12 +25,14 @@ import io.opendroid.instance.DeviceEnvironmentProfile
 import io.opendroid.instance.InstanceCommand
 import io.opendroid.instance.InstanceState
 import io.opendroid.instance.ResolvedDeviceEnvironment
+import io.opendroid.instance.SystemAddonsConfig
 import io.opendroid.instance.health.ContainerHealthSnapshot
 import io.opendroid.instance.health.ContainerIncident
 import io.opendroid.permission.HardwareSharePolicy
 import io.opendroid.permission.RootGrantRecord
 import io.opendroid.permission.RootGrantScope
 import io.opendroid.runtime.DisplaySession
+import io.opendroid.runtime.GappsPackageSummary
 import io.opendroid.runtime.HostCompatibilityReport
 import io.opendroid.runtime.PendingRootApproval
 import java.io.File
@@ -60,6 +64,11 @@ sealed interface VromPreviewState {
     ) : VromPreviewState
 }
 
+data class LocalGappsEntry(
+    val file: File,
+    val summary: GappsPackageSummary,
+)
+
 class OpenDroidViewModel(application: Application) : AndroidViewModel(application) {
     private val app: OpenDroidApplication = application as OpenDroidApplication
     private val runtime = app.runtime
@@ -77,6 +86,12 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
 
     private val _localApks = MutableStateFlow<List<File>>(emptyList())
     val localApks: StateFlow<List<File>> = _localApks.asStateFlow()
+
+    private val _localGapps = MutableStateFlow<List<LocalGappsEntry>>(emptyList())
+    val localGapps: StateFlow<List<LocalGappsEntry>> = _localGapps.asStateFlow()
+
+    private val _isImportingAddon = MutableStateFlow(false)
+    val isImportingAddon: StateFlow<Boolean> = _isImportingAddon.asStateFlow()
 
     private val _vromPreview = MutableStateFlow<VromPreviewState?>(null)
     val vromPreview: StateFlow<VromPreviewState?> = _vromPreview.asStateFlow()
@@ -138,8 +153,24 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
                     .orEmpty()
                     .forEach { foundApks.add(it) }
             }
+            val foundGapps = linkedSetOf<File>()
+            val gappsDirs = listOfNotNull(
+                app.gappsDir,
+                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+            )
+            for (dir in gappsDirs) {
+                dir.listFiles { f ->
+                    f.isFile && f.name.endsWith(".zip", ignoreCase = true) &&
+                        (dir == app.gappsDir || f.name.contains("gapps", ignoreCase = true) || f.name.contains("gms", ignoreCase = true))
+                }
+                    .orEmpty()
+                    .forEach { foundGapps.add(it) }
+            }
             _localVroms.value = foundVroms.sortedBy { it.name }
             _localApks.value = foundApks.sortedBy { it.name }
+            _localGapps.value = foundGapps.sortedBy { it.name }.map { file ->
+                LocalGappsEntry(file = file, summary = runtime.inspectGappsArchive(file))
+            }
         }
     }
 
@@ -654,6 +685,149 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
             if (receipt.message.isNotBlank()) {
                 _bannerMessage.value = receipt.message
             }
+        }
+    }
+
+    // --- System Add-ons: Google Services (GApps), Screen-Off WakeLock, Auto-Install Preset APKs ---
+
+    fun hasGmsPresent(instanceId: String): Boolean = runtime.hasGmsPresent(instanceId)
+
+    fun updateSystemAddons(instanceId: String, addons: SystemAddonsConfig) {
+        runtime.scope.launch(Dispatchers.IO) {
+            val prev = controller.observe(instanceId).value
+            val receipt = controller.submit(
+                InstanceCommand.UpdateSystemAddons(
+                    operationId = "addons-${System.nanoTime()}",
+                    instanceId = instanceId,
+                    addons = addons,
+                ),
+            )
+            val after = controller.observe(instanceId).value
+            if (receipt.accepted &&
+                after.isActive &&
+                after.bootCompleted &&
+                !after.systemAddonsPendingRestart &&
+                prev.systemAddons.googleServicesEnabled != addons.googleServicesEnabled
+            ) {
+                val liveMsg = runtime.syncGoogleServicesLive(instanceId, addons.googleServicesEnabled)
+                _bannerMessage.value = liveMsg.fold(
+                    onSuccess = { it },
+                    onFailure = { it.message ?: receipt.message },
+                )
+            } else if (receipt.message.isNotBlank()) {
+                _bannerMessage.value = receipt.message
+            }
+        }
+    }
+
+    fun importGappsZipFromUri(uri: Uri, onImported: (File) -> Unit = {}) {
+        viewModelScope.launch(Dispatchers.IO) {
+            _isImportingAddon.value = true
+            _bannerMessage.value = "正在校验并导入 Google 服务扩展包…"
+            val rawName = (queryDisplayName(uri) ?: "MindTheGapps-13-arm64.zip")
+                .replace(Regex("[^A-Za-z0-9._-]"), "_")
+                .let { if (it.endsWith(".zip", ignoreCase = true)) it else "$it.zip" }
+            val dest = File(app.gappsDir, rawName)
+            val tmp = File(app.gappsDir, ".$rawName.tmp.${System.nanoTime()}")
+            try {
+                app.contentResolver.openInputStream(uri)?.use { input ->
+                    tmp.outputStream().buffered(256 * 1024).use { output ->
+                        val buf = ByteArray(256 * 1024)
+                        while (true) {
+                            ensureActive()
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            if (n > 0) output.write(buf, 0, n)
+                        }
+                        output.flush()
+                    }
+                } ?: throw IllegalStateException("无法读取所选 GApps 压缩包")
+
+                val info = runtime.inspectGappsArchive(tmp)
+                if (!info.valid) {
+                    tmp.delete()
+                    _bannerMessage.value = info.reason
+                    return@launch
+                }
+                if (dest.exists()) dest.delete()
+                if (!tmp.renameTo(dest)) {
+                    tmp.copyTo(dest, overwrite = true)
+                    tmp.delete()
+                }
+                refreshLocalFiles()
+                _bannerMessage.value = "已导入 GApps 扩展包：${dest.name}（${info.apkCount} 个系统 APK，${info.permissionXmlCount} 项特权配置）"
+                withContext(Dispatchers.Main) { onImported(dest) }
+            } catch (e: CancellationException) {
+                tmp.delete()
+                throw e
+            } catch (e: Exception) {
+                tmp.delete()
+                _bannerMessage.value = "导入 GApps 扩展包失败：${e.message}"
+            } finally {
+                _isImportingAddon.value = false
+            }
+        }
+    }
+
+    fun importPresetApkToLibrary(uri: Uri, onImported: (File) -> Unit = {}) {
+        viewModelScope.launch(Dispatchers.IO) {
+            _isImportingAddon.value = true
+            _bannerMessage.value = "正在导入 APK 到预装应用库…"
+            val rawName = (queryDisplayName(uri) ?: "preset-${System.currentTimeMillis()}.apk")
+                .replace(Regex("[^A-Za-z0-9._-]"), "_")
+                .let { if (it.endsWith(".apk", ignoreCase = true)) it else "$it.apk" }
+            val dest = File(app.apksDir, rawName)
+            val tmp = File(app.apksDir, ".$rawName.tmp.${System.nanoTime()}")
+            try {
+                app.contentResolver.openInputStream(uri)?.use { input ->
+                    tmp.outputStream().buffered(256 * 1024).use { output ->
+                        val buf = ByteArray(256 * 1024)
+                        while (true) {
+                            ensureActive()
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            if (n > 0) output.write(buf, 0, n)
+                        }
+                        output.flush()
+                    }
+                } ?: throw IllegalStateException("无法读取所选 APK 文件")
+
+                if (dest.exists()) dest.delete()
+                if (!tmp.renameTo(dest)) {
+                    tmp.copyTo(dest, overwrite = true)
+                    tmp.delete()
+                }
+                refreshLocalFiles()
+                _bannerMessage.value = "已添加到预装应用库：${dest.name}"
+                withContext(Dispatchers.Main) { onImported(dest) }
+            } catch (e: CancellationException) {
+                tmp.delete()
+                throw e
+            } catch (e: Exception) {
+                tmp.delete()
+                _bannerMessage.value = "导入 APK 失败：${e.message}"
+            } finally {
+                _isImportingAddon.value = false
+            }
+        }
+    }
+
+    fun copyGsfIdForRegistration(instanceId: String, onOpenRegistrationUrl: (String) -> Unit) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = runtime.readGsfAndroidId(instanceId)
+            res.fold(
+                onSuccess = { gsfId ->
+                    withContext(Dispatchers.Main) {
+                        val cm = app.getSystemService(ClipboardManager::class.java)
+                        cm?.setPrimaryClip(ClipData.newPlainText("GSF Android ID", gsfId))
+                        _bannerMessage.value = "已复制 GSF ID（$gsfId），粘贴到 Google 设备认证页面提交后重启容器即可"
+                        onOpenRegistrationUrl("https://www.google.com/android/uncertified/")
+                    }
+                },
+                onFailure = { err ->
+                    _bannerMessage.value = err.message ?: "未读取到 GSF ID"
+                },
+            )
         }
     }
 

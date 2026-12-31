@@ -1,6 +1,8 @@
 package io.opendroid.runtime
 
 import android.content.Context
+import android.content.pm.PackageManager
+import android.database.sqlite.SQLiteDatabase
 import android.os.Build
 import android.os.StatFs
 import android.system.Os
@@ -24,19 +26,23 @@ import io.opendroid.engine.wayondroid.WayondroidDisplayBinding
 import io.opendroid.engine.wayondroid.WayondroidEngine
 import io.opendroid.engine.wayondroid.WayondroidHostProbe
 import io.opendroid.engine.wayondroid.WayondroidRuntimeConfig
+import io.opendroid.guest.GappsOverlayInstaller
 import io.opendroid.guest.GuestOverlayProvisioner
 import io.opendroid.guest.GuestPackageIdentityResolver
 import io.opendroid.image.DefaultImageManager
 import io.opendroid.image.HostImageEnvironment
 import io.opendroid.instance.DefaultInstanceController
 import io.opendroid.instance.DeviceEnvironmentProfile
+import io.opendroid.instance.InstanceCommand
 import io.opendroid.instance.InstanceController
+import io.opendroid.instance.InstanceState
 import io.opendroid.instance.ResolvedDeviceEnvironment
 import io.opendroid.instance.SanitizedDiagnosticHostInfo
 import io.opendroid.instance.health.ContainerHealthSnapshot
 import io.opendroid.instance.health.ContainerIncident
 import io.opendroid.permission.PermissionPolicyManager
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -81,6 +87,18 @@ data class RuntimeConfig(
     val appVersionCode: Int,
 )
 
+data class GappsPackageSummary(
+    val valid: Boolean,
+    val fileName: String,
+    val sizeBytes: Long,
+    val apkCount: Int,
+    val permissionXmlCount: Int,
+    val hasPlayStore: Boolean,
+    val hasPlayServices: Boolean,
+    val hasGsf: Boolean,
+    val reason: String = "",
+)
+
 /**
  * Single orchestration facade encapsulating the concrete container engine (`:engine:wayondroid`),
  * zero-fingerprint guest HAL provisioner (`:engine:guest-hals`), Android host hardware drivers &
@@ -109,6 +127,7 @@ class OpenDroidRuntime(
     private val hardwareBridgeServer: HardwareBridgeServer
     private val rootAuthorizer: RootAuthorizationCoordinator
     val healthMonitor: ContainerHealthMonitor
+    private val postBootAppliedRuns = ConcurrentHashMap.newKeySet<String>()
 
     val controller: InstanceController
     val pendingRootApproval: StateFlow<PendingRootApproval?>
@@ -123,13 +142,15 @@ class OpenDroidRuntime(
             ),
             scope = scope,
             beforeStartOverlay = { id, instanceDir ->
-                val instProfile = controller.observe(id.value).value.environmentProfile
+                val instState = controller.observe(id.value).value
                 overlayProvisioner.apply(
                     instanceDir = instanceDir,
                     containerRootEnabled = permissions.isContainerRootEnabled(id),
                     hostLenses = cameraSource.enumerateLenses(),
                     hostSensors = hostProfileReader.enumerateHostSensors(),
-                    environment = hostProfileReader.resolveFor(instProfile),
+                    environment = hostProfileReader.resolveFor(instState.environmentProfile),
+                    googleServicesEnabled = instState.systemAddons.googleServicesEnabled,
+                    gappsArchivePath = instState.systemAddons.gappsArchivePath,
                 )
             },
         )
@@ -228,6 +249,11 @@ class OpenDroidRuntime(
                     // Publish bridge descriptor only after bootCompleted so rootless/data is never created early.
                     if (runId != null && running.bootCompleted) {
                         hardwareBridgeServer.startForRun(running.instanceId, runId)
+                        if (postBootAppliedRuns.add("${running.instanceId}:$runId")) {
+                            scope.launch(Dispatchers.IO) {
+                                applyPostBootAddons(running)
+                            }
+                        }
                     }
                 } else {
                     rootAuthorizer.cancelAllPending()
@@ -265,6 +291,133 @@ class OpenDroidRuntime(
 
     fun buildHealthBugReportText(instanceId: String): String =
         healthMonitor.buildBugReportText(instanceId)
+
+    fun inspectGappsArchive(zipFile: File): GappsPackageSummary {
+        val info = GappsOverlayInstaller.inspectArchive(zipFile)
+        return GappsPackageSummary(
+            valid = info.valid,
+            fileName = info.fileName,
+            sizeBytes = info.sizeBytes,
+            apkCount = info.apkCount,
+            permissionXmlCount = info.permissionXmlCount,
+            hasPlayStore = info.hasPlayStore,
+            hasPlayServices = info.hasPlayServices,
+            hasGsf = info.hasGsf,
+            reason = info.reason,
+        )
+    }
+
+    fun hasGmsPresent(instanceId: String): Boolean =
+        GappsOverlayInstaller.hasGmsInRootfs(File(instancesDir, instanceId))
+
+    suspend fun syncGoogleServicesLive(instanceId: String, enabled: Boolean): Result<String> {
+        val state = controller.observe(instanceId).value
+        if (!state.isActive || !state.bootCompleted) {
+            return Result.success("配置已保存，启动容器后自动生效")
+        }
+        if (!hasGmsPresent(instanceId)) {
+            return Result.success("当前镜像未检测到 Google 服务文件，请先导入 MindTheGapps ZIP 或使用 GAPPS 版镜像")
+        }
+        val verb = if (enabled) "enable" else "disable-user --user 0"
+        val cmd = buildString {
+            append("pkgs=\"\$(pm list packages)\"; ")
+            for (pkg in GMS_PACKAGES) {
+                append("echo \"\$pkgs\" | grep -qx 'package:$pkg' && pm $verb $pkg >/dev/null 2>&1; ")
+            }
+            append("true")
+        }
+        val res = controller.execInGuest(instanceId, listOf("/system/bin/sh", "-c", cmd), timeoutMs = 25_000L)
+        return if (res.exitCode == 0) {
+            Result.success(if (enabled) "已在容器内启用 Google 服务与 Play 商店" else "已在容器内冻结 Google 服务")
+        } else {
+            Result.failure(IllegalStateException("切换 Google 服务状态失败：${res.error.ifBlank { res.output }}"))
+        }
+    }
+
+    suspend fun readGsfAndroidId(instanceId: String): Result<String> {
+        // 1. Direct host-side read from guest gservices.db (zero exec overhead).
+        val dbFile = File(instancesDir, "$instanceId/rootless/data/data/com.google.android.gsf/databases/gservices.db")
+        if (dbFile.isFile && dbFile.canRead()) {
+            val fromHostDb = runCatching {
+                SQLiteDatabase.openDatabase(dbFile.absolutePath, null, SQLiteDatabase.OPEN_READONLY).use { db ->
+                    db.rawQuery("SELECT value FROM main WHERE name = 'android_id' LIMIT 1", null).use { cursor ->
+                        if (cursor.moveToFirst()) cursor.getString(0)?.trim()?.takeIf { it.isNotEmpty() } else null
+                    }
+                }
+            }.getOrNull()
+            if (!fromHostDb.isNullOrBlank()) {
+                return Result.success(fromHostDb)
+            }
+        }
+        // 2. Fallback to live guest content provider query when running.
+        val state = controller.observe(instanceId).value
+        if (state.isActive && state.bootCompleted) {
+            val res = controller.execInGuest(
+                instanceId,
+                listOf("/system/bin/sh", "-c", "content query --uri content://com.google.android.gsf.gservices --where \"name='android_id'\""),
+                timeoutMs = 8_000L,
+            )
+            val m = Regex("""value=(\d+)""").find(res.output)
+            if (m != null) {
+                return Result.success(m.groupValues[1])
+            }
+        }
+        return Result.failure(IllegalStateException("暂未读取到 GSF ID，请先开启 Google 服务并启动容器后再试"))
+    }
+
+    private suspend fun applyPostBootAddons(running: InstanceState) {
+        val instanceId = running.instanceId
+        val addons = running.systemAddons
+        if (hasGmsPresent(instanceId)) {
+            runCatching { syncGoogleServicesLive(instanceId, addons.googleServicesEnabled) }
+        }
+        val presetPaths = addons.autoInstallApkPaths
+        if (presetPaths.isEmpty()) return
+
+        val installed = runCatching {
+            val res = controller.execInGuest(instanceId, listOf("pm", "list", "packages", "-3"), timeoutMs = 15_000L)
+            res.output.lineSequence()
+                .map { it.trim() }
+                .filter { it.startsWith("package:") }
+                .map { it.removePrefix("package:").trim() }
+                .toSet()
+        }.getOrDefault(emptySet())
+
+        for (path in presetPaths) {
+            val apk = File(path)
+            if (!apk.isFile || !apk.canRead()) continue
+            val pkg = parseHostApkPackageName(apk)
+            if (pkg != null && pkg in installed) continue
+            controller.submit(
+                InstanceCommand.InstallApk(
+                    operationId = "autoinstall-${System.nanoTime()}",
+                    instanceId = instanceId,
+                    apkPath = apk.absolutePath,
+                    expectedPackageName = pkg,
+                ),
+            )
+        }
+    }
+
+    private fun parseHostApkPackageName(apkFile: File): String? = runCatching {
+        val pm = appContext.packageManager
+        val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.PackageInfoFlags.of(0L))
+        } else {
+            @Suppress("DEPRECATION")
+            pm.getPackageArchiveInfo(apkFile.absolutePath, 0)
+        }
+        info?.packageName
+    }.getOrNull()
+
+    companion object {
+        private val GMS_PACKAGES = listOf(
+            "com.google.android.gsf",
+            "com.google.android.gsf.login",
+            "com.google.android.gms",
+            "com.android.vending",
+        )
+    }
 
     fun captureHostEnvironment(): ResolvedDeviceEnvironment = hostProfileReader.captureHostEnvironment()
 

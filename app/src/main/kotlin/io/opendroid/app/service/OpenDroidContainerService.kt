@@ -1,5 +1,6 @@
 package io.opendroid.app.service
 
+import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -10,11 +11,14 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import io.opendroid.app.MainActivity
 
 class OpenDroidContainerService : Service() {
+
+    private var wakeLock: PowerManager.WakeLock? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -25,12 +29,16 @@ class OpenDroidContainerService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent == null || intent.action == ACTION_STOP) {
+            releaseWakeLock()
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             return START_NOT_STICKY
         }
         val title = intent.getStringExtra(EXTRA_TITLE) ?: "OpenDroid 容器正在运行"
         val subtitle = intent.getStringExtra(EXTRA_SUBTITLE) ?: "点击返回容器画面，停止容器后将保留全部数据"
+        val keepAwake = intent.getBooleanExtra(EXTRA_KEEP_AWAKE, false)
+        updateWakeLock(keepAwake)
+
         val notification = buildNotification(title, subtitle)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
@@ -38,6 +46,36 @@ class OpenDroidContainerService : Service() {
             startForeground(NOTIFICATION_ID, notification)
         }
         return START_NOT_STICKY
+    }
+
+    override fun onDestroy() {
+        releaseWakeLock()
+        super.onDestroy()
+    }
+
+    @SuppressLint("WakelockTimeout")
+    private fun updateWakeLock(keepAwake: Boolean) {
+        if (keepAwake) {
+            val current = wakeLock
+            if (current != null && current.isHeld) return
+            val pm = getSystemService(PowerManager::class.java) ?: return
+            runCatching {
+                val wl = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "OpenDroid:ScreenOffContainer")
+                wl.setReferenceCounted(false)
+                wl.acquire()
+                wakeLock = wl
+            }
+        } else {
+            releaseWakeLock()
+        }
+    }
+
+    private fun releaseWakeLock() {
+        val current = wakeLock
+        wakeLock = null
+        if (current != null && current.isHeld) {
+            runCatching { current.release() }
+        }
     }
 
     private fun ensureChannel() {
@@ -78,12 +116,14 @@ class OpenDroidContainerService : Service() {
         const val ACTION_STOP = "io.opendroid.app.action.STOP_CONTAINER_SERVICE"
         const val EXTRA_TITLE = "title"
         const val EXTRA_SUBTITLE = "subtitle"
+        const val EXTRA_KEEP_AWAKE = "keep_awake"
 
-        fun start(context: Context, title: String, subtitle: String): Result<Unit> {
+        fun start(context: Context, title: String, subtitle: String, keepAwake: Boolean = false): Result<Unit> {
             val intent = Intent(context, OpenDroidContainerService::class.java).apply {
                 action = ACTION_START
                 putExtra(EXTRA_TITLE, title)
                 putExtra(EXTRA_SUBTITLE, subtitle)
+                putExtra(EXTRA_KEEP_AWAKE, keepAwake)
             }
             return runCatching {
                 ContextCompat.startForegroundService(context, intent)

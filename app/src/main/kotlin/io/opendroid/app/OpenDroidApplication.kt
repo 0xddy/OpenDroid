@@ -13,8 +13,7 @@ import kotlinx.coroutines.launch
 
 /**
  * Thin Android Application shell that boots [OpenDroidRuntime] and mirrors active container state
- * to the foreground [OpenDroidContainerService]. All engine, guest HAL, and hardware bridge wiring
- * lives inside `:engine:runtime`.
+ * (including screen-off WakeLock keep-alive policy) to [OpenDroidContainerService].
  */
 class OpenDroidApplication : Application() {
     lateinit var runtime: OpenDroidRuntime
@@ -22,6 +21,8 @@ class OpenDroidApplication : Application() {
     lateinit var vromsDir: File
         private set
     lateinit var apksDir: File
+        private set
+    lateinit var gappsDir: File
         private set
 
     private val serviceRetryTrigger = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
@@ -42,6 +43,7 @@ class OpenDroidApplication : Application() {
         val instancesDir = File(filesDir, "instances").apply { mkdirs() }
         vromsDir = (getExternalFilesDir("vroms") ?: File(filesDir, "vroms")).apply { mkdirs() }
         apksDir = (getExternalFilesDir("apks") ?: File(filesDir, "apks")).apply { mkdirs() }
+        gappsDir = (getExternalFilesDir("gapps") ?: File(filesDir, "gapps")).apply { mkdirs() }
 
         val debugSocket = if (BuildConfig.DEBUG) File(filesDir, "opendroid-rootless.sock").absolutePath else null
         runtime = OpenDroidRuntime(
@@ -59,6 +61,7 @@ class OpenDroidApplication : Application() {
             var serviceActive = false
             var lastTitle = ""
             var lastSubtitle = ""
+            var lastKeepAwake = false
             val updates = merge(
                 runtime.controller.observeAll(),
                 serviceRetryTrigger.map { runtime.controller.observeAll().value },
@@ -76,19 +79,28 @@ class OpenDroidApplication : Application() {
                             BridgeChannel.AUDIO_OUTPUT -> null
                         }
                     }
-                    val shareSuffix = when {
-                        running.hardwarePausedForBackground -> "（硬件共享已暂停）"
-                        shareTags.isNotEmpty() -> " · 共享：${shareTags.joinToString("/")}"
-                        else -> ""
+                    val keepAwake = running.systemAddons.keepAliveScreenOff
+                    val shareSuffix = buildString {
+                        if (keepAwake) append(" · 熄屏保活")
+                        when {
+                            running.hardwarePausedForBackground -> append("（硬件已暂停）")
+                            shareTags.isNotEmpty() -> append(" · 共享：${shareTags.joinToString("/")}")
+                        }
                     }
                     val title = "OpenDroid：$name 正在运行"
-                    val subtitle = (running.stageMessage.ifBlank { "容器运行中（软件渲染）" }) + shareSuffix
-                    if (!serviceActive || title != lastTitle || subtitle != lastSubtitle) {
-                        val started = OpenDroidContainerService.start(this@OpenDroidApplication, title, subtitle)
+                    val subtitle = (running.stageMessage.ifBlank { "容器运行中" }) + shareSuffix
+                    if (!serviceActive || title != lastTitle || subtitle != lastSubtitle || keepAwake != lastKeepAwake) {
+                        val started = OpenDroidContainerService.start(
+                            context = this@OpenDroidApplication,
+                            title = title,
+                            subtitle = subtitle,
+                            keepAwake = keepAwake,
+                        )
                         if (started.isSuccess) {
                             serviceActive = true
                             lastTitle = title
                             lastSubtitle = subtitle
+                            lastKeepAwake = keepAwake
                         }
                     }
                 } else if (serviceActive) {
@@ -96,6 +108,7 @@ class OpenDroidApplication : Application() {
                     serviceActive = false
                     lastTitle = ""
                     lastSubtitle = ""
+                    lastKeepAwake = false
                 }
             }
         }

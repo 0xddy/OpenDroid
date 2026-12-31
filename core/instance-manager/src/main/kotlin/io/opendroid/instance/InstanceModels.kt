@@ -42,6 +42,14 @@ data class BootTimings(
 )
 
 @Serializable
+data class SystemAddonsConfig(
+    val googleServicesEnabled: Boolean = false,
+    val gappsArchivePath: String = "",
+    val keepAliveScreenOff: Boolean = false,
+    val autoInstallApkPaths: List<String> = emptyList(),
+)
+
+@Serializable
 data class InstanceMetadata(
     val instanceId: String,
     val name: String,
@@ -63,6 +71,7 @@ data class InstanceMetadata(
     val sourceVromPath: String = "",
     val containerRootEnabled: Boolean = false,
     val environmentProfile: DeviceEnvironmentProfile = DeviceEnvironmentProfile(),
+    val systemAddons: SystemAddonsConfig = SystemAddonsConfig(),
     val bootCount: Int = 0,
     val pendingCleanup: Boolean = false,
     val lastOperationPhase: String = "idle",
@@ -96,6 +105,8 @@ data class InstanceState(
     val containerRootPendingRestart: Boolean = false,
     val environmentProfile: DeviceEnvironmentProfile = DeviceEnvironmentProfile(),
     val environmentProfilePendingRestart: Boolean = false,
+    val systemAddons: SystemAddonsConfig = SystemAddonsConfig(),
+    val systemAddonsPendingRestart: Boolean = false,
     val activeRootGrants: List<RootGrantRecord> = emptyList(),
     val installedApps: List<GuestAppInfo> = emptyList(),
 ) {
@@ -295,6 +306,12 @@ sealed interface InstanceCommand {
         override val operationId: String,
         override val instanceId: String,
         val profile: DeviceEnvironmentProfile,
+    ) : InstanceCommand
+
+    data class UpdateSystemAddons(
+        override val operationId: String,
+        override val instanceId: String,
+        val addons: SystemAddonsConfig,
     ) : InstanceCommand
 
     data class GrantRootAccess(

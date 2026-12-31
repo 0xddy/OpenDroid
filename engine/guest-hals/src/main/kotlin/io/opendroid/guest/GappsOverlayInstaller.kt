@@ -1,0 +1,321 @@
+package io.opendroid.guest
+
+import java.io.File
+import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.util.Locale
+import java.util.zip.ZipFile
+
+data class GappsArchiveInfo(
+    val valid: Boolean,
+    val fileName: String,
+    val sizeBytes: Long,
+    val apkCount: Int,
+    val permissionXmlCount: Int,
+    val hasPlayStore: Boolean,
+    val hasPlayServices: Boolean,
+    val hasGsf: Boolean,
+    val reason: String = "",
+)
+
+/**
+ * Privileged Android 13 system add-on overlay injector for MindTheGapps / standard GApps ZIPs.
+ *
+ * Extracts privileged APKs (`PrebuiltGmsCore`, `Phonesky`, `GoogleServicesFramework`),
+ * `privapp-permissions-*.xml`, `sysconfig`, and framework jars into the guest `rootfs/system/`
+ * before `init` boots, recording an atomic manifest outside `rootfs` (`rootless/.gapps_overlay_manifest`)
+ * so disabling Google services or swapping packages cleanly rolls back every injected file.
+ */
+class GappsOverlayInstaller(
+    private val chmodFn: (File, Int) -> Unit,
+) {
+    fun apply(
+        instanceDir: File,
+        rootfs: File,
+        enabled: Boolean,
+        gappsArchivePath: String,
+    ) {
+        val manifestFile = File(instanceDir, MANIFEST_REL_PATH)
+        val zipFile = gappsArchivePath.trim().takeIf { it.isNotEmpty() }?.let(::File)
+
+        if (!enabled || zipFile == null || !zipFile.isFile) {
+            rollbackInjectedFiles(rootfs, manifestFile)
+            return
+        }
+
+        val sourceSig = "source=${zipFile.absolutePath}|${zipFile.length()}|${zipFile.lastModified()}"
+        if (isAlreadyApplied(rootfs, manifestFile, sourceSig)) {
+            return
+        }
+
+        rollbackInjectedFiles(rootfs, manifestFile)
+
+        val rootfsCanon = rootfs.toPath().toAbsolutePath().normalize()
+        val extractedRelPaths = mutableListOf<String>()
+        try {
+            ZipFile(zipFile).use { zip ->
+                val entries = zip.entries()
+                while (entries.hasMoreElements()) {
+                    val entry = entries.nextElement()
+                    if (entry.isDirectory) continue
+                    val mappedRel = mapEntryToRootfsRelPath(entry.name) ?: continue
+                    val targetPath = rootfsCanon.resolve(mappedRel).normalize()
+                    if (!targetPath.startsWith(rootfsCanon)) {
+                        throw IOException("拒绝越界 GApps 条目：${entry.name}")
+                    }
+                    val targetFile = targetPath.toFile()
+                    ensureDirWithMode(targetFile.parentFile, rootfs, GuestOverlayProvisioner.MODE_EXEC)
+                    val tmp = File(targetFile.parentFile, ".${targetFile.name}.tmp.${System.nanoTime()}")
+                    try {
+                        zip.getInputStream(entry).use { input ->
+                            tmp.outputStream().buffered(128 * 1024).use { output ->
+                                input.copyTo(output, bufferSize = 128 * 1024)
+                            }
+                        }
+                        chmodFn(tmp, GuestOverlayProvisioner.MODE_FILE)
+                        moveReplacing(tmp, targetFile)
+                        chmodFn(targetFile, GuestOverlayProvisioner.MODE_FILE)
+                        extractedRelPaths.add(mappedRel)
+                    } catch (e: Exception) {
+                        runCatching { Files.deleteIfExists(tmp.toPath()) }
+                        throw e
+                    }
+                }
+            }
+            if (extractedRelPaths.isNotEmpty()) {
+                writeManifestAtomically(manifestFile, sourceSig, extractedRelPaths)
+            }
+        } catch (e: Exception) {
+            // Roll back partial extraction on any I/O failure so rootfs remains consistent.
+            for (rel in extractedRelPaths.asReversed()) {
+                runCatching { Files.deleteIfExists(rootfsCanon.resolve(rel)) }
+            }
+            throw e
+        }
+    }
+
+    private fun isAlreadyApplied(rootfs: File, manifestFile: File, expectedSourceSig: String): Boolean {
+        if (!manifestFile.isFile) return false
+        val lines = runCatching { manifestFile.readLines(Charsets.UTF_8) }.getOrNull() ?: return false
+        if (lines.size < 2 || lines.first().trim() != expectedSourceSig) return false
+        // Spot-check first, middle, and last extracted files exist so a wiped rootfs re-extracts cleanly.
+        val rels = lines.drop(1).filter { it.isNotBlank() }
+        if (rels.isEmpty()) return false
+        val indices = listOf(0, rels.size / 2, rels.lastIndex).distinct()
+        return indices.all { File(rootfs, rels[it]).isFile }
+    }
+
+    private fun rollbackInjectedFiles(rootfs: File, manifestFile: File) {
+        if (!manifestFile.isFile) return
+        val lines = runCatching { manifestFile.readLines(Charsets.UTF_8) }.getOrNull().orEmpty()
+        val rootfsCanon = rootfs.toPath().toAbsolutePath().normalize()
+        val touchedParents = linkedSetOf<File>()
+        for (rel in lines.drop(1)) {
+            val clean = rel.trim()
+            if (clean.isEmpty()) continue
+            val targetPath = rootfsCanon.resolve(clean).normalize()
+            if (!targetPath.startsWith(rootfsCanon)) continue
+            val file = targetPath.toFile()
+            runCatching { Files.deleteIfExists(targetPath) }
+            file.parentFile?.let { touchedParents.add(it) }
+        }
+        // Prune empty directories created solely for the overlay (deepest first).
+        for (dir in touchedParents.sortedByDescending { it.absolutePath.length }) {
+            var cur: File? = dir
+            while (cur != null && cur.toPath().toAbsolutePath().normalize() != rootfsCanon) {
+                val children = cur.list()
+                if (children != null && children.isEmpty()) {
+                    runCatching { Files.deleteIfExists(cur.toPath()) }
+                    cur = cur.parentFile
+                } else {
+                    break
+                }
+            }
+        }
+        runCatching { Files.deleteIfExists(manifestFile.toPath()) }
+    }
+
+    private fun ensureDirWithMode(dir: File?, rootfs: File, mode: Int) {
+        if (dir == null) return
+        val chain = mutableListOf<File>()
+        var cur: File? = dir
+        val rootCanon = rootfs.toPath().toAbsolutePath().normalize()
+        while (cur != null && !cur.exists() && cur.toPath().toAbsolutePath().normalize() != rootCanon) {
+            chain.add(cur)
+            cur = cur.parentFile
+        }
+        for (d in chain.asReversed()) {
+            d.mkdir()
+            chmodFn(d, mode)
+        }
+    }
+
+    private fun writeManifestAtomically(dest: File, sourceSig: String, relPaths: List<String>) {
+        dest.parentFile?.mkdirs()
+        val tmp = File(dest.parentFile, ".${dest.name}.tmp.${System.nanoTime()}")
+        try {
+            tmp.bufferedWriter(Charsets.UTF_8).use { writer ->
+                writer.write(sourceSig)
+                writer.newLine()
+                for (rel in relPaths) {
+                    writer.write(rel)
+                    writer.newLine()
+                }
+            }
+            moveReplacing(tmp, dest)
+        } catch (e: Exception) {
+            runCatching { Files.deleteIfExists(tmp.toPath()) }
+            throw e
+        }
+    }
+
+    private fun moveReplacing(tmp: File, dest: File) {
+        try {
+            Files.move(
+                tmp.toPath(),
+                dest.toPath(),
+                StandardCopyOption.REPLACE_EXISTING,
+                StandardCopyOption.ATOMIC_MOVE,
+            )
+        } catch (_: Exception) {
+            Files.move(tmp.toPath(), dest.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        }
+    }
+
+    companion object {
+        private const val MANIFEST_REL_PATH = "rootless/.gapps_overlay_manifest"
+
+        private val ALLOWED_SUBTREES = listOf(
+            "system/product/priv-app/",
+            "system/product/app/",
+            "system/product/etc/permissions/",
+            "system/product/etc/default-permissions/",
+            "system/product/etc/preferred-apps/",
+            "system/product/etc/sysconfig/",
+            "system/product/framework/",
+            "system/product/overlay/",
+            "system/product/lib64/",
+            "system/system_ext/priv-app/",
+            "system/system_ext/app/",
+            "system/system_ext/etc/permissions/",
+            "system/system_ext/etc/sysconfig/",
+            "system/system_ext/framework/",
+            "system/system_ext/lib64/",
+            "system/priv-app/",
+            "system/app/",
+            "system/etc/permissions/",
+            "system/etc/default-permissions/",
+            "system/etc/preferred-apps/",
+            "system/etc/sysconfig/",
+            "system/framework/",
+            "system/lib64/",
+        )
+
+        /**
+         * Normalizes MindTheGapps / standard GApps ZIP entry paths into guest rootfs relative paths.
+         * Returns null for installer metadata (`META-INF/`, `install/`, scripts) or unsafe paths.
+         */
+        fun mapEntryToRootfsRelPath(entryName: String): String? {
+            val normalized = entryName.replace('\\', '/').trimStart('/')
+            if (normalized.isEmpty() || normalized.contains("..") || normalized.endsWith("/")) return null
+            val candidate = when {
+                normalized.startsWith("system/") -> normalized
+                normalized.startsWith("product/") -> "system/$normalized"
+                normalized.startsWith("system_ext/") -> "system/$normalized"
+                else -> return null
+            }
+            return if (ALLOWED_SUBTREES.any { candidate.startsWith(it) }) candidate else null
+        }
+
+        fun inspectArchive(zipFile: File): GappsArchiveInfo {
+            if (!zipFile.isFile || !zipFile.canRead()) {
+                return GappsArchiveInfo(
+                    valid = false,
+                    fileName = zipFile.name,
+                    sizeBytes = 0L,
+                    apkCount = 0,
+                    permissionXmlCount = 0,
+                    hasPlayStore = false,
+                    hasPlayServices = false,
+                    hasGsf = false,
+                    reason = "无法读取所选 GApps 压缩包",
+                )
+            }
+            return try {
+                var apks = 0
+                var xmls = 0
+                var playStore = false
+                var playServices = false
+                var gsf = false
+                ZipFile(zipFile).use { zip ->
+                    val entries = zip.entries()
+                    while (entries.hasMoreElements()) {
+                        val e = entries.nextElement()
+                        if (e.isDirectory) continue
+                        val mapped = mapEntryToRootfsRelPath(e.name) ?: continue
+                        val lower = mapped.lowercase(Locale.ROOT)
+                        if (lower.endsWith(".apk")) {
+                            apks++
+                            if ("phonesky" in lower || "vending" in lower) playStore = true
+                            if ("gmscore" in lower || "prebuiltgms" in lower) playServices = true
+                            if ("googleservicesframework" in lower || "/gsf" in lower) gsf = true
+                        } else if (lower.endsWith(".xml") && "/etc/permissions/" in lower) {
+                            xmls++
+                        }
+                    }
+                }
+                val valid = apks > 0
+                GappsArchiveInfo(
+                    valid = valid,
+                    fileName = zipFile.name,
+                    sizeBytes = zipFile.length(),
+                    apkCount = apks,
+                    permissionXmlCount = xmls,
+                    hasPlayStore = playStore,
+                    hasPlayServices = playServices,
+                    hasGsf = gsf,
+                    reason = if (valid) {
+                        ""
+                    } else {
+                        "未在压缩包内找到标准 system/product/priv-app 结构（请使用 MindTheGapps Android 13 arm64 ZIP）"
+                    },
+                )
+            } catch (e: Exception) {
+                GappsArchiveInfo(
+                    valid = false,
+                    fileName = zipFile.name,
+                    sizeBytes = zipFile.length(),
+                    apkCount = 0,
+                    permissionXmlCount = 0,
+                    hasPlayStore = false,
+                    hasPlayServices = false,
+                    hasGsf = false,
+                    reason = "解析 GApps ZIP 失败：${e.message}",
+                )
+            }
+        }
+
+        /** Host-side zero-exec check whether the container rootfs contains Play Services / Play Store. */
+        fun hasGmsInRootfs(instanceDir: File): Boolean {
+            val rootfs = File(instanceDir, "rootless/rootfs")
+            if (!rootfs.isDirectory) return false
+            val dirs = listOf(
+                "system/product/priv-app",
+                "system/priv-app",
+                "system/system_ext/priv-app",
+            )
+            for (rel in dirs) {
+                val names = File(rootfs, rel).list().orEmpty()
+                if (names.any { n ->
+                        val l = n.lowercase(Locale.ROOT)
+                        "gmscore" in l || "phonesky" in l || "googleservicesframework" in l
+                    }
+                ) {
+                    return true
+                }
+            }
+            return false
+        }
+    }
+}

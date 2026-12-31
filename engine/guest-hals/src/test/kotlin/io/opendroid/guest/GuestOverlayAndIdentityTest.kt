@@ -10,6 +10,8 @@ import io.opendroid.instance.ResolvedDeviceEnvironment
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.nio.file.Files
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -343,6 +345,59 @@ class GuestOverlayAndIdentityTest {
             assertTrue(packagesList.isFile)
         } finally {
             instanceDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun gappsOverlayInstallerExtractsPrivilegedFilesAndRollsBackCleanly() {
+        val tempRoot = Files.createTempDirectory("od-gapps-test").toFile()
+        try {
+            val instanceDir = File(tempRoot, "inst").apply { mkdirs() }
+            val rootfs = File(instanceDir, "rootless/rootfs").apply { mkdirs() }
+            val zipFile = File(tempRoot, "MindTheGapps-13.0.0-arm64.zip")
+
+            ZipOutputStream(zipFile.outputStream()).use { zos ->
+                fun put(name: String, content: String) {
+                    zos.putNextEntry(ZipEntry(name))
+                    zos.write(content.toByteArray(Charsets.UTF_8))
+                    zos.closeEntry()
+                }
+                put("META-INF/com/google/android/update-binary", "#!/sbin/sh")
+                put("system/product/priv-app/Phonesky/Phonesky.apk", "fake-play-store")
+                put("product/priv-app/PrebuiltGmsCore/PrebuiltGmsCore.apk", "fake-gms-core")
+                put("system/product/priv-app/GoogleServicesFramework/GoogleServicesFramework.apk", "fake-gsf")
+                put("system/product/etc/permissions/privapp-permissions-google.xml", "<permissions/>")
+                put("../../etc/evil", "must-not-escape")
+            }
+
+            val summary = GappsOverlayInstaller.inspectArchive(zipFile)
+            assertTrue(summary.valid)
+            assertEquals(3, summary.apkCount)
+            assertEquals(1, summary.permissionXmlCount)
+            assertTrue(summary.hasPlayStore)
+            assertTrue(summary.hasPlayServices)
+            assertTrue(summary.hasGsf)
+
+            val installer = GappsOverlayInstaller { _, _ -> }
+            assertFalse(GappsOverlayInstaller.hasGmsInRootfs(instanceDir))
+
+            // Apply enabled -> extracts allowed priv-app & permissions, skips META-INF and traversal
+            installer.apply(instanceDir, rootfs, enabled = true, gappsArchivePath = zipFile.absolutePath)
+            assertTrue(File(rootfs, "system/product/priv-app/Phonesky/Phonesky.apk").isFile)
+            assertTrue(File(rootfs, "system/product/priv-app/PrebuiltGmsCore/PrebuiltGmsCore.apk").isFile)
+            assertTrue(File(rootfs, "system/product/etc/permissions/privapp-permissions-google.xml").isFile)
+            assertFalse(File(rootfs, "META-INF/com/google/android/update-binary").exists())
+            assertTrue(GappsOverlayInstaller.hasGmsInRootfs(instanceDir))
+
+            // Disable -> cleanly rolls back all injected files & manifest
+            installer.apply(instanceDir, rootfs, enabled = false, gappsArchivePath = zipFile.absolutePath)
+            assertFalse(File(rootfs, "system/product/priv-app/Phonesky/Phonesky.apk").exists())
+            assertFalse(File(rootfs, "system/product/priv-app/PrebuiltGmsCore/PrebuiltGmsCore.apk").exists())
+            assertFalse(File(rootfs, "system/product/etc/permissions/privapp-permissions-google.xml").exists())
+            assertFalse(GappsOverlayInstaller.hasGmsInRootfs(instanceDir))
+            assertFalse(File(instanceDir, "rootless/.gapps_overlay_manifest").exists())
+        } finally {
+            tempRoot.deleteRecursively()
         }
     }
 }

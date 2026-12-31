@@ -171,6 +171,8 @@ class DefaultInstanceController(
                     containerRootPendingRestart = false,
                     environmentProfile = normalizedMeta.environmentProfile,
                     environmentProfilePendingRestart = false,
+                    systemAddons = normalizedMeta.systemAddons,
+                    systemAddonsPendingRestart = false,
                     activeRootGrants = emptyList(),
                 )
                 loadedEngineConfigs.add(normalizedMeta.toEngineConfig(dir))
@@ -210,6 +212,7 @@ class DefaultInstanceController(
             is InstanceCommand.ResumeHardwareAfterForeground -> handleResumeHardwareAfterForeground(command)
             is InstanceCommand.SetContainerRootEnabled -> handleSetRoot(command)
             is InstanceCommand.UpdateEnvironmentProfile -> handleUpdateEnvironmentProfile(command)
+            is InstanceCommand.UpdateSystemAddons -> handleUpdateSystemAddons(command)
             is InstanceCommand.GrantRootAccess -> handleGrantRoot(command)
             is InstanceCommand.RevokeRootGrant -> handleRevokeRootGrant(command)
         }
@@ -603,6 +606,8 @@ class DefaultInstanceController(
                         containerRootPendingRestart = false,
                         environmentProfile = updatedMeta.environmentProfile,
                         environmentProfilePendingRestart = false,
+                        systemAddons = updatedMeta.systemAddons,
+                        systemAddonsPendingRestart = false,
                         activeRootGrants = emptyList(),
                         installedApps = emptyList(),
                     )
@@ -739,6 +744,7 @@ class DefaultInstanceController(
                     hardwareMetrics = hardwareBroker.metricsSnapshot(),
                     containerRootPendingRestart = false,
                     environmentProfilePendingRestart = false,
+                    systemAddonsPendingRestart = false,
                     activeRootGrants = emptyList(),
                     installedApps = emptyList(),
                 )
@@ -1234,6 +1240,58 @@ class DefaultInstanceController(
                 "设备环境配置已保存（重启容器后生效；电池与震动设置即时生效）"
             } else {
                 "设备环境配置已保存（下次启动容器生效）"
+            }
+            OperationReceipt(cmd.operationId, accepted = true, message = msg)
+        }
+    }
+
+    private suspend fun handleUpdateSystemAddons(cmd: InstanceCommand.UpdateSystemAddons): OperationReceipt {
+        return lockFor(cmd.instanceId).withLock {
+            val current = stateFlowFor(cmd.instanceId).value
+            val instanceDir = resolveInstanceDir(cmd.instanceId)
+            val diskMeta = metadataStore.read(instanceDir)
+            if (diskMeta == null || checkCompatibility(diskMeta, engine.capabilities()) != null) {
+                return@withLock OperationReceipt(
+                    cmd.operationId,
+                    accepted = false,
+                    message = "实例元数据缺失或格式不兼容，已拒绝修改系统组件配置",
+                    errorCode = EngineErrorCode.INSTANCE_INCOMPATIBLE,
+                )
+            }
+            val cleanedAddons = cmd.addons.copy(
+                gappsArchivePath = cmd.addons.gappsArchivePath.trim(),
+                autoInstallApkPaths = cmd.addons.autoInstallApkPaths
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                    .distinct(),
+            )
+            val updatedMeta = diskMeta.copy(systemAddons = cleanedAddons)
+            if (instanceDir.isDirectory) {
+                val written = runCatching { metadataStore.writeAtomic(instanceDir, updatedMeta) }
+                if (written.isFailure) {
+                    return@withLock OperationReceipt(
+                        cmd.operationId,
+                        accepted = false,
+                        message = "保存系统组件配置失败：${written.exceptionOrNull()?.message}",
+                        errorCode = EngineErrorCode.NO_SPACE,
+                    )
+                }
+            }
+            val gappsOverlayChanged = current.systemAddons.gappsArchivePath != cleanedAddons.gappsArchivePath ||
+                (cleanedAddons.gappsArchivePath.isNotBlank() &&
+                    current.systemAddons.googleServicesEnabled != cleanedAddons.googleServicesEnabled)
+            val pendingRestart = current.isActive && (current.systemAddonsPendingRestart || gappsOverlayChanged)
+            updateState(cmd.instanceId) {
+                it.copy(
+                    systemAddons = cleanedAddons,
+                    systemAddonsPendingRestart = pendingRestart,
+                    metadata = updatedMeta,
+                )
+            }
+            val msg = when {
+                pendingRestart -> "系统组件配置已保存，重启容器后将应用 Google 服务覆盖变更"
+                current.isActive -> "系统组件配置已更新并生效"
+                else -> "系统组件配置已保存（下次启动生效）"
             }
             OperationReceipt(cmd.operationId, accepted = true, message = msg)
         }

@@ -52,7 +52,7 @@ internal fun ContainerHealthMonitorCard(
         HealthLevel.UNRESPONSIVE -> "疑似卡死/失联" to MaterialTheme.colorScheme.error
     }
 
-    Card(modifier = Modifier.fillMaxWidth()) {
+    SettingsGroupCard {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
