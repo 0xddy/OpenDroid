@@ -1,5 +1,6 @@
 package io.opendroid.app.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -96,6 +97,16 @@ fun OpenDroidRoot(
 
     val themeMode by vm.themeMode.collectAsStateWithLifecycle()
     val pendingRoot by vm.pendingRootApproval.collectAsStateWithLifecycle()
+
+    BackHandler(
+        enabled = when (val s = currentScreen) {
+            is Screen.Create, is Screen.Detail -> true
+            is Screen.Tabs -> s.tab != TopTab.MACHINES
+            is Screen.Display -> false
+        },
+    ) {
+        currentScreen = Screen.Tabs(TopTab.MACHINES)
+    }
 
     OpenDroidTheme(themeMode = themeMode) {
         when (val screen = currentScreen) {

@@ -138,6 +138,16 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
     )
     val builtInRoms: StateFlow<List<BuiltInRomStatus>> = _builtInRoms.asStateFlow()
 
+    private val _builtInGapps = MutableStateFlow<List<BuiltInRomStatus>>(
+        BuiltInRomCatalog.builtInGappsPackages.map { BuiltInRomStatus(it, null) },
+    )
+    val builtInGapps: StateFlow<List<BuiltInRomStatus>> = _builtInGapps.asStateFlow()
+
+    private val _builtInApps = MutableStateFlow<List<BuiltInRomStatus>>(
+        BuiltInRomCatalog.builtInPresetApps.map { BuiltInRomStatus(it, null) },
+    )
+    val builtInApps: StateFlow<List<BuiltInRomStatus>> = _builtInApps.asStateFlow()
+
     private val _romDownload = MutableStateFlow<RomDownloadProgress?>(null)
     val romDownload: StateFlow<RomDownloadProgress?> = _romDownload.asStateFlow()
 
@@ -237,6 +247,18 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
                 BuiltInRomStatus(
                     spec = spec,
                     cachedFile = BuiltInRomCatalog.findCachedFile(spec, vromDirs),
+                )
+            }
+            _builtInGapps.value = BuiltInRomCatalog.builtInGappsPackages.map { spec ->
+                BuiltInRomStatus(
+                    spec = spec,
+                    cachedFile = BuiltInRomCatalog.findCachedAddonFile(spec, gappsDirs),
+                )
+            }
+            _builtInApps.value = BuiltInRomCatalog.builtInPresetApps.map { spec ->
+                BuiltInRomStatus(
+                    spec = spec,
+                    cachedFile = BuiltInRomCatalog.findCachedAddonFile(spec, apkDirs),
                 )
             }
         }
@@ -477,8 +499,11 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
     fun firstValidCachedGappsFile(): File? =
         _localGapps.value.firstOrNull { it.summary.valid && it.file.isFile }?.file
 
-    fun downloadBuiltInGapps(onReady: (File) -> Unit = {}) {
-        val spec = BuiltInRomCatalog.builtInGapps
+    fun downloadBuiltInGapps(
+        specId: String = BuiltInRomCatalog.ID_GAPPS_CORE,
+        onReady: (File) -> Unit = {},
+    ) {
+        val spec = BuiltInRomCatalog.findById(specId) ?: BuiltInRomCatalog.builtInGappsCore
         val existing = File(app.gappsDir, spec.fileName)
         if (existing.isFile && runtime.inspectGappsArchive(existing).valid) {
             refreshLocalFiles()
@@ -505,12 +530,53 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
                             return@fold
                         }
                         refreshLocalFiles()
-                        _bannerMessage.value = "Google 服务包已就绪"
+                        _bannerMessage.value = "${spec.title} 已就绪"
                         withContext(Dispatchers.Main) { onReady(file) }
                     },
                     onFailure = { err ->
                         _romDownload.value = null
-                        _bannerMessage.value = err.message ?: "下载 Google 服务包失败，请检查网络"
+                        _bannerMessage.value = err.message ?: "下载 ${spec.title} 失败，请检查网络"
+                    },
+                )
+            } catch (e: CancellationException) {
+                _romDownload.value = null
+                _bannerMessage.value = "已取消下载"
+                throw e
+            }
+        }
+    }
+
+    fun downloadBuiltInPresetApp(
+        appId: String = BuiltInRomCatalog.ID_APP_AURORA_STORE,
+        onReady: (File) -> Unit = {},
+    ) {
+        val spec = BuiltInRomCatalog.findById(appId) ?: return
+        val existing = File(app.apksDir, spec.fileName)
+        if (existing.isFile && existing.length() > 1024L * 1024L) {
+            refreshLocalFiles()
+            onReady(existing)
+            return
+        }
+        if (downloadJob?.isActive == true) {
+            _bannerMessage.value = "已有任务正在下载"
+            return
+        }
+        downloadJob = runtime.scope.launch(Dispatchers.IO) {
+            _romDownload.value = RomDownloadProgress(spec.id, 0L, spec.expectedBytes, 0L)
+            try {
+                val res = romDownloader.download(spec, app.apksDir) { progress ->
+                    _romDownload.value = progress
+                }
+                res.fold(
+                    onSuccess = { file ->
+                        _romDownload.value = null
+                        refreshLocalFiles()
+                        _bannerMessage.value = "已下载 ${spec.title} 到预装库"
+                        withContext(Dispatchers.Main) { onReady(file) }
+                    },
+                    onFailure = { err ->
+                        _romDownload.value = null
+                        _bannerMessage.value = err.message ?: "下载 ${spec.title} 失败，请检查网络"
                     },
                 )
             } catch (e: CancellationException) {

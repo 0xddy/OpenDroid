@@ -620,7 +620,7 @@ internal fun CreateInstanceScreen(
                     val gmsSub = when {
                         selectedHasBuiltInGms -> "镜像已内置 · Play 商店与服务"
                         gmsEnabled && hasCachedGapps -> "已就绪 · 启动时自动注入"
-                        gmsEnabled -> "将自动下载内置 GMS（367 MB）"
+                        gmsEnabled -> "将自动获取 Play 核心包（89 MB）"
                         else -> "Play 商店与服务"
                     }
                     ExpressiveToggleRow(
