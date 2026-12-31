@@ -54,7 +54,7 @@
 
 ## 5. R13 的网络统计与挂载命名空间验证
 
-Wayondroid 在本地 `main` 上通过 `0e14abd` 加入网络统计表，通过 `54d1323` 加入挂载视图切换。测试方法见[构建清单](BUILD-MANIFEST.md)。
+Wayondroid 在本地 `main` 上通过 `0e14abd` 加入网络统计表，通过 `54d1323` 加入挂载视图切换，随后在 `d21a85e` 补齐 CLAT 表。测试方法见[构建清单](BUILD-MANIFEST.md)。
 
 | 验证环境 | 实测结果 |
 | --- | --- |
@@ -63,6 +63,6 @@ Wayondroid 在本地 `main` 上通过 `0e14abd` 加入网络统计表，通过 `
 | Android 16 ARM64 AVD，4 KB | tawcroot 设备模式的原生测试报告 1,731 项通过。用 NDK 27 在临时目录适配 macOS 的工具链路径和 Bash 语法，沿用设备模式已有的跳过条件。 |
 | 4 KB AVD 上的 Android 13 既有实例 | 冷启动进入桌面，`boot_completed` 为 1。修复后检查本次启动新增的 DropBox 记录与 Guest 日志，未再看到 `NetworkStats` 和 `BpfInterfaceMapUpdater` 的 BPF 权限错误。 |
 
-Android 13 的 10 张预建表使用该镜像的 `netd_shared/netd.o` 布局。表可由 Guest 程序读写。引擎不加载内核 BPF 程序，不收集真实流量。仍可见 `netd` 访问统计程序失败和 CLAT 专用表缺失的日志。开发时的两版中间构建曾触发 `system_server` 重启，相关历史记录保留。
+Android 13 的 12 张预建表中，10 张采用该镜像的 `netd_shared/netd.o` 布局，另外 2 张采用 `net_shared/clatd.o` 布局。表可由 Guest 程序读写。引擎不加载内核 BPF 程序，不收集真实流量。仍可见 `netd` 访问内核统计程序失败及其后续文件描述符错误。开发时的两版中间构建曾触发 `system_server` 重启，相关历史记录保留。
 
 挂载操作只作用于当前实例的虚拟表。`open_tree` 支持打开已有挂载，`move_mount` 支持移动虚拟子树，`mount_setattr` 支持设置和取消只读属性。未实现分离挂载树和其他属性。尚未用 Android 16 / 17 Guest 镜像验证 `bpfloader`、完整启动与显示服务，也未在 ColorOS / HyperOS 真机上复验。

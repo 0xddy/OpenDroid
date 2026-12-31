@@ -7,10 +7,10 @@
 | 组件 | 仓库 | 锁定分支 / 提交 | 许可协议 |
 | --- | --- | --- | --- |
 | OpenDroid 主仓库 | `https://github.com/0xddy/OpenDroid` | `main`（参见 `git rev-parse HEAD`） | GNU GPL v3.0 |
-| Wayondroid Fork 子模块（`third_party/wayondroid`） | `https://github.com/0xddy/wayondroid` | `main` @ `54d1323323b1317caecb98ec28d696e6a0edb73a` | GNU GPL v3.0（`tawcroot` 为 MIT） |
+| Wayondroid Fork 子模块（`third_party/wayondroid`） | `https://github.com/0xddy/wayondroid` | `main` @ `d21a85e4bf135e43be2ef20c4519ede2d068d007` | GNU GPL v3.0（`tawcroot` 为 MIT） |
 | Wayondroid 上游基线 | `https://github.com/yoro1836/wayondroid` | `99f64b19a62500f03ee3b82175fe06ebcf54299c` | GNU GPL v3.0 |
 
-Fork 补丁明细与上游合入追踪见 [patches/wayondroid/README.md](../patches/wayondroid/README.md)（P01 `netemu.c` 套接字缓冲区权限回退、P02 `syscalls_fs.c` Android 16 `trace_marker` SELinux 兼容、P03 预装 APEX / CAPEX 解包与启动状态通知、P04 实例私有 BPF 表、P05 虚拟挂载命名空间切换）。
+Fork 补丁明细与上游合入追踪见 [patches/wayondroid/README.md](../patches/wayondroid/README.md)（P01 `netemu.c` 套接字缓冲区权限回退、P02 `syscalls_fs.c` Android 16 `trace_marker` SELinux 兼容、P03 预装 APEX / CAPEX 解包与启动状态通知、P04 实例私有 BPF 表、P05 虚拟挂载命名空间切换、P06 CLAT 表）。
 
 ## 2. 锁定工具链版本
 
