@@ -84,3 +84,9 @@ Android 13 的 12 张预建表中，10 张采用该镜像的 `netd_shared/netd.o
 构建工具实测包括 macOS 与 Linux ARM64 容器里的 ext4 和 ZIP64 封装、6 个关键 ELF 逐一错位时拒绝、错误 ABI 与版本拒绝、旧文件保护、绝对链接和构建配置。额外将测试分区扩展至 4,294,983,680 字节，回读 ZIP64 长度与 SHA-256 一致。用本地 Android 16 SDK 的 `default` 和 `google_apis_ps16k` 两套镜像分别提取 system 与 vendor，完成 APEX / CAPEX 准备并核对 6 个关键 ELF。两套各 6 个均通过。
 
 构建控制流程在 Linux 临时目录用模拟的 Soong 命令验证过成功和失败后的配置恢复。尚未完成 LineageOS 全量同步编译，未将 SDK 镜像当成可发布的 Waydroid ROM。A5、A6 仍需同一份真实双页 ROM 在 16 KB 与 4 KB 宿主上验证桌面、硬件桥接与应用安装，真机也待验证。
+
+### R14 最终 APK 回归
+
+- OpenDroid `6b97855` 锁定 Wayondroid `1b9e56b`，20 个 APK 内 ELF 均符合 16 KB 要求。Linux ARM64 容器只解开独立构建包即可完成 6 组封装测试。用模拟的 Android 16 编译输出生成 38.5 KB 测试包，4 KB 和 16 KB 上的 App 均显示双页校验通过。该包只验证导入预览，不含可启动的完整系统。
+- 16 KB 上选择原始 `od13-compressed.vrom` 时，导入预览提示仅支持 4 KB 并保留文件。另一个声明双页的旧实例在启动前被拒绝，明确指出 `/system/bin/init` 的 `p_align=4096`。启动计数在重试前后均为 2。
+- 4 KB 上既有 Android 13 实例第 14 次冷启动显示桌面，`boot_completed=1`，停机后状态为 `stopped`。异常计数从 38 增至 44。新增 6 条 Guest DropBox 记录涉及 Wi-Fi Supplicant 两项、PackageSettings 两项、SystemServerTiming 和 ActivityManager 各一项，与 R13 末次启动的类别相同。未清除历史记录，尚未满足零新增异常验收条件。
