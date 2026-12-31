@@ -66,12 +66,14 @@ internal fun ContainerDisplayScreen(
     onOpenDetail: () -> Unit,
 ) {
     val state by vm.controller.observe(instanceId).collectAsStateWithLifecycle()
+    val health by remember(instanceId) { vm.observeHealth(instanceId) }.collectAsStateWithLifecycle()
     val currentState by rememberUpdatedState(state)
     val displaySession = remember(instanceId) { vm.createDisplaySession() }
     var guestWidth by remember(instanceId) { mutableIntStateOf(0) }
     var guestHeight by remember(instanceId) { mutableIntStateOf(0) }
     var guestFrames by remember(instanceId) { mutableLongStateOf(0L) }
     var showOverlayDiag by remember(instanceId) { mutableStateOf(false) }
+    var dismissedIncidentId by remember(instanceId) { mutableStateOf<String?>(null) }
     val rawDebugLog by vm.rawDebugLogText.collectAsStateWithLifecycle()
 
     DisposableEffect(instanceId) {
@@ -217,7 +219,31 @@ internal fun ContainerDisplayScreen(
             }
         }
 
-        if (state.hardwarePausedForBackground && state.isActive) {
+        val activeAlert = health.latestCriticalIncident
+        if (activeAlert != null && activeAlert.id != dismissedIncidentId && state.isActive) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .background(Color(0xFF7F1D1D))
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    "捕获 ${incidentKindLabel(activeAlert.kind)}：${activeAlert.processName}",
+                    color = Color.White,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = onOpenDetail) {
+                    Text("查看详情", color = Color(0xFFFFE082))
+                }
+                TextButton(onClick = { dismissedIncidentId = activeAlert.id }) {
+                    Text("忽略", color = Color.White)
+                }
+            }
+        } else if (state.hardwarePausedForBackground && state.isActive) {
             Row(
                 modifier = Modifier
                     .align(Alignment.TopCenter)

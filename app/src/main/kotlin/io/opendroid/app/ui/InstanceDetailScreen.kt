@@ -68,6 +68,8 @@ internal fun InstanceDetailScreen(
     val isInstallingApk by vm.isInstallingApk.collectAsStateWithLifecycle()
     val deleteEstimateBytes by vm.deleteEstimateBytes.collectAsStateWithLifecycle()
     val hwMetrics by vm.hardwareMetrics.collectAsStateWithLifecycle()
+    val health by remember(instanceId) { vm.observeHealth(instanceId) }.collectAsStateWithLifecycle()
+    val incidents by remember(instanceId) { vm.observeIncidents(instanceId) }.collectAsStateWithLifecycle()
     val banner by vm.bannerMessage.collectAsStateWithLifecycle()
 
     var showDeleteConfirm by remember { mutableStateOf(false) }
@@ -118,6 +120,12 @@ internal fun InstanceDetailScreen(
     val exportReport = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
         if (uri != null) {
             vm.exportSanitizedReport(uri)
+        }
+    }
+
+    val exportBugReport = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+        if (uri != null) {
+            vm.exportHealthBugReport(instanceId, uri)
         }
     }
 
@@ -549,6 +557,15 @@ internal fun InstanceDetailScreen(
                     }
                 }
             }
+
+            // Host-side zero-fingerprint container health & incident collector (ANR / OOM / Crash / Hang)
+            ContainerHealthMonitorCard(
+                health = health,
+                incidents = incidents,
+                onProbeNow = { vm.probeHealthNow(instanceId) },
+                onExportReport = { exportBugReport.launch("opendroid-bug-report-$instanceId.txt") },
+                onClearIncidents = { vm.clearIncidents(instanceId) },
+            )
 
             // R10: Strictly Allowlisted Sanitized Report Preview + User-Confirmed Export
             Card(modifier = Modifier.fillMaxWidth()) {

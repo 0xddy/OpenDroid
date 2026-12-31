@@ -23,6 +23,8 @@ import io.opendroid.instance.DeviceEnvironmentProfile
 import io.opendroid.instance.InstanceCommand
 import io.opendroid.instance.InstanceState
 import io.opendroid.instance.ResolvedDeviceEnvironment
+import io.opendroid.instance.health.ContainerHealthSnapshot
+import io.opendroid.instance.health.ContainerIncident
 import io.opendroid.permission.HardwareSharePolicy
 import io.opendroid.permission.RootGrantRecord
 import io.opendroid.permission.RootGrantScope
@@ -655,15 +657,52 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    // --- Input (non-blocking direct dispatch) ---
+    // --- Input (non-blocking direct dispatch + UI freeze watchdog feed) ---
 
     fun sendTouch(instanceId: String, action: TouchAction, actionIndex: Int, contacts: List<TouchContact>) {
+        if (action == TouchAction.DOWN || action == TouchAction.UP) {
+            runtime.recordUserInput(instanceId)
+        }
         controller.sendTouch(instanceId, action, actionIndex, contacts)
     }
 
     fun pressKey(instanceId: String, keyCode: Int) {
+        runtime.recordUserInput(instanceId)
         runtime.scope.launch(Dispatchers.IO) {
             controller.pressKey(instanceId, keyCode)
+        }
+    }
+
+    // --- Host Container Health Monitor (ANR / OOM / Crash / Hang) ---
+
+    fun observeHealth(instanceId: String): StateFlow<ContainerHealthSnapshot> =
+        runtime.observeHealth(instanceId)
+
+    fun observeIncidents(instanceId: String): StateFlow<List<ContainerIncident>> =
+        runtime.observeIncidents(instanceId)
+
+    fun probeHealthNow(instanceId: String) {
+        runtime.probeHealthNow(instanceId)
+        _bannerMessage.value = "已触发一次容器健康体检与日志扫描"
+    }
+
+    fun clearIncidents(instanceId: String) {
+        runtime.clearIncidents(instanceId)
+        _bannerMessage.value = "已清空该实例的异常监控记录"
+    }
+
+    fun exportHealthBugReport(instanceId: String, uri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val reportText = runtime.buildHealthBugReportText(instanceId)
+                app.contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(reportText.toByteArray(Charsets.UTF_8))
+                    out.flush()
+                } ?: throw IllegalStateException("无法打开目标保存位置")
+                _bannerMessage.value = "已导出容器异常监控报告（含 ANR / OOM / 崩溃 / 卡死记录）"
+            } catch (e: Exception) {
+                _bannerMessage.value = "导出异常报告失败：${e.message}"
+            }
         }
     }
 

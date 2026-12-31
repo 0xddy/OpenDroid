@@ -33,6 +33,8 @@ import io.opendroid.instance.DeviceEnvironmentProfile
 import io.opendroid.instance.InstanceController
 import io.opendroid.instance.ResolvedDeviceEnvironment
 import io.opendroid.instance.SanitizedDiagnosticHostInfo
+import io.opendroid.instance.health.ContainerHealthSnapshot
+import io.opendroid.instance.health.ContainerIncident
 import io.opendroid.permission.PermissionPolicyManager
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
@@ -106,6 +108,7 @@ class OpenDroidRuntime(
     private val hardwareBroker: CompositeHardwareBroker
     private val hardwareBridgeServer: HardwareBridgeServer
     private val rootAuthorizer: RootAuthorizationCoordinator
+    val healthMonitor: ContainerHealthMonitor
 
     val controller: InstanceController
     val pendingRootApproval: StateFlow<PendingRootApproval?>
@@ -160,6 +163,17 @@ class OpenDroidRuntime(
             instancesDir = instancesDir,
         )
 
+        healthMonitor = ContainerHealthMonitor(
+            context = appContext,
+            controller = controller,
+            instancesDir = instancesDir,
+            scope = scope,
+            engineSummaryProvider = {
+                val caps = engine.capabilities()
+                "${caps.engineName} ${caps.engineVersion} (${caps.engineCommitShort})"
+            },
+        )
+
         hardwareBridgeServer = HardwareBridgeServer(
             broker = hardwareBroker,
             instancesDir = instancesDir,
@@ -205,6 +219,7 @@ class OpenDroidRuntime(
         scope.launch {
             controller.loadExistingInstances()
         }
+        healthMonitor.start()
         scope.launch {
             controller.observeAll().collect { list ->
                 val running = list.firstOrNull { it.isActive }
@@ -225,6 +240,31 @@ class OpenDroidRuntime(
     fun decideRootApproval(requestId: String, scope: io.opendroid.permission.RootGrantScope) {
         rootAuthorizer.decide(requestId, scope)
     }
+
+    fun observeHealth(instanceId: String): StateFlow<ContainerHealthSnapshot> =
+        healthMonitor.observeHealth(instanceId)
+
+    fun observeIncidents(instanceId: String): StateFlow<List<ContainerIncident>> =
+        healthMonitor.observeIncidents(instanceId)
+
+    fun recordUserInput(instanceId: String) {
+        healthMonitor.recordUserInput(instanceId)
+    }
+
+    fun onHostTrimMemory(level: Int) {
+        healthMonitor.onHostTrimMemory(level)
+    }
+
+    fun probeHealthNow(instanceId: String) {
+        healthMonitor.probeNow(instanceId)
+    }
+
+    fun clearIncidents(instanceId: String) {
+        healthMonitor.clearIncidents(instanceId)
+    }
+
+    fun buildHealthBugReportText(instanceId: String): String =
+        healthMonitor.buildBugReportText(instanceId)
 
     fun captureHostEnvironment(): ResolvedDeviceEnvironment = hostProfileReader.captureHostEnvironment()
 

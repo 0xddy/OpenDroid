@@ -1,0 +1,146 @@
+package io.opendroid.instance.health
+
+import java.io.File
+import java.nio.file.Files
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ContainerHealthMonitorTest {
+
+    @Test
+    fun parsesAnrTraceTombstoneDropboxMeminfoAndLogcatAccurately() {
+        val anrText = """
+            ----- pid 4512 at 2026-12-31 12:30:01.123 -----
+            Cmd line: com.example.heavyapp
+            Subject: Input dispatching timed out (Waiting because no window has focus)
+            "main" prio=5 tid=1 Blocked
+              at com.example.heavyapp.MainActivity.onClick(MainActivity.kt:42)
+              - waiting to lock <0x0a1b2c3d> held by thread 12
+        """.trimIndent()
+        val anr = GuestIncidentParsers.parseAnrTrace("od-1", "run-1", "anr_2026-12-31-12-30-01", anrText, 1000L)
+        assertEquals(IncidentKind.ANR, anr.kind)
+        assertEquals(IncidentSeverity.CRITICAL, anr.severity)
+        assertEquals("com.example.heavyapp", anr.processName)
+        assertTrue(anr.summary.contains("Input dispatching timed out"))
+        assertTrue(anr.details.contains("MainActivity.onClick"))
+
+        val halTombstone = """
+            pid: 981, tid: 995, name: Binder:981_2  >>> /vendor/bin/hw/android.hardware.sensors-service.multihal <<<
+            signal 11 (SIGSEGV), code 1 (SEGV_MAPERR), fault addr 0x0
+            Abort message: 'null pointer dereference'
+            backtrace:
+              #00 pc 0000000000012340  /vendor/bin/hw/android.hardware.sensors-service.multihal
+        """.trimIndent()
+        val halCrash = GuestIncidentParsers.parseTombstone("od-1", "run-1", "tombstone_01", halTombstone, 2000L)
+        assertEquals(IncidentKind.HAL_CRASH, halCrash.kind)
+        assertTrue(halCrash.processName.contains("android.hardware.sensors"))
+        assertTrue(halCrash.summary.contains("SIGSEGV"))
+        assertTrue(halCrash.details.contains("#00 pc"))
+
+        val watchdogDrop = """
+            Process: system_server
+            Subject: Blocked in monitor com.android.server.am.ActivityManagerService
+            Build: Xiaomi/dada/dada:13/AQ3A/1:user/release-keys
+        """.trimIndent()
+        val dropInc = GuestIncidentParsers.parseDropboxEntry("od-1", "run-1", "system_server_watchdog@1798691000.txt", watchdogDrop, 3000L)
+        assertNotNull(dropInc)
+        assertEquals(IncidentKind.SYSTEM_HANG, dropInc!!.kind)
+        assertEquals("system_server", dropInc.processName)
+
+        val memInfo = """
+            MemTotal:        8000000 kB
+            MemFree:          120000 kB
+            MemAvailable:     256000 kB
+        """.trimIndent()
+        val (availMb, totalMb) = GuestIncidentParsers.parseMemInfoMb(memInfo)
+        assertEquals(250L, availMb)
+        assertEquals(7812L, totalMb)
+
+        val pids = GuestIncidentParsers.parseCriticalPids(
+            "system_server=1024\nsurfaceflinger=512\nandroid.hardware.gnss-service=777\n",
+        )
+        assertEquals(mapOf("system_server" to 1024, "surfaceflinger" to 512, "android.hardware.gnss-service" to 777), pids)
+
+        val logLines = """
+            12-31 12:30:10.100  1024  1080 I am_anr  : [0,4512,com.example.heavyapp,8192,Input dispatching timed out]
+            12-31 12:30:11.200  1024  1080 E AndroidRuntime: java.lang.OutOfMemoryError: Failed to allocate a 67108880 byte allocation
+            12-31 12:30:12.300   500   500 I lowmemorykiller: Kill 'com.example.bg' (4999)
+        """.trimIndent()
+        val parsedLogs = GuestIncidentParsers.parseLogcatBugLines("od-1", "run-1", logLines, 4000L)
+        assertEquals(3, parsedLogs.size)
+        assertEquals(IncidentKind.ANR, parsedLogs[0].kind)
+        assertEquals(IncidentKind.OOM, parsedLogs[1].kind)
+        assertEquals(IncidentKind.OOM, parsedLogs[2].kind)
+    }
+
+    @Test
+    fun incidentStoreDeduplicatesCapsHistoryAndFormatsBugReport() {
+        val root = Files.createTempDirectory("od-health-store-test").toFile()
+        try {
+            val instId = "od-health1"
+            File(root, instId).mkdirs()
+            val store = ContainerIncidentStore(root, maxIncidentsPerInstance = 3)
+
+            val inc1 = ContainerIncident(
+                id = "inc-1",
+                instanceId = instId,
+                runId = "run-1",
+                kind = IncidentKind.ANR,
+                severity = IncidentSeverity.CRITICAL,
+                timestampMs = 1000L,
+                processName = "com.demo.app",
+                title = "ANR：com.demo.app",
+                summary = "Input dispatching timed out",
+                details = "main thread blocked",
+                source = "anr_trace:anr_01",
+                fingerprint = "fp-1",
+                guestMemAvailableMb = 640L,
+                hostMemAvailableMb = 2100L,
+            )
+            val (afterFirst, added1) = store.record(instId, inc1)
+            assertTrue(added1)
+            assertEquals(1, afterFirst.size)
+
+            // Duplicate fingerprint must be ignored
+            val (afterDup, addedDup) = store.record(instId, inc1.copy(id = "inc-dup"))
+            assertFalse(addedDup)
+            assertEquals(1, afterDup.size)
+
+            // Add 3 more distinct incidents -> capped at 3 newest
+            for (i in 2..4) {
+                store.record(
+                    instId,
+                    inc1.copy(id = "inc-$i", timestampMs = i * 1000L, fingerprint = "fp-$i", kind = IncidentKind.OOM),
+                )
+            }
+            val loaded = store.load(instId)
+            assertEquals(3, loaded.size)
+            assertEquals("inc-4", loaded.first().id)
+
+            val report = store.formatBugReport(
+                instanceId = instId,
+                snapshot = ContainerHealthSnapshot(
+                    instanceId = instId,
+                    level = HealthLevel.DEGRADED,
+                    guestMemAvailableMb = 150L,
+                    guestMemTotalMb = 4096L,
+                    totalIncidentCount = loaded.size,
+                    countsByKind = mapOf(IncidentKind.OOM to 3),
+                ),
+                incidents = loaded,
+                engineSummary = "Wayondroid 0.2.0",
+            )
+            assertTrue(report.contains("OpenDroid 容器健康监控与异常收集报告"))
+            assertTrue(report.contains("150 MB"))
+            assertTrue(report.contains("OOM"))
+
+            assertTrue(store.clear(instId).isEmpty())
+            assertTrue(store.load(instId).isEmpty())
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+}

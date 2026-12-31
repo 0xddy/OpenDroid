@@ -1,0 +1,696 @@
+package io.opendroid.runtime
+
+import android.app.ActivityManager
+import android.content.ComponentCallbacks2
+import android.content.Context
+import io.opendroid.engine.api.EngineErrorCode
+import io.opendroid.instance.InstanceController
+import io.opendroid.instance.InstanceState
+import io.opendroid.instance.InstanceStatus
+import io.opendroid.instance.health.ContainerHealthSnapshot
+import io.opendroid.instance.health.ContainerIncident
+import io.opendroid.instance.health.ContainerIncidentStore
+import io.opendroid.instance.health.GuestIncidentParsers
+import io.opendroid.instance.health.HealthLevel
+import io.opendroid.instance.health.IncidentKind
+import io.opendroid.instance.health.IncidentSeverity
+import java.io.File
+import java.io.RandomAccessFile
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.zip.GZIPInputStream
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+
+/**
+ * Host-side, zero-fingerprint container health & incident monitor.
+ *
+ * Monitors active containers strictly from the host without injecting any monitoring APK or
+ * agent process into the guest:
+ * 1. Host filesystem watcher on `rootless/data/{anr,tombstones,system/dropbox}` (zero exec overhead).
+ * 2. Direct 40-byte `shared/vinefb` header reader combined with host input timestamps for UI freeze detection.
+ * 3. Lightweight periodic guest heartbeat checking `/proc/meminfo`, critical service PID stability
+ *    (`system_server`, `surfaceflinger`, 5 AIDL HALs), and crash/OOM/ANR/watchdog logcat lines.
+ * 4. Lifecycle boot-hang / unexpected-exit capture and host `onTrimMemory` low-memory awareness.
+ */
+class ContainerHealthMonitor(
+    private val context: Context,
+    private val controller: InstanceController,
+    private val instancesDir: File,
+    private val scope: CoroutineScope,
+    private val engineSummaryProvider: () -> String,
+) {
+    private class RunWatchState(
+        val runId: String,
+        val runStartedAtMs: Long,
+    ) {
+        val seenFiles = ConcurrentHashMap<String, Pair<Long, Long>>()
+        var lastPids: Map<String, Int> = emptyMap()
+        var consecutiveTimeouts: Int = 0
+        var lastHeartbeatLatencyMs: Long? = null
+        var guestMemAvailMb: Long? = null
+        var guestMemTotalMb: Long? = null
+        var lastFrameCount: Long = 0L
+        var lastUserInputMs: Long = 0L
+        var frameCountAtInput: Long = -1L
+        var pendingInputFreezeCheck: Boolean = false
+        var uiFreezeSuspected: Boolean = false
+        var lastFreezeIncidentMs: Long = 0L
+        var lastOomIncidentMs: Long = 0L
+        var lastHostLowMemIncidentMs: Long = 0L
+        var bootHangReported: Boolean = false
+        var lastProcessExitReportedRun: Boolean = false
+    }
+
+    private val store = ContainerIncidentStore(instancesDir)
+    private val healthFlows = ConcurrentHashMap<String, MutableStateFlow<ContainerHealthSnapshot>>()
+    private val incidentFlows = ConcurrentHashMap<String, MutableStateFlow<List<ContainerIncident>>>()
+    private val runWatchStates = ConcurrentHashMap<String, RunWatchState>()
+    private val monitorJobs = ConcurrentHashMap<String, Job>()
+
+    @Volatile
+    private var hostLowMemoryFlag: Boolean = false
+
+    fun start() {
+        scope.launch(Dispatchers.IO) {
+            controller.observeAll().collect { list ->
+                val presentIds = list.map { it.instanceId }.toSet()
+                for (inst in list) {
+                    ensureLoaded(inst.instanceId)
+                    reconcileInstance(inst)
+                }
+                for (trackedId in monitorJobs.keys.toList()) {
+                    if (trackedId !in presentIds) {
+                        monitorJobs.remove(trackedId)?.cancel()
+                        runWatchStates.remove(trackedId)
+                    }
+                }
+            }
+        }
+    }
+
+    fun observeHealth(instanceId: String): StateFlow<ContainerHealthSnapshot> {
+        ensureLoaded(instanceId)
+        return healthFlowFor(instanceId).asStateFlow()
+    }
+
+    fun observeIncidents(instanceId: String): StateFlow<List<ContainerIncident>> {
+        ensureLoaded(instanceId)
+        return incidentFlowFor(instanceId).asStateFlow()
+    }
+
+    /** Called by host display/input dispatchers whenever user sends touch or key input to the guest. */
+    fun recordUserInput(instanceId: String) {
+        val watch = runWatchStates[instanceId] ?: return
+        val now = System.currentTimeMillis()
+        val currentFrames = readVinefbFrameCount(instanceId) ?: watch.lastFrameCount
+        watch.lastFrameCount = currentFrames
+        if (!watch.pendingInputFreezeCheck) {
+            watch.lastUserInputMs = now
+            watch.frameCountAtInput = currentFrames
+            watch.pendingInputFreezeCheck = true
+        }
+    }
+
+    /** Called from Application.onTrimMemory() to correlate host LMK pressure with container exits. */
+    fun onHostTrimMemory(level: Int) {
+        val (hostAvailMb, hostLow) = readHostMemory()
+        val criticalPressure = hostLow ||
+            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+            level == ComponentCallbacks2.TRIM_MEMORY_COMPLETE
+        hostLowMemoryFlag = criticalPressure
+        if (!criticalPressure) return
+
+        val now = System.currentTimeMillis()
+        for (state in controller.observeAll().value) {
+            if (!state.isActive) continue
+            val watch = runWatchStates[state.instanceId] ?: continue
+            if (now - watch.lastHostLowMemIncidentMs < HOST_LOW_MEM_COOLDOWN_MS) continue
+            watch.lastHostLowMemIncidentMs = now
+            recordIncident(
+                state.instanceId,
+                ContainerIncident(
+                    id = "inc-${UUID.randomUUID().toString().take(8)}",
+                    instanceId = state.instanceId,
+                    runId = state.activeRunId,
+                    kind = IncidentKind.HOST_LOW_MEMORY,
+                    severity = IncidentSeverity.WARNING,
+                    timestampMs = now,
+                    processName = "host:io.opendroid.app",
+                    title = "宿主内存压力告警（trimLevel=$level）",
+                    summary = "宿主可用内存仅 ${hostAvailMb ?: "-"} MB，系统 LMK 可能随时回收容器进程",
+                    details = "onTrimMemory(level=$level), hostAvailMb=$hostAvailMb, lowMemory=$hostLow, guestAvailMb=${watch.guestMemAvailMb}",
+                    source = "host_memory",
+                    fingerprint = GuestIncidentParsers.sha256Short("host_low_mem|${state.activeRunId}|${now / HOST_LOW_MEM_COOLDOWN_MS}"),
+                    guestMemAvailableMb = watch.guestMemAvailMb,
+                    hostMemAvailableMb = hostAvailMb,
+                ),
+            )
+            publishSnapshot(state, watch)
+        }
+    }
+
+    /** Triggers an immediate full scan (filesystem artifacts + guest heartbeat + vinefb check). */
+    fun probeNow(instanceId: String) {
+        scope.launch(Dispatchers.IO) {
+            val state = controller.observe(instanceId).value
+            val watch = runWatchStates[instanceId] ?: RunWatchState(
+                runId = state.activeRunId ?: "offline",
+                runStartedAtMs = System.currentTimeMillis() - 86_400_000L,
+            )
+            scanGuestArtifactDirs(instanceId, watch, scanHistoricalWindow = true)
+            if (state.isActive && state.bootCompleted) {
+                runGuestHeartbeat(state, watch)
+            }
+            publishSnapshot(state, watch)
+        }
+    }
+
+    fun clearIncidents(instanceId: String) {
+        scope.launch(Dispatchers.IO) {
+            val cleared = store.clear(instanceId)
+            incidentFlowFor(instanceId).value = cleared
+            val state = controller.observe(instanceId).value
+            publishSnapshot(state, runWatchStates[instanceId])
+        }
+    }
+
+    fun buildBugReportText(instanceId: String): String {
+        ensureLoaded(instanceId)
+        val snapshot = healthFlowFor(instanceId).value
+        val incidents = incidentFlowFor(instanceId).value
+        return store.formatBugReport(instanceId, snapshot, incidents, engineSummaryProvider())
+    }
+
+    private fun ensureLoaded(instanceId: String) {
+        if (!incidentFlows.containsKey(instanceId)) {
+            val loaded = store.load(instanceId)
+            incidentFlows.putIfAbsent(instanceId, MutableStateFlow(loaded))
+            healthFlowFor(instanceId)
+            val state = controller.observe(instanceId).value
+            publishSnapshot(state, runWatchStates[instanceId])
+        }
+    }
+
+    private fun reconcileInstance(state: InstanceState) {
+        val instanceId = state.instanceId
+        val runId = state.activeRunId
+        if (state.isActive && runId != null) {
+            val existing = runWatchStates[instanceId]
+            if (existing == null || existing.runId != runId) {
+                val created = RunWatchState(runId = runId, runStartedAtMs = state.bootTimings.startedAtMs.takeIf { it > 0L } ?: System.currentTimeMillis())
+                runWatchStates[instanceId] = created
+                monitorJobs.remove(instanceId)?.cancel()
+                monitorJobs[instanceId] = scope.launch(Dispatchers.IO) {
+                    monitorLoop(instanceId, created)
+                }
+            }
+            publishSnapshot(state, runWatchStates[instanceId])
+        } else {
+            val prevWatch = runWatchStates[instanceId]
+            monitorJobs.remove(instanceId)?.cancel()
+            if (state.status == InstanceStatus.ERROR && prevWatch != null && !prevWatch.lastProcessExitReportedRun) {
+                prevWatch.lastProcessExitReportedRun = true
+                scope.launch(Dispatchers.IO) {
+                    // Sweep any final tombstones / ANR traces written right before the container died.
+                    scanGuestArtifactDirs(instanceId, prevWatch, scanHistoricalWindow = false)
+                    val isBootTimeout = state.errorCode == EngineErrorCode.BOOT_TIMEOUT
+                    val (hostAvailMb, _) = readHostMemory()
+                    recordIncident(
+                        instanceId,
+                        ContainerIncident(
+                            id = "inc-${UUID.randomUUID().toString().take(8)}",
+                            instanceId = instanceId,
+                            runId = prevWatch.runId,
+                            kind = if (isBootTimeout) IncidentKind.BOOT_HANG else IncidentKind.PROCESS_EXIT,
+                            severity = IncidentSeverity.CRITICAL,
+                            timestampMs = System.currentTimeMillis(),
+                            processName = "container:${state.instanceId}",
+                            title = if (isBootTimeout) "容器启动超时卡死" else "容器异常退出（${state.errorCode ?: "ERROR"}）",
+                            summary = state.errorMessage ?: state.stageMessage,
+                            details = "status=${state.status}, failedStage=${state.lastFailedStage}, errorCode=${state.errorCode}, msg=${state.errorMessage}",
+                            source = "lifecycle_observer",
+                            fingerprint = GuestIncidentParsers.sha256Short("exit|${prevWatch.runId}|${state.errorCode}|${state.errorMessage}"),
+                            guestMemAvailableMb = prevWatch.guestMemAvailMb,
+                            hostMemAvailableMb = hostAvailMb,
+                        ),
+                    )
+                    publishSnapshot(controller.observe(instanceId).value, prevWatch)
+                }
+            }
+            runWatchStates.remove(instanceId)
+            publishSnapshot(state, null)
+        }
+    }
+
+    private suspend fun monitorLoop(instanceId: String, watch: RunWatchState) {
+        var tick = 0
+        var didInitialHeartbeat = false
+        while (scope.isActive) {
+            val state = controller.observe(instanceId).value
+            if (!state.isActive || state.activeRunId != watch.runId) break
+
+            val now = System.currentTimeMillis()
+
+            // 1. Check boot hang (BOOTING without bootCompleted beyond threshold).
+            if (!state.bootCompleted && !watch.bootHangReported && (now - watch.runStartedAtMs) >= BOOT_HANG_THRESHOLD_MS) {
+                watch.bootHangReported = true
+                val (hostAvailMb, _) = readHostMemory()
+                recordIncident(
+                    instanceId,
+                    ContainerIncident(
+                        id = "inc-${UUID.randomUUID().toString().take(8)}",
+                        instanceId = instanceId,
+                        runId = watch.runId,
+                        kind = IncidentKind.BOOT_HANG,
+                        severity = IncidentSeverity.WARNING,
+                        timestampMs = now,
+                        processName = "init/system_server",
+                        title = "容器启动缓慢或卡住（>${BOOT_HANG_THRESHOLD_MS / 1000}s）",
+                        summary = "启动耗时已达 ${(now - watch.runStartedAtMs) / 1000} 秒，当前阶段：${state.stageMessage}",
+                        details = "bootStage=${state.bootStage}, progress=${state.progress}, stageMessage=${state.stageMessage}",
+                        source = "boot_watchdog",
+                        fingerprint = GuestIncidentParsers.sha256Short("boot_hang|${watch.runId}"),
+                        hostMemAvailableMb = hostAvailMb,
+                    ),
+                )
+            }
+
+            // 2. Check UI freeze every 2 seconds via 40-byte vinefb header read (zero exec overhead).
+            checkUiFreeze(instanceId, state, watch, now)
+
+            // 3. Scan guest /data/anr, /data/tombstones, /data/system/dropbox every 4 seconds.
+            if (tick % 2 == 0) {
+                scanGuestArtifactDirs(instanceId, watch, scanHistoricalWindow = false)
+            }
+
+            // 4. Run lightweight guest heartbeat immediately after bootCompleted, then every 12 seconds.
+            if (state.bootCompleted && state.status != InstanceStatus.PAUSED && (!didInitialHeartbeat || tick % 6 == 0)) {
+                didInitialHeartbeat = true
+                runGuestHeartbeat(state, watch)
+            }
+
+            publishSnapshot(state, watch)
+            tick++
+            delay(FAST_TICK_MS)
+        }
+    }
+
+    private fun checkUiFreeze(
+        instanceId: String,
+        state: InstanceState,
+        watch: RunWatchState,
+        now: Long,
+    ) {
+        val frameCount = readVinefbFrameCount(instanceId) ?: return
+        watch.lastFrameCount = frameCount
+        if (!watch.pendingInputFreezeCheck) {
+            watch.uiFreezeSuspected = false
+            return
+        }
+        if (frameCount != watch.frameCountAtInput) {
+            // Guest produced a new frame after user input -> responsive!
+            watch.pendingInputFreezeCheck = false
+            watch.uiFreezeSuspected = false
+            return
+        }
+        if (state.status == InstanceStatus.RUNNING &&
+            (now - watch.lastUserInputMs) >= UI_FREEZE_THRESHOLD_MS
+        ) {
+            watch.uiFreezeSuspected = true
+            if (now - watch.lastFreezeIncidentMs >= UI_FREEZE_COOLDOWN_MS) {
+                watch.lastFreezeIncidentMs = now
+                val (hostAvailMb, _) = readHostMemory()
+                recordIncident(
+                    instanceId,
+                    ContainerIncident(
+                        id = "inc-${UUID.randomUUID().toString().take(8)}",
+                        instanceId = instanceId,
+                        runId = watch.runId,
+                        kind = IncidentKind.UI_FREEZE,
+                        severity = IncidentSeverity.CRITICAL,
+                        timestampMs = now,
+                        processName = "surfaceflinger/ui",
+                        title = "容器画面疑似卡死（输入无帧响应）",
+                        summary = "宿主输入后连续 ${(now - watch.lastUserInputMs) / 1000} 秒未产生新帧（frameCount=$frameCount）",
+                        details = "frameCountAtInput=${watch.frameCountAtInput}, currentFrameCount=$frameCount, " +
+                            "guestAvailMb=${watch.guestMemAvailMb}, hostAvailMb=$hostAvailMb, pids=${watch.lastPids}",
+                        source = "vinefb_watchdog",
+                        fingerprint = GuestIncidentParsers.sha256Short("ui_freeze|${watch.runId}|$frameCount|${now / UI_FREEZE_COOLDOWN_MS}"),
+                        guestMemAvailableMb = watch.guestMemAvailMb,
+                        hostMemAvailableMb = hostAvailMb,
+                    ),
+                )
+            }
+        }
+    }
+
+    private fun scanGuestArtifactDirs(
+        instanceId: String,
+        watch: RunWatchState,
+        scanHistoricalWindow: Boolean,
+    ) {
+        val guestDataDir = File(instancesDir, "$instanceId/rootless/data")
+        if (!guestDataDir.isDirectory) return
+        val minTimestampMs = if (scanHistoricalWindow) {
+            System.currentTimeMillis() - 86_400_000L
+        } else {
+            watch.runStartedAtMs - 10_000L
+        }
+        val (hostAvailMb, _) = readHostMemory()
+
+        // 1. /data/anr/
+        scanDir(File(guestDataDir, "anr"), watch, minTimestampMs) { file, text ->
+            val inc = GuestIncidentParsers.parseAnrTrace(
+                instanceId = instanceId,
+                runId = watch.runId,
+                fileName = file.name,
+                text = text,
+                timestampMs = file.lastModified().takeIf { it > 0L } ?: System.currentTimeMillis(),
+            ).copy(guestMemAvailableMb = watch.guestMemAvailMb, hostMemAvailableMb = hostAvailMb)
+            recordIncident(instanceId, inc)
+        }
+
+        // 2. /data/tombstones/
+        scanDir(File(guestDataDir, "tombstones"), watch, minTimestampMs) { file, text ->
+            if (file.name.endsWith(".pb")) return@scanDir
+            val inc = GuestIncidentParsers.parseTombstone(
+                instanceId = instanceId,
+                runId = watch.runId,
+                fileName = file.name,
+                text = text,
+                timestampMs = file.lastModified().takeIf { it > 0L } ?: System.currentTimeMillis(),
+            ).copy(guestMemAvailableMb = watch.guestMemAvailMb, hostMemAvailableMb = hostAvailMb)
+            recordIncident(instanceId, inc)
+        }
+
+        // 3. /data/system/dropbox/
+        scanDir(File(guestDataDir, "system/dropbox"), watch, minTimestampMs) { file, text ->
+            val inc = GuestIncidentParsers.parseDropboxEntry(
+                instanceId = instanceId,
+                runId = watch.runId,
+                fileName = file.name,
+                text = text,
+                timestampMs = file.lastModified().takeIf { it > 0L } ?: System.currentTimeMillis(),
+            )?.copy(guestMemAvailableMb = watch.guestMemAvailMb, hostMemAvailableMb = hostAvailMb)
+            if (inc != null) {
+                recordIncident(instanceId, inc)
+            }
+        }
+    }
+
+    private fun scanDir(
+        dir: File,
+        watch: RunWatchState,
+        minTimestampMs: Long,
+        onNewFile: (File, String) -> Unit,
+    ) {
+        if (!dir.isDirectory) return
+        val files = runCatching { dir.listFiles { f -> f.isFile && f.length() > 0L } }.getOrNull().orEmpty()
+        for (file in files.sortedByDescending { it.lastModified() }.take(30)) {
+            val mtime = file.lastModified()
+            if (mtime > 0L && mtime < minTimestampMs) continue
+            val sig = mtime to file.length()
+            val key = file.absolutePath
+            if (watch.seenFiles[key] == sig) continue
+            watch.seenFiles[key] = sig
+            val text = readTextBounded(file) ?: continue
+            if (text.isNotBlank()) {
+                runCatching { onNewFile(file, text) }
+            }
+        }
+    }
+
+    private suspend fun runGuestHeartbeat(state: InstanceState, watch: RunWatchState) {
+        val instanceId = state.instanceId
+        val startNs = System.nanoTime()
+        val res = runCatching {
+            controller.execInGuest(
+                instanceId = instanceId,
+                argv = listOf("/system/bin/sh", "-c", HEARTBEAT_SHELL_CMD),
+                timeoutMs = HEARTBEAT_TIMEOUT_MS,
+            )
+        }.getOrNull()
+        val elapsedMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(0L)
+        val now = System.currentTimeMillis()
+        val (hostAvailMb, _) = readHostMemory()
+
+        if (res == null || res.exitCode != 0) {
+            watch.consecutiveTimeouts++
+            if (watch.consecutiveTimeouts >= 2) {
+                recordIncident(
+                    instanceId,
+                    ContainerIncident(
+                        id = "inc-${UUID.randomUUID().toString().take(8)}",
+                        instanceId = instanceId,
+                        runId = watch.runId,
+                        kind = IncidentKind.SYSTEM_HANG,
+                        severity = IncidentSeverity.CRITICAL,
+                        timestampMs = now,
+                        processName = "guest_system",
+                        title = "容器心跳连续失联（疑似死锁/假死）",
+                        summary = "连续 ${watch.consecutiveTimeouts} 次探针超时或失败（耗时 ${elapsedMs}ms，err=${res?.error ?: "exception"}）",
+                        details = "exit=${res?.exitCode}, error=${res?.error}, lastPids=${watch.lastPids}, lastFrameCount=${watch.lastFrameCount}",
+                        source = "heartbeat",
+                        fingerprint = GuestIncidentParsers.sha256Short("hang|${watch.runId}|${now / 60_000L}"),
+                        guestMemAvailableMb = watch.guestMemAvailMb,
+                        hostMemAvailableMb = hostAvailMb,
+                    ),
+                )
+            }
+            return
+        }
+
+        watch.consecutiveTimeouts = 0
+        watch.lastHeartbeatLatencyMs = elapsedMs
+
+        val body = res.output
+        val memSection = extractSection(body, "===MEM===", "===PIDS===")
+        val pidSection = extractSection(body, "===PIDS===", "===LOGS===")
+        val logSection = extractSection(body, "===LOGS===", null)
+
+        val (availMb, totalMb) = GuestIncidentParsers.parseMemInfoMb(memSection)
+        watch.guestMemAvailMb = availMb
+        watch.guestMemTotalMb = totalMb
+
+        // Detect low guest memory / imminent OOM.
+        if (availMb != null && availMb < GUEST_LOW_MEM_MB && (now - watch.lastOomIncidentMs) >= OOM_COOLDOWN_MS) {
+            watch.lastOomIncidentMs = now
+            recordIncident(
+                instanceId,
+                ContainerIncident(
+                    id = "inc-${UUID.randomUUID().toString().take(8)}",
+                    instanceId = instanceId,
+                    runId = watch.runId,
+                    kind = IncidentKind.OOM,
+                    severity = if (availMb < 100L) IncidentSeverity.CRITICAL else IncidentSeverity.WARNING,
+                    timestampMs = now,
+                    processName = "guest_memory",
+                    title = "容器可用内存过低（${availMb} MB）",
+                    summary = "容器可用内存仅 ${availMb} MB / ${totalMb ?: "-"} MB，存在 OOM/LMK 强杀风险",
+                    details = memSection.trim(),
+                    source = "heartbeat_meminfo",
+                    fingerprint = GuestIncidentParsers.sha256Short("lowmem|${watch.runId}|${now / OOM_COOLDOWN_MS}"),
+                    guestMemAvailableMb = availMb,
+                    hostMemAvailableMb = hostAvailMb,
+                ),
+            )
+        }
+
+        // Detect critical service or HAL crashes/restarts via PID mutations.
+        val currentPids = GuestIncidentParsers.parseCriticalPids(pidSection)
+        val prevPids = watch.lastPids
+        if (prevPids.isNotEmpty() && currentPids.isNotEmpty()) {
+            for ((svc, oldPid) in prevPids) {
+                val newPid = currentPids[svc]
+                if (newPid == null || newPid != oldPid) {
+                    val isHal = svc.startsWith("android.hardware.")
+                    recordIncident(
+                        instanceId,
+                        ContainerIncident(
+                            id = "inc-${UUID.randomUUID().toString().take(8)}",
+                            instanceId = instanceId,
+                            runId = watch.runId,
+                            kind = if (isHal) IncidentKind.HAL_CRASH else IncidentKind.PROCESS_EXIT,
+                            severity = IncidentSeverity.CRITICAL,
+                            timestampMs = now,
+                            processName = svc,
+                            title = if (newPid == null) "核心服务消失：$svc" else "核心服务异常重启：$svc",
+                            summary = if (newPid == null) {
+                                "$svc（原 PID=$oldPid）在运行期间意外退出"
+                            } else {
+                                "$svc 发生崩溃重启（PID $oldPid → $newPid）"
+                            },
+                            details = "service=$svc, oldPid=$oldPid, newPid=${newPid ?: "missing"}, guestAvailMb=$availMb, hostAvailMb=$hostAvailMb",
+                            source = "pid_watchdog",
+                            fingerprint = GuestIncidentParsers.sha256Short("pid|$svc|$oldPid|${newPid ?: -1}"),
+                            guestMemAvailableMb = availMb,
+                            hostMemAvailableMb = hostAvailMb,
+                        ),
+                    )
+                }
+            }
+        }
+        if (currentPids.isNotEmpty()) {
+            watch.lastPids = currentPids
+        }
+
+        // Parse recent crash/OOM/ANR/watchdog logcat lines.
+        val logIncidents = GuestIncidentParsers.parseLogcatBugLines(
+            instanceId = instanceId,
+            runId = watch.runId,
+            logSection = logSection,
+            timestampMs = now,
+        )
+        for (inc in logIncidents) {
+            recordIncident(
+                instanceId,
+                inc.copy(guestMemAvailableMb = availMb, hostMemAvailableMb = hostAvailMb),
+            )
+        }
+    }
+
+    private fun recordIncident(instanceId: String, incident: ContainerIncident) {
+        val (updated, _) = store.record(instanceId, incident)
+        incidentFlowFor(instanceId).value = updated
+    }
+
+    private fun publishSnapshot(state: InstanceState, watch: RunWatchState?) {
+        val incidents = incidentFlowFor(state.instanceId).value
+        val counts = incidents.groupingBy { it.kind }.eachCount()
+        val (hostAvailMb, hostLow) = readHostMemory()
+        val currentRunCrit = state.activeRunId?.let { runId ->
+            incidents.firstOrNull { it.runId == runId && it.severity == IncidentSeverity.CRITICAL }
+        }
+
+        val level = when {
+            !state.isActive -> HealthLevel.IDLE
+            watch != null && (watch.consecutiveTimeouts >= 2 || watch.uiFreezeSuspected) -> HealthLevel.UNRESPONSIVE
+            currentRunCrit != null || hostLow || hostLowMemoryFlag -> HealthLevel.DEGRADED
+            watch != null && ((watch.guestMemAvailMb ?: Long.MAX_VALUE) < GUEST_LOW_MEM_MB || watch.consecutiveTimeouts == 1) -> HealthLevel.WARNING
+            else -> HealthLevel.HEALTHY
+        }
+
+        val summary = when (level) {
+            HealthLevel.IDLE -> if (incidents.isEmpty()) "未运行 · 暂无历史异常" else "未运行 · 已记录 ${incidents.size} 条历史异常"
+            HealthLevel.UNRESPONSIVE -> if (watch?.uiFreezeSuspected == true) "检测到画面输入无响应（疑似卡死）" else "容器心跳失联（疑似死锁/假死）"
+            HealthLevel.DEGRADED -> currentRunCrit?.title ?: "宿主内存紧张（存在 OOM 风险）"
+            HealthLevel.WARNING -> "内存偏低或探针响应偏慢"
+            HealthLevel.HEALTHY -> "运行健康 · 实时监控 ANR / OOM / 崩溃 / 卡死"
+        }
+
+        healthFlowFor(state.instanceId).value = ContainerHealthSnapshot(
+            instanceId = state.instanceId,
+            level = level,
+            monitoringActive = state.isActive,
+            lastProbeAtMs = System.currentTimeMillis(),
+            lastHeartbeatLatencyMs = watch?.lastHeartbeatLatencyMs,
+            consecutiveHeartbeatTimeouts = watch?.consecutiveTimeouts ?: 0,
+            guestMemAvailableMb = watch?.guestMemAvailMb,
+            guestMemTotalMb = watch?.guestMemTotalMb,
+            hostMemAvailableMb = hostAvailMb,
+            hostLowMemory = hostLow || hostLowMemoryFlag,
+            lastFrameCount = watch?.lastFrameCount ?: 0L,
+            uiFreezeSuspected = watch?.uiFreezeSuspected == true,
+            criticalServicePids = watch?.lastPids.orEmpty(),
+            totalIncidentCount = incidents.size,
+            countsByKind = counts,
+            latestCriticalIncident = currentRunCrit,
+            statusSummary = summary,
+        )
+    }
+
+    private fun readVinefbFrameCount(instanceId: String): Long? {
+        val fb = File(instancesDir, "$instanceId/shared/vinefb")
+        if (!fb.isFile || fb.length() < 40L) return null
+        return runCatching {
+            RandomAccessFile(fb, "r").use { raf ->
+                val buf = ByteArray(40)
+                if (raf.read(buf) < 40) return null
+                val bb = ByteBuffer.wrap(buf).order(ByteOrder.LITTLE_ENDIAN)
+                val magic = bb.getInt(0)
+                if (magic != VINEFB_MAGIC) return null
+                bb.getInt(36).toLong() and 0xFFFF_FFFFL
+            }
+        }.getOrNull()
+    }
+
+    private fun readTextBounded(file: File): String? = runCatching {
+        val rawStream = if (file.name.endsWith(".gz", ignoreCase = true)) {
+            GZIPInputStream(file.inputStream().buffered())
+        } else {
+            file.inputStream().buffered()
+        }
+        rawStream.use { input ->
+            val buf = ByteArray(MAX_READ_BYTES)
+            var total = 0
+            while (total < buf.size) {
+                val n = input.read(buf, total, buf.size - total)
+                if (n <= 0) break
+                total += n
+            }
+            String(buf, 0, total, Charsets.UTF_8)
+        }
+    }.getOrNull()
+
+    private fun readHostMemory(): Pair<Long?, Boolean> {
+        val am = runCatching { context.getSystemService(ActivityManager::class.java) }.getOrNull()
+            ?: return null to false
+        val info = ActivityManager.MemoryInfo()
+        runCatching { am.getMemoryInfo(info) }.getOrNull() ?: return null to false
+        return (info.availMem / (1024L * 1024L)) to info.lowMemory
+    }
+
+    private fun extractSection(text: String, startMarker: String, endMarker: String?): String {
+        val startIdx = text.indexOf(startMarker)
+        if (startIdx < 0) return ""
+        val afterStart = startIdx + startMarker.length
+        val endIdx = if (endMarker != null) text.indexOf(endMarker, afterStart) else -1
+        return if (endIdx > afterStart) text.substring(afterStart, endIdx) else text.substring(afterStart)
+    }
+
+    private fun healthFlowFor(instanceId: String): MutableStateFlow<ContainerHealthSnapshot> =
+        healthFlows.computeIfAbsent(instanceId) { MutableStateFlow(ContainerHealthSnapshot(instanceId = instanceId)) }
+
+    private fun incidentFlowFor(instanceId: String): MutableStateFlow<List<ContainerIncident>> =
+        incidentFlows.computeIfAbsent(instanceId) { MutableStateFlow(emptyList()) }
+
+    companion object {
+        private const val VINEFB_MAGIC = 0x31424656 // "VFB1"
+        private const val MAX_READ_BYTES = 64 * 1024
+        private const val FAST_TICK_MS = 2_000L
+        private const val HEARTBEAT_TIMEOUT_MS = 5_000L
+        private const val UI_FREEZE_THRESHOLD_MS = 8_000L
+        private const val UI_FREEZE_COOLDOWN_MS = 30_000L
+        private const val BOOT_HANG_THRESHOLD_MS = 90_000L
+        private const val GUEST_LOW_MEM_MB = 180L
+        private const val OOM_COOLDOWN_MS = 60_000L
+        private const val HOST_LOW_MEM_COOLDOWN_MS = 60_000L
+
+        private const val HEARTBEAT_SHELL_CMD =
+            "echo '===MEM==='; head -n 5 /proc/meminfo 2>/dev/null; " +
+                "echo '===PIDS==='; " +
+                "for p in system_server surfaceflinger " +
+                "android.hardware.sensors-service.multihal " +
+                "android.hardware.camera.provider-service " +
+                "android.hardware.gnss-service " +
+                "android.hardware.health-service " +
+                "android.hardware.vibrator-service; do " +
+                "pid=\$(pidof \"\$p\" 2>/dev/null | cut -d' ' -f1); " +
+                "[ -n \"\$pid\" ] && echo \"\$p=\$pid\"; " +
+                "done; " +
+                "echo '===LOGS==='; " +
+                "logcat -d -b crash,events -t 35 2>/dev/null | " +
+                "grep -iE 'am_anr|am_low_memory|lowmemorykiller|OutOfMemoryError|FATAL EXCEPTION|Fatal signal|WATCHDOG KILLING' | tail -n 12; " +
+                "true"
+    }
+}

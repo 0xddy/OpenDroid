@@ -30,6 +30,13 @@ class OpenDroidApplication : Application() {
         serviceRetryTrigger.tryEmit(Unit)
     }
 
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (::runtime.isInitialized) {
+            runtime.onHostTrimMemory(level)
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         val instancesDir = File(filesDir, "instances").apply { mkdirs() }
