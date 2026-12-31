@@ -223,7 +223,7 @@ internal fun InstanceDetailScreen(
                         ExpressiveSelectRow(
                             icon = OpenDroidIcons.PackageZip,
                             title = entry.file.name,
-                            subtitle = "${formatBytes(entry.file.length())} · ${entry.summary.apkCount} APK",
+                            subtitle = "${entry.file.length().formatBytes()} · ${entry.summary.apkCount} APK",
                             selected = selected,
                             onClick = {
                                 showGappsPicker = false
@@ -285,7 +285,7 @@ internal fun InstanceDetailScreen(
                             ExpressiveToggleRow(
                                 icon = OpenDroidIcons.InstallApk,
                                 title = apk.name,
-                                subtitle = formatBytes(apk.length()),
+                                subtitle = apk.length().formatBytes(),
                                 checked = checked,
                                 onCheckedChange = { isChecked ->
                                     val next = if (isChecked) {
@@ -304,7 +304,7 @@ internal fun InstanceDetailScreen(
     }
 
     if (showDeleteConfirm) {
-        val estimateLabel = deleteEstimateBytes?.let(::formatBytes) ?: "计算中…"
+        val estimateLabel = deleteEstimateBytes?.formatBytes() ?: "计算中…"
         AlertDialog(
             onDismissRequest = { showDeleteConfirm = false },
             shape = RoundedCornerShape(28.dp),
@@ -640,13 +640,13 @@ private fun SystemAndEnvTab(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text(
-                        "${formatBytes(gappsDownload.downloadedBytes)} / ${formatBytes(gappsDownload.totalBytes)}",
+                        "${gappsDownload.downloadedBytes.formatBytes()} / ${gappsDownload.totalBytes.formatBytes()}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     if (gappsDownload.bytesPerSecond > 0L) {
                         Text(
-                            "${formatBytes(gappsDownload.bytesPerSecond)}/s",
+                            "${gappsDownload.bytesPerSecond.formatBytes()}/s",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -685,7 +685,7 @@ private fun SystemAndEnvTab(
         }
         tile {
             val gmsSub = when {
-                hasGmsInRootfs || bundledGms != null || addons.gappsArchivePath.isNotBlank() -> "Play 商店与服务"
+                hasGmsInRootfs || bundledGms != null || addons.gappsArchivePath.isNotBlank() -> "Google 核心三件套"
                 else -> "请导入匹配版本的 GApps 压缩包"
             }
             ExpressiveToggleRow(
@@ -949,7 +949,7 @@ private fun AppsManagementTab(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(apk.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(formatBytes(apk.length()), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(apk.length().formatBytes(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         FilledTonalButton(
                             onClick = { vm.installLocalApk(instanceId, apk, launchAfterInstall = true) { onOpenDisplay() } },
@@ -1074,7 +1074,7 @@ private fun HardwareShareTab(
             ExpressiveToggleRow(
                 icon = OpenDroidIcons.BridgeLocation,
                 title = "定位",
-                subtitle = formatChannelTelemetry(hwMetrics[BridgeChannel.LOCATION], state.hardwareShares.location),
+                subtitle = hwMetrics[BridgeChannel.LOCATION].telemetryLabel(state.hardwareShares.location),
                 checked = state.hardwareShares.location,
                 onCheckedChange = { enabled ->
                     if (enabled && !vm.hasAnyLocationPermission()) {
@@ -1109,7 +1109,7 @@ private fun HardwareShareTab(
             ExpressiveToggleRow(
                 icon = OpenDroidIcons.BridgeCamera,
                 title = "相机",
-                subtitle = formatChannelTelemetry(hwMetrics[BridgeChannel.CAMERA], state.hardwareShares.camera),
+                subtitle = hwMetrics[BridgeChannel.CAMERA].telemetryLabel(state.hardwareShares.camera),
                 checked = state.hardwareShares.camera,
                 onCheckedChange = { enabled ->
                     if (enabled && !vm.hasPermissions(arrayOf(Manifest.permission.CAMERA))) {
@@ -1124,7 +1124,7 @@ private fun HardwareShareTab(
             ExpressiveToggleRow(
                 icon = OpenDroidIcons.BridgeMic,
                 title = "麦克风",
-                subtitle = formatChannelTelemetry(hwMetrics[BridgeChannel.AUDIO_INPUT], state.hardwareShares.microphone),
+                subtitle = hwMetrics[BridgeChannel.AUDIO_INPUT].telemetryLabel(state.hardwareShares.microphone),
                 checked = state.hardwareShares.microphone,
                 onCheckedChange = { enabled ->
                     if (enabled && !vm.hasPermissions(arrayOf(Manifest.permission.RECORD_AUDIO))) {

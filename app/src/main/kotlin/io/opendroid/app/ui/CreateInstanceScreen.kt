@@ -64,6 +64,8 @@ import io.opendroid.app.OpenDroidViewModel
 import io.opendroid.app.SelectedRomSource
 import io.opendroid.app.VmVersionCatalog
 import io.opendroid.app.VromPreviewState
+import io.opendroid.app.resolveRom
+import io.opendroid.app.supportsPageSize
 import io.opendroid.app.ui.icons.OpenDroidIcons
 import io.opendroid.app.ui.theme.OpenDroidSemantics
 import io.opendroid.image.BuiltInRomCatalog
@@ -96,11 +98,13 @@ internal fun CreateInstanceScreen(
     val banner by vm.bannerMessage.collectAsStateWithLifecycle()
     val bundledAddons = vm.bundledAddons
 
-    val versionChoices = remember(localVromEntries, builtInRoms, bundledAddons) {
+    val pickedManifest = (vromPreview as? VromPreviewState.Valid)?.inspection?.manifest
+    val versionChoices = remember(localVromEntries, builtInRoms, bundledAddons, pickedManifest) {
         VmVersionCatalog.buildChoices(
             localVroms = localVromEntries,
             builtInRoms = builtInRoms,
             bundledGmsApiLevels = bundledAddons.gappsByApi.keys,
+            pickedManifest = pickedManifest,
         )
     }
 
@@ -124,9 +128,9 @@ internal fun CreateInstanceScreen(
     var ramMb by rememberSaveable { mutableIntStateOf(2048.coerceIn(minRamMb, hostMaxRamMb)) }
 
     // Step 3: ROM selection
-    var selectedLocalPath by rememberSaveable { mutableStateOf(initialLocalVromPath.orEmpty()) }
+    var selectedLocalPath by rememberSaveable { mutableStateOf("") }
     var selectedBuiltInId by rememberSaveable { mutableStateOf("") }
-    var usePickedPreview by rememberSaveable { mutableStateOf(false) }
+    var usePickedPreview by rememberSaveable { mutableStateOf(!initialLocalVromPath.isNullOrBlank()) }
 
     // Step 4: Initial services
     var gmsEnabled by rememberSaveable { mutableStateOf(false) }
@@ -180,11 +184,9 @@ internal fun CreateInstanceScreen(
 
     // Sync picked local .vrom preview into selectedApiLevel and default name.
     LaunchedEffect(vromPreview) {
+        if (!usePickedPreview) return@LaunchedEffect
         val valid = vromPreview as? VromPreviewState.Valid ?: return@LaunchedEffect
         selectedApiLevel = valid.inspection.manifest.apiLevel
-        if (selectedLocalPath.isNotBlank()) {
-            usePickedPreview = false
-        }
         if (!customNameEdited) {
             instanceName = valid.inspection.manifest.displayName.ifBlank {
                 "Android ${valid.inspection.manifest.androidVersion}"
@@ -194,27 +196,6 @@ internal fun CreateInstanceScreen(
 
     val currentVersionChoice = versionChoices.firstOrNull { it.apiLevel == selectedApiLevel }
         ?: versionChoices.first()
-
-    // Ensure Step 3 always preselects a valid ROM when entering or changing Android version.
-    LaunchedEffect(currentVersionChoice, compat.pageSizeBytes) {
-        val validPicked = (vromPreview as? VromPreviewState.Valid)
-            ?.takeIf { usePickedPreview && it.inspection.manifest.apiLevel == currentVersionChoice.apiLevel }
-        if (validPicked != null) return@LaunchedEffect
-
-        val localMatch = currentVersionChoice.readyLocalRoms
-            .firstOrNull { it.file.absolutePath == selectedLocalPath && it.supportsPageSize(compat.pageSizeBytes) }
-        val builtInMatch = currentVersionChoice.builtInRoms
-            .firstOrNull { it.spec.id == selectedBuiltInId && compat.pageSizeBytes in it.spec.pageSizes }
-        if (localMatch == null && builtInMatch == null) {
-            val autoLocal = currentVersionChoice.readyLocalRoms.firstOrNull { it.supportsPageSize(compat.pageSizeBytes) }
-            val autoBuiltIn = currentVersionChoice.builtInRoms.firstOrNull {
-                it.isReadyLocally && compat.pageSizeBytes in it.spec.pageSizes
-            } ?: currentVersionChoice.builtInRoms.firstOrNull { compat.pageSizeBytes in it.spec.pageSizes }
-            selectedLocalPath = autoLocal?.file?.absolutePath.orEmpty()
-            selectedBuiltInId = if (autoLocal == null) autoBuiltIn?.spec?.id.orEmpty() else ""
-            usePickedPreview = false
-        }
-    }
 
     fun selectVersion(choice: AndroidVersionChoice) {
         if (!choice.isCompatibleWithHost(compat.pageSizeBytes)) return
@@ -231,20 +212,9 @@ internal fun CreateInstanceScreen(
         }
     }
 
-    val pickedPreviewForVersion = (vromPreview as? VromPreviewState.Valid)
-        ?.takeIf { it.inspection.manifest.apiLevel == currentVersionChoice.apiLevel }
-
-    val activeRomSource: SelectedRomSource? = when {
-        usePickedPreview && pickedPreviewForVersion != null -> SelectedRomSource.PickedPreview(pickedPreviewForVersion)
-        selectedLocalPath.isNotBlank() -> currentVersionChoice.readyLocalRoms
-            .firstOrNull { it.file.absolutePath == selectedLocalPath && it.supportsPageSize(compat.pageSizeBytes) }
-            ?.let(SelectedRomSource::LocalFile)
-        selectedBuiltInId.isNotBlank() -> currentVersionChoice.builtInRoms
-            .firstOrNull { it.spec.id == selectedBuiltInId && compat.pageSizeBytes in it.spec.pageSizes }
-            ?.let(SelectedRomSource::BuiltInCatalogRom)
-        else -> null
-    }
-
+    val activeRomSource = currentVersionChoice.resolveRom(
+        compat.pageSizeBytes, selectedLocalPath, selectedBuiltInId, usePickedPreview, vromPreview,
+    )
     val activeRomIncludesGms = when (activeRomSource) {
         is SelectedRomSource.LocalFile -> activeRomSource.entry.includesGapps
         is SelectedRomSource.BuiltInCatalogRom -> activeRomSource.status.spec.includesGoogleServices
@@ -407,17 +377,15 @@ internal fun CreateInstanceScreen(
                 STEP_ROM -> StepRomSelection(
                     versionChoice = currentVersionChoice,
                     hostPageSize = compat.pageSizeBytes,
-                    selectedLocalPath = selectedLocalPath,
-                    selectedBuiltInId = selectedBuiltInId,
-                    usePickedPreview = usePickedPreview,
-                    vromPreview = vromPreview,
+                    selectedSource = activeRomSource,
+                    vromPreview = vromPreview.takeIf { usePickedPreview },
                     compatOk = compat.isCompatible,
                     busy = busy,
                     onSelectLocal = { entry ->
                         selectedLocalPath = entry.file.absolutePath
                         selectedBuiltInId = ""
                         usePickedPreview = false
-                        if (!customNameEdited) instanceName = entry.displayName
+                        if (!customNameEdited) instanceName = entry.file.nameWithoutExtension
                     },
                     onSelectBuiltIn = { status ->
                         selectedBuiltInId = status.spec.id
@@ -583,9 +551,7 @@ private fun StepAndroidVersion(
 private fun StepRomSelection(
     versionChoice: AndroidVersionChoice,
     hostPageSize: Int,
-    selectedLocalPath: String,
-    selectedBuiltInId: String,
-    usePickedPreview: Boolean,
+    selectedSource: SelectedRomSource?,
     vromPreview: VromPreviewState?,
     compatOk: Boolean,
     busy: Boolean,
@@ -600,7 +566,7 @@ private fun StepRomSelection(
         for (entry in versionChoice.readyLocalRoms) {
             tile {
                 val compatible = entry.supportsPageSize(hostPageSize)
-                val selected = !usePickedPreview && selectedLocalPath == entry.file.absolutePath
+                val selected = (selectedSource as? SelectedRomSource.LocalFile)?.entry == entry
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -617,8 +583,14 @@ private fun StepRomSelection(
                     )
                     Spacer(Modifier.width(16.dp))
                     Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                        val vromTitle = entry.file.nameWithoutExtension
+                        val localSubtitle = if (entry.displayName != vromTitle) {
+                            "${entry.displayName} · ${entry.file.length().formatBytes()}"
+                        } else {
+                            entry.file.length().formatBytes()
+                        }
                         Text(
-                            text = entry.displayName,
+                            text = vromTitle,
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                             color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
@@ -626,7 +598,7 @@ private fun StepRomSelection(
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = "${pageLabel(entry.pageSizes)} · ${formatBytes(entry.file.length())} · ${entry.file.name}",
+                            text = localSubtitle,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -638,7 +610,7 @@ private fun StepRomSelection(
                         color = if (compatible) semantics.runningContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
                     ) {
                         Text(
-                            text = if (compatible) "已就绪" else "仅 ${entry.pageSizes.first() / 1024} KB 页",
+                            text = if (compatible) "已就绪" else entry.pageSizes.pageMismatchLabel(),
                             style = MaterialTheme.typography.labelSmall,
                             color = if (compatible) semantics.running else MaterialTheme.colorScheme.onSurfaceVariant,
                             fontWeight = FontWeight.SemiBold,
@@ -655,8 +627,8 @@ private fun StepRomSelection(
 
         for (entry in versionChoice.builtInRoms) {
             tile {
-                val compatible = hostPageSize in entry.spec.pageSizes
-                val selected = !usePickedPreview && selectedLocalPath.isBlank() && selectedBuiltInId == entry.spec.id
+                val compatible = entry.supportsPageSize(hostPageSize)
+                val selected = (selectedSource as? SelectedRomSource.BuiltInCatalogRom)?.status == entry
                 BuiltInRomTile(
                     entry = entry,
                     compatible = compatible,
@@ -667,19 +639,19 @@ private fun StepRomSelection(
         }
 
         tile {
-            val validPicked = (vromPreview as? VromPreviewState.Valid)?.takeIf { usePickedPreview }
+            val validPicked = (selectedSource as? SelectedRomSource.PickedPreview)?.preview
             ExpressiveActionRow(
                 icon = OpenDroidIcons.LocalFile,
                 title = "从本地选择 .vrom",
                 subtitle = validPicked?.inspection?.fileName
-                    ?: "导入 Android ${versionChoice.androidVersion} · ${hostPageSize / 1024} KB 页镜像",
+                    ?: "导入 Android ${versionChoice.androidVersion} 镜像",
                 enabled = compatOk && !busy,
                 onClick = onPickLocalVrom,
             )
         }
     }
 
-    if (usePickedPreview && vromPreview != null) {
+    if (vromPreview != null) {
         CompactLocalPreviewStatus(preview = vromPreview)
     }
 }
@@ -708,13 +680,13 @@ private fun StepInitialServices(
     ExpressiveTileGroup {
         tile {
             val gmsSub = when {
-                romIncludesGms || bundledGms != null -> "Google Play 商店 · Play 服务 · GSF"
+                romIncludesGms || bundledGms != null -> "Google 核心三件套"
                 hasLocalGapps -> "使用本地 GApps 包"
                 else -> "需导入 API $apiLevel 本地 GApps 包"
             }
             ExpressiveToggleRow(
                 icon = OpenDroidIcons.GooglePlay,
-                title = "Google 商店与服务",
+                title = "Google 服务",
                 subtitle = gmsSub,
                 checked = gmsEnabled && gmsAvailable,
                 enabled = gmsAvailable,
@@ -782,11 +754,11 @@ private fun AndroidVersionRow(
     val semantics = OpenDroidSemantics.current
     val compatible = choice.isCompatibleWithHost(hostPageSize)
     val readyLocalCount = choice.readyLocalRoms.count { it.supportsPageSize(hostPageSize) }
-    val readyBuiltInCount = choice.builtInRoms.count { it.isReadyLocally && hostPageSize in it.spec.pageSizes }
+    val readyBuiltInCount = choice.builtInRoms.count { it.isReadyLocally && it.supportsPageSize(hostPageSize) }
     val statusText = when {
         !compatible -> "仅 4 KB 页"
         readyLocalCount > 0 || readyBuiltInCount > 0 -> "已就绪"
-        choice.builtInRoms.any { hostPageSize in it.spec.pageSizes } -> "可下载"
+        choice.builtInRoms.any { it.supportsPageSize(hostPageSize) } -> "可下载"
         else -> "本地导入"
     }
     val isReady = compatible && (readyLocalCount > 0 || readyBuiltInCount > 0)
@@ -1027,13 +999,13 @@ private fun RomDownloadProgressCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
-                    "${formatBytes(downloadedBytes)} / ${formatBytes(totalBytes)}",
+                    "${downloadedBytes.formatBytes()} / ${totalBytes.formatBytes()}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 if (bytesPerSecond > 0L) {
                     Text(
-                        "${formatBytes(bytesPerSecond)}/s",
+                        "${bytesPerSecond.formatBytes()}/s",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -1232,7 +1204,6 @@ internal fun buildRamPresetStops(minRamMb: Int, maxRamMb: Int): List<Int> {
     return stops.distinct()
 }
 
-private fun pageLabel(sizes: List<Int>) = sizes.sorted().joinToString("·") { "${it / 1024}K" }
 
 @Composable
 private fun BuiltInRomTile(
@@ -1259,7 +1230,7 @@ private fun BuiltInRomTile(
         Spacer(Modifier.width(16.dp))
         Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
             Text(
-                text = entry.spec.title,
+                text = entry.spec.fileName.removeSuffix(".vrom"),
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                 color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
@@ -1267,7 +1238,7 @@ private fun BuiltInRomTile(
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                text = "${pageLabel(entry.spec.pageSizes)} · ${entry.spec.subtitle}",
+                text = entry.spec.subtitle,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
@@ -1280,9 +1251,9 @@ private fun BuiltInRomTile(
         ) {
             Text(
                 text = when {
-                    !compatible -> "仅 ${entry.spec.pageSizes.first() / 1024} KB 页"
+                    !compatible -> entry.spec.pageSizes.pageMismatchLabel()
                     entry.isReadyLocally -> "已就绪"
-                    else -> formatBytes(entry.spec.expectedBytes)
+                    else -> entry.spec.expectedBytes.formatBytes()
                 },
                 style = MaterialTheme.typography.labelSmall,
                 color = if (compatible && entry.isReadyLocally) semantics.running else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1328,14 +1299,14 @@ private fun CompactLocalPreviewStatus(preview: VromPreviewState) {
                 is VromPreviewState.Valid -> {
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
-                            text = "${preview.inspection.manifest.displayName} · 校验通过",
+                            text = "${preview.inspection.fileName.removeSuffix(".vrom")} · 校验通过",
                             style = MaterialTheme.typography.titleSmall,
                             color = semantics.running,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = "Android ${preview.inspection.manifest.androidVersion} · ${pageLabel(preview.inspection.manifest.pageSizes)} · ${formatBytes(preview.inspection.fileSizeBytes)}",
+                            text = "Android ${preview.inspection.manifest.androidVersion} · ${preview.inspection.fileSizeBytes.formatBytes()}",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
