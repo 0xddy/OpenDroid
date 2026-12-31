@@ -66,3 +66,21 @@ Wayondroid 在本地 `main` 上通过 `0e14abd` 加入网络统计表，通过 `
 Android 13 的 12 张预建表中，10 张采用该镜像的 `netd_shared/netd.o` 布局，另外 2 张采用 `net_shared/clatd.o` 布局。表可由 Guest 程序读写。引擎不加载内核 BPF 程序，不收集真实流量。仍可见 `netd` 访问内核统计程序失败及其后续文件描述符错误。开发时的两版中间构建曾触发 `system_server` 重启，相关历史记录保留。
 
 挂载操作只作用于当前实例的虚拟表。`open_tree` 支持打开已有挂载，`move_mount` 支持移动虚拟子树，`mount_setattr` 支持设置和取消只读属性。未实现分离挂载树和其他属性。尚未用 Android 16 / 17 Guest 镜像验证 `bpfloader`、完整启动与显示服务，也未在 ColorOS / HyperOS 真机上复验。
+
+## 6. R14 的双页验证记录
+
+本地 Wayondroid `1b9e56b`。两台 Android 16 ARM64 模拟器均使用 APK 中的 `libtawcroot.so` 运行临时测试 Guest。完整设备端原生套件另用 NDK 27 编译，沿用 R13 的 macOS 临时构建适配和设备模式跳过条件。
+
+| 检查 | 4 KB AVD | 16 KB AVD |
+| --- | --- | --- |
+| tawcroot 设备套件 | 1,731 项通过 | 1,731 项通过 |
+| `AT_PAGESZ`、跨页读取、保护页边缘的 execve 参数、LMKD 换算 | 4096，通过 | 16384，通过 |
+| 仅 4 KB 对齐的静态 ELF | 正常退出 | 加载器在执行前拒绝，退出码 62 |
+| 同一个双页 ELF、网络表和挂载切换 | 通过 | 通过 |
+| v1 帧缓冲读写与并发帧一致性 | 18 项通过 | 18 项通过 |
+
+第一次在 16 KB 设备上运行完整套件时，映射测试将当前进程的 ELF 按 4096 字节解析，随后崩溃。真实映射测试现使用 `sysconf`，纯几何测试仍分别覆盖两种页大小。修复后重跑两套均通过。
+
+构建工具实测包括 macOS 与 Linux ARM64 容器里的 ext4 和 ZIP64 封装、6 个关键 ELF 逐一错位时拒绝、错误 ABI 与版本拒绝、旧文件保护、绝对链接和构建配置。额外将测试分区扩展至 4,294,983,680 字节，回读 ZIP64 长度与 SHA-256 一致。用本地 Android 16 SDK 的 `default` 和 `google_apis_ps16k` 两套镜像分别提取 system 与 vendor，完成 APEX / CAPEX 准备并核对 6 个关键 ELF。两套各 6 个均通过。
+
+构建控制流程在 Linux 临时目录用模拟的 Soong 命令验证过成功和失败后的配置恢复。尚未完成 LineageOS 全量同步编译，未将 SDK 镜像当成可发布的 Waydroid ROM。A5、A6 仍需同一份真实双页 ROM 在 16 KB 与 4 KB 宿主上验证桌面、硬件桥接与应用安装，真机也待验证。

@@ -12,8 +12,10 @@ if [ -z "$SDK_DIR" ] && [ -f local.properties ]; then
   SDK_DIR="$(sed -n 's/^sdk.dir=//p' local.properties)"
 fi
 
-echo "=== [2/5] Running native APEX tests and all 13 module unit test suites ==="
+echo "=== [2/5] Running native APEX, dual-page ROM and all 13 module unit test suites ==="
 ANDROID_HOME="$SDK_DIR" python3 third_party/wayondroid/app/src/main/cpp/tests/native/test_apex.py
+bash -n tools/rom-builder/build.sh
+ANDROID_HOME="$SDK_DIR" python3 -B tools/rom-builder/test_package.py -b
 ./gradlew \
   :engine:api:test \
   :engine:wayondroid:testDebugUnitTest \

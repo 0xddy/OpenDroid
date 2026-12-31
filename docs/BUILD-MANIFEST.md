@@ -7,10 +7,10 @@
 | 组件 | 仓库 | 锁定分支 / 提交 | 许可协议 |
 | --- | --- | --- | --- |
 | OpenDroid 主仓库 | `https://github.com/0xddy/OpenDroid` | `main`（参见 `git rev-parse HEAD`） | GNU GPL v3.0 |
-| Wayondroid Fork 子模块（`third_party/wayondroid`） | `https://github.com/0xddy/wayondroid` | `main` @ `d21a85e4bf135e43be2ef20c4519ede2d068d007` | GNU GPL v3.0（`tawcroot` 为 MIT） |
+| Wayondroid Fork 子模块（`third_party/wayondroid`） | `https://github.com/0xddy/wayondroid` | `main` @ `1b9e56bad910b3f90cfe149ac6e2d559ec079f7d` | GNU GPL v3.0（`tawcroot` 为 MIT） |
 | Wayondroid 上游基线 | `https://github.com/yoro1836/wayondroid` | `99f64b19a62500f03ee3b82175fe06ebcf54299c` | GNU GPL v3.0 |
 
-Fork 补丁明细与上游合入追踪见 [patches/wayondroid/README.md](../patches/wayondroid/README.md)（P01 `netemu.c` 套接字缓冲区权限回退、P02 `syscalls_fs.c` Android 16 `trace_marker` SELinux 兼容、P03 预装 APEX / CAPEX 解包与启动状态通知、P04 实例私有 BPF 表、P05 虚拟挂载命名空间切换、P06 CLAT 表）。
+Fork 补丁明细与上游合入追踪见 [patches/wayondroid/README.md](../patches/wayondroid/README.md)（P01 `netemu.c` 套接字缓冲区权限回退、P02 `syscalls_fs.c` Android 16 `trace_marker` SELinux 兼容、P03 预装 APEX / CAPEX 解包与启动状态通知、P04 实例私有 BPF 表、P05 虚拟挂载命名空间切换、P06 CLAT 表、P07 动态页大小与双页测试）。
 
 ## 2. 锁定工具链版本
 
@@ -58,7 +58,7 @@ bash scripts/verify_all.sh
 - `Zip64ImageTest` 在临时目录流式生成并解包一个 4 GiB + 5 B 的分区，需预留至少 5 GiB 临时空间。测试覆盖解包空间边界、进度、SHA-256 及 4 GiB 后的尾部数据。
 - 镜像清单要求 Android 13–17 与 API 33–37 一一对应。`pageSizes` 以字节为单位，缺省为 `[4096]`。只有已验证兼容两种页大小的镜像才应声明 `[4096, 16384]`。旧实例元数据继续使用格式版本 1。
 - 启动前先按实例元数据检查页大小。16 KB 宿主在 ext4 解包后、写入 Guest 叠加层之前再次检查 `/system/bin/init` 与 `/system/bin/linker64`。绝对符号链接在 Guest 根目录内解析。校验失败保留原包和实例文件。
-- 本轮核查了 `tawcroot` 的 `AT_PAGESZ` 传递、`vinefb` 读写双方从偏移 0 映射整文件和 `vine_lmkd` 的 `sysconf(_SC_PAGESIZE)`。子模块 `usercopy.c` 仍按 4 KiB 最小边界拆分字符串读取，PID 缓存映射请求长度为 4096。它们没有用作非零 mmap 文件偏移。动态化和 16 KB Guest 运行回归仍待引擎阶段验证。
+- `tawcroot` 从 `AT_PAGESZ` 获取页大小，用于 ELF 解析与映射、Guest 栈、跨页复制、Binder 及 PID 缓存和内存保护。解析与映射的页大小不一致时会拒绝映射。`vinefb` 两端从偏移 0 映射整文件，v1 像素起点仍为第 4096 字节。`vine_lmkd` 依据 `sysconf(_SC_PAGESIZE)` 换算 KiB，乘法与累加溢出时按上限处理。
 
 ## 6. 预装 APEX 验证
 
@@ -76,7 +76,7 @@ python3 "$tests/test_apex_avd.py" "$ANDROID_SERIAL" "$APK" --ndk "$ANDROID_HOME/
 
 `scripts/build_tawcroot.py` 在链接前使用 NDK 的 `llvm-nm` 检查 7 个 SIGSYS 相关目标文件的外部符号。它允许引擎内部函数和自带的内存、字符串函数，遇到意外依赖时停止构建。此检查覆盖编译后的直接依赖。
 
-在构建 APK 后，可对每台 ARM64 模拟器分别执行下列命令。将 `ANDROID_SERIAL` 指向目标模拟器，`APK` 指向刚构建的 APK。测试从 APK 提取 `libtawcroot.so`，用 NDK 编译两个静态程序，在模拟器的独立临时目录执行并清理。无需安装 APK 或导入 ROM。
+在构建 APK 后，可对每台 ARM64 模拟器分别执行下列命令。将 `ANDROID_SERIAL` 指向目标模拟器，`APK` 指向刚构建的 APK。测试从 APK 提取 `libtawcroot.so`，用 NDK 编译页边界、网络表、挂载及帧缓冲测试程序，在模拟器的独立临时目录执行并清理。无需安装 APK 或导入 ROM。
 
 ```bash
 python3 third_party/wayondroid/tawcroot/tests/android/run_avd.py \
@@ -84,3 +84,9 @@ python3 third_party/wayondroid/tawcroot/tests/android/run_avd.py \
 ```
 
 `--init --fake-net` 会话使用实例的 `rootless/run/bpf` 目录。每次启动重建表和路径。每个对象上限为 8 MiB、65,536 条记录，每次启动最多创建 512 个对象。解除路径绑定后已打开的描述符仍有效，对象文件在下次启动时清理。接口覆盖范围及已知限制见[兼容性记录](COMPATIBILITY.md)。
+
+## 8. 双页 ROM 流水线
+
+[tools/rom-builder](../tools/rom-builder/README.md) 支持 Android 15 / 16 的 Linux 源码构建、既有 ext4 产物核验和本地打包。`bash scripts/verify_all.sh` 会检查构建脚本语法，并在无需 Android 源码树的情况下，用真实 ext4 测试分区、合成 ARM64 ELF 和引擎解包器验证双页封装。完整系统编译和 AVD 测试单独运行。
+
+可在仓库根目录执行 `python3 tools/rom-builder/bundle.py opendroid-rom.tar.gz`，将必要源码及许可证导出到独立目录使用。该压缩包不含 Git 配置、ROM 和历史记录。发布前先确保 Fork 和主仓库已按顺序发布，当前提交仅保存在本地。
