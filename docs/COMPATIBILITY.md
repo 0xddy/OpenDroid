@@ -217,3 +217,23 @@ Android 13 的 12 张预建表中，10 张采用该镜像的 `netd_shared/netd.o
 `bash scripts/verify_all.sh` 通过。Debug 和未签名 Release 包各 29 个 ELF 通过 16 KB 对齐检查，两个 Probe 包通过 ZIP 对齐检查。原生 AVD 回归另行验证了重复准备、保留厂商配置和无系统堆时的配置回退。APK、通知栏截图及摘录位于本机 `images/R14-media/`，未纳入 Git。
 
 **原服务对照**　最后在两台临时实例的产品分区添加自定义 overlay 配置，保持 APK 与内核不变再启动。引擎保留了该配置并撤下自己安装的资源包。原版 `WayDroidService` 恢复运行后，两端均只报桌面整合和 GPU 两项，未再报缺少 DMA-BUF。这说明系统堆修复独立生效，也说明默认实例不再显示 GPU 通知的原因是桌面服务已退出启动列表。实际 GPU 能力应查看宿主诊断。
+
+### R14 真机启动、Vulkan 与缓冲区回归
+
+测试包为本地 Debug 构建，Wayondroid 锁定 `1bb4b67`，APK SHA-256 为 `bf6157d5feb778f1fa2b9d88b014bb626211399accc925e87c3d4f47402a4c19`。同一完整 APK 覆盖安装在已创建的测试实例上，未清除实例数据。使用 LineageOS 23.0。图形测试通过 GLES 上传三角形顶点，逐帧更新颜色并读回 32 × 32 像素。H.264 使用 FFmpeg 的字节缓冲区输出，未验证硬件视频解码或视频 Surface。
+
+| 宿主 | 实际渲染 | GLES | H.264 | 观察 |
+| --- | --- | --- | --- | --- |
+| OPPO PDHM00，Android 13，4 KB | Adreno 650，Vulkan 1.1.128 | 12/12 | 12/12 | 最终一轮从启动到停机约 160 秒，启动后约 109 个同 UID 进程。GPU、SurfaceFlinger、netd 运行，未见子进程裁剪 |
+| Android 16 AVD，4 KB | Gfxstream，Vulkan 1.3 | 12/12 | 12/12 | 两项在同一进程完成 |
+| Android 16 AVD，16 KB | Gfxstream，Vulkan 1.3 | 12/12 | 12/12 | 启动或界面切换曾卡住，重试后完成两项。稳定性验收未通过 |
+
+**启动与子进程**　OPPO 的 ActivityManager 确实记录过 `Trimming phantom processes`。参考 [VOS 的处理](https://github.com/GreyCodeNetwork/VOS/blob/3f6764548d76dfef9a34e5c3d77a00338718b1ed/app/src/main/java/io/greycode/vos/adb/ProcessLimit.kt#L29-L34)，新增有限上调和恢复选项。这台设备拒绝写入全局监控开关，允许通过已授权的 ADB 将子进程上限从 32 临时设为 160。测试结束后删除临时覆盖值，复核实际值 32、全局开关和覆盖值均为 null，随后卸载测试包。无线调试与电脑工具共享备份格式。本轮实机使用 USB ADB，无线配对没有在这台设备上全流程复测。
+
+**旧内核**　4.19.157 宿主还触发了 Guest 的 Android 25Q2 网络 BPF 加载器最低版本检查。对该系列旧内核上使用用户态映射的目标 ROM，选择其兼容 ABI，运行原始 Guest 加载器创建所需的映射。保留宿主内核和 uname。参见 [LineageOS KernelUtils.h](https://github.com/LineageOS/android_packages_modules_Connectivity/blob/lineage-23.0/bpf/headers/include/bpf/KernelUtils.h#L32-L45)。内核 GPU 工作量统计跟踪点仍不可用。
+
+**图形**　详见 [Vulkan 1.1–1.4 函数对照](VULKAN.md)。软件渲染仍为默认选项。真机的原始 GPU 服务退出与桥接层调用不可用的渲染通道和队列入口有关。视频缓冲区还有独立的问题，CPU 用的 YUV 平面被当成可导出的 GPU 图像。早期改成线性 Vulkan 缓冲区后，16 KB AVD 报告绑定内存句柄无效并退出。最终对纯 CPU 的 Codec2 块和 YUV 平面直接分配共享内存，GPU 图像仍通过 Vulkan 处理。
+
+**剩余风险**　16 KB AVD 的启动失败包含 SystemUI 等待 SurfaceFlinger 的调用栈。另有渲染线程在 Gfxstream 创建同步对象时等待的记录。日志中的 `sync_merge` 错误在正常运行的真机上也出现过，不能单据此归因。当前检查不等同于持续帧率、长时间压力、16 KB 真机或全部 Vulkan 应用通过。实验渲染仍需独立验证跨进程外部内存与同步对象的有效性。
+
+`bash scripts/verify_all.sh` 通过。Debug 包的 33 个 ELF 通过 16 KB 对齐检查。构建、校验、日志和各设备 Probe 截图在本机 `images/R14-gpu/`。以 `SHA256SUMS`、`OPPO-verified.txt` 和 `complete-gpu-*.gl` 为最终一轮记录。

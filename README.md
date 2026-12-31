@@ -36,6 +36,18 @@ git submodule update --init --recursive --checkout
 bash scripts/verify_all.sh
 ```
 
+### 可选 Vulkan 渲染器
+
+普通构建默认使用软件渲染。实验版需要 Meson、Ninja 和两个校验过的本地输入。将 [Gfxstream 源码](https://codeload.github.com/google/gfxstream/tar.gz/7f77a8faf1d67311deec9d9a1e5301223c06a039) 保存为 `gfxstream.tgz`，将 [Wayondroid 调试包](https://github.com/yoro1836/wayondroid/releases/download/dev/wayondroid-debug.apk) 保存为 `wayondroid-a45f80b.apk`。上游 dev 链接会变，脚本拒绝与固定 SHA-256 不符的文件。构建只从调试包提取三个桥接库，Gfxstream 后端从源码打补丁编译。
+
+```bash
+cache="$HOME/AndroidDev/addons-cache/gpu"
+python3 -B scripts/test_vulkan_dispatch.py --cache "$cache"
+./gradlew -Popendroid.gpuCache="$cache" :app:assembleDebug :samples:probe:assembleDebug
+```
+
+停止 Android 16 实例，在「系统」开启「Vulkan GPU 加速（实验）」后重新启动。「图形与媒体」可查看实际渲染器。遇到黑屏或卡在开机动画时，停机并关闭该开关。支持范围和复测步骤见 [Vulkan 函数对照](docs/VULKAN.md)。
+
 ## LineageOS 23.0 双页测试
 
 Android 12 及以上宿主启动前会检查子进程限制。若 ActivityManager 记录了 `Trimming phantom processes`，可在支持的宿主上打开开发者选项中的「停用子进程限制」。返回后会重新检查。App 不会自行修改宿主设置，也允许选择「仍然启动」。仅凭 `exit=137` 无法区分子进程清理和内存不足。
@@ -52,6 +64,8 @@ Android 11 及以上可在设备上完成准备。先停止实例，连接可信
 4. 选择「导入内核信息」。如需「停用子进程限制」，单独点击并确认。此更改影响**宿主全部应用**，可能增加内存占用和耗电。只导入内核信息不会修改此设置。
 5. 完成后可关闭无线调试。点「完成」返回，启动提示会重新检查内核信息和子进程限制。内核升级后请重新导入。已有配对可在下次打开无线调试时复用。
 
+若厂商拒绝更改全局监控开关，可选择「提高子进程上限至 160」。此操作保留监控，改变整个宿主的默认上限。已有自定义值时会停止操作。写入后若系统尚未确认生效，请检查实际值。启动前仍可能需要点「仍然启动」。
+
 清除数据或卸载前，请先停机，重新开启无线调试，在同一页面「恢复子进程原设置」。若希望撤销配对，可在系统无线调试的配对设备列表中移除 OpenDroid。关闭无线调试或移除配对都不会自动恢复子进程设置。
 
 本机模式仅连接回环地址，配对身份保存在 Android Keystore。部分厂商会限制无线调试或拒绝读取内核文件，App 会提示失败。必要时可尝试下方电脑方式，若系统拒绝相同的 ADB 权限，电脑方式也可能失败。
@@ -67,7 +81,8 @@ python3 scripts/prepare_r14_host.py --serial emulator-5556 --snapshot
 如果需要用 ADB 停用子进程限制，可选用下方命令。该设置对**整个宿主**生效，优先于开发者选项。工具在 App 私有目录保留原值，测试结束后请在清除数据或卸载之前恢复。直接粘贴应用内的 ADB 命令不会生成此备份。
 
 ```bash
-python3 scripts/prepare_r14_host.py --serial emulator-5556 --disable-limit
+# 保留监控并提高上限。如需停用监控，可改用 --disable-limit
+python3 scripts/prepare_r14_host.py --serial emulator-5556 --raise-limit
 # 测试完成并停止实例后恢复
 python3 scripts/prepare_r14_host.py --serial emulator-5556 --restore-limit
 ```

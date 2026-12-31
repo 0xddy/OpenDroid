@@ -102,26 +102,26 @@ class ProbeActivity : Activity() {
             }
         }
 
-        val videoButton = Button(this).apply {
+        fun testButton(label: String, tag: String, check: () -> String) = Button(this).apply {
+            text = "R14 测试 $label"
             setOnClickListener {
                 isEnabled = false
-                text = "H.264 解码中…"
-                kotlin.concurrent.thread(name = "VideoDecodeProbe") {
+                text = "$label 测试中…"
+                kotlin.concurrent.thread(name = tag) {
                     val result = try {
-                        resources.decodeAvcSample()
+                        check()
                     } catch (e: Exception) {
                         "失败 · ${e.message ?: e.javaClass.simpleName}"
                     }
-                    android.util.Log.i("VideoDecodeProbe", result)
+                    android.util.Log.i(tag, result)
                     runOnUiThread {
                         if (!isDestroyed) {
-                            text = "H.264 · $result"
+                            text = "$label · $result"
                             isEnabled = true
                         }
                     }
                 }
             }
-            text = "R14 测试 H.264 视频解码"
         }
 
         // Environment and hardware summary
@@ -193,7 +193,8 @@ class ProbeActivity : Activity() {
         listOf(
             infoView,
             writeButton,
-            videoButton,
+            testButton("H.264 视频解码", "VideoDecodeProbe") { resources.decodeAvcSample() },
+            testButton("GLES 绘制与像素读回", "GraphicsProbe", ::checkGraphics),
             envView,
             hwSysView,
             refreshEnvButton,

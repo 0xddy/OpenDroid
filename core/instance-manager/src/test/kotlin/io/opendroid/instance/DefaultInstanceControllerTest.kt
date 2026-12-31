@@ -203,6 +203,37 @@ class DefaultInstanceControllerTest {
     }
 
     @Test
+    fun rendererChangesRequireSupportAndAllowRecoveryWithSoftwareBuild() = runTest {
+        val root = Files.createTempDirectory("opendroid-renderer").toFile()
+        try {
+            fun controller(engine: FakeEngine) = DefaultInstanceController(
+                engine, DefaultImageManager(), PermissionPolicyManager(), RecordingHardwareBroker(), root,
+                { HostImageEnvironment(setOf("arm64-v8a"), 16384, Long.MAX_VALUE) }, backgroundScope,
+            )
+            val dir = writeSeedMetadata(root, InstanceMetadata(
+                instanceId = "gpu", name = "Test", imageSha256 = "a", imageDisplayName = "Android",
+                androidVersion = "16", apiLevel = 36, createdAtMs = 1, pageSizes = listOf(4096, 16384),
+            ))
+            val file = File(dir, DefaultInstanceController.METADATA_FILENAME)
+            val original = file.readText()
+            val enable = InstanceCommand.SetRenderer("on", "gpu", RendererMode.GFXSTREAM)
+            assertFalse(controller(FakeEngine()).submit(enable).accepted)
+            assertEquals(original, file.readText())
+            val caps = FakeEngine.defaultCaps().copy(supportedRenderers = RendererMode.entries.toSet())
+            val full = controller(FakeEngine(caps))
+            assertTrue(full.submit(enable).accepted)
+            assertEquals(RendererMode.GFXSTREAM, full.observe("gpu").value.metadata?.renderer)
+            assertTrue(file.readText().contains("GFXSTREAM"))
+            val basic = controller(FakeEngine())
+            assertTrue(basic.submit(InstanceCommand.SetRenderer("off", "gpu", RendererMode.SOFTWARE)).accepted)
+            assertEquals(RendererMode.SOFTWARE, basic.observe("gpu").value.metadata?.renderer)
+            assertFalse(file.readText().contains("GFXSTREAM"))
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
     fun failed16kPreflightOnCachedRootfsDoesNotStartServiceOrIncrementBootCount() = runTest {
         val root = Files.createTempDirectory("opendroid-retry").toFile()
         try {

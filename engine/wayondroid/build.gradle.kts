@@ -165,3 +165,24 @@ dependencies {
     testImplementation(libs.junit)
     testImplementation(libs.coroutines.test)
 }
+
+// Only opt-in builds depend on the external bridge and the Meson toolchain.
+providers.gradleProperty("opendroid.gpuCache").orNull?.let { path ->
+    val cache = rootProject.file(path)
+    val output = layout.buildDirectory.dir("generated/gfxstreamJni")
+    val buildGpu = tasks.register<Exec>("buildWayondroidGfxstream") {
+        val script = rootProject.file("scripts/build_gfxstream.py")
+        inputs.files(script, cache.resolve("gfxstream.tgz"), cache.resolve("wayondroid-a45f80b.apk"))
+        inputs.dir(wayondroidSubmoduleDir.resolve("deps/gfxstream-patches/gfxstream"))
+        inputs.property("ndkVersion", android.ndkVersion)
+        outputs.dir(output)
+        doFirst {
+            commandLine("python3", script, "--ndk-dir", ndkDirectoryProvider.get().asFile,
+                "--cache", cache, "--out", output.get().dir("arm64-v8a").asFile)
+        }
+    }
+    android.sourceSets.getByName("main").jniLibs.srcDir(output)
+    tasks.configureEach {
+        if (name.startsWith("merge") && name.endsWith("JniLibFolders")) dependsOn(buildGpu)
+    }
+}

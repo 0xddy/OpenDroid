@@ -315,6 +315,12 @@ sealed interface InstanceCommand {
         val profile: DeviceEnvironmentProfile,
     ) : InstanceCommand
 
+    data class SetRenderer(
+        override val operationId: String,
+        override val instanceId: String,
+        val renderer: RendererMode,
+    ) : InstanceCommand
+
     data class UpdateSystemAddons(
         override val operationId: String,
         override val instanceId: String,

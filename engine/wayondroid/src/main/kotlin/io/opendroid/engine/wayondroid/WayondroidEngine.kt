@@ -201,7 +201,12 @@ class WayondroidEngine(
         adapterVersion = BuildConfig.ADAPTER_VERSION,
         supportedInstanceFormats = 1..1,
         supportedAbis = setOf("arm64-v8a"),
-        supportedRenderers = setOf(RendererMode.SOFTWARE),
+        supportedRenderers = buildSet {
+            add(RendererMode.SOFTWARE)
+            val gpuLibraries = listOf("libvine_kumquat.so", "libgfxstream_backend.so",
+                "libvine_vk_gfxstream.so", "libc++_shared.so", "libvine_gralloc.so")
+            if (gpuLibraries.all { File(runtimeConfig.nativeLibraryDir, it).isFile }) add(RendererMode.GFXSTREAM)
+        },
         supportedBridgeChannels = setOf(BridgeChannel.AUDIO_OUTPUT),
         requiredCapabilities = setOf("rootless-tawcroot", "wayland-vinefb"),
     )

@@ -1,0 +1,62 @@
+# R14 Vulkan 1.1–1.4 函数对照
+
+以 Android 16 实例为目标。实验开关默认关闭。判断硬件渲染要同时查看 Guest 的 SurfaceFlinger、应用实际使用的 GL 渲染器和输出像素。界面仍可能受到合成、同步、分辨率、CPU 和内存带宽的限制。
+
+## 审查范围
+
+按 [Khronos 版本说明](https://docs.vulkan.org/guide/latest/versions.html) 和 [Vulkan 规范](https://docs.vulkan.org/spec/latest/) 核对 1.1、1.2、1.3、1.4。使用 [Khronos 注册表 1.4.372](https://github.com/KhronosGroup/Vulkan-Headers/blob/v1.4.372/registry/vk.xml) 和引擎自带的 1.4.313 各扫描一次。两份结果中，各版本的命令数量一致。1.0 定义的基础函数计入 1.1。
+
+扫描补丁后的 Gfxstream `host/vulkan` 实现和命令解码器的 C++ 成员调用，排除快照、序列化和测试代码。共 938 个调用位置，覆盖 363 个不同的入口名。统计包含按平台和客体命令选择的代码。函数指针间接调用、宏、预编译桥接库及 ROM 内部调用不在此清单内。
+
+| 核心版本 | 此版本纳入的入口数 | OPPO 可找到核心或别名候选 | 未找到候选 | 验证 |
+| --- | ---: | ---: | ---: | --- |
+| [1.1](https://docs.vulkan.org/refpages/latest/refpages/source/VK_VERSION_1_1.html) 含基础函数 | 163 | 163 | 0 | OPPO PDHM00，Android 13，4 KB，Vulkan 1.1.128 |
+| [1.2](https://docs.vulkan.org/refpages/latest/refpages/source/VK_VERSION_1_2.html) | 13 | 10 | 3 | 离线分派测试 |
+| [1.3](https://docs.vulkan.org/refpages/latest/refpages/source/VK_VERSION_1_3.html) | 37 | 0 | 37 | 两台 Android 16 AVD，4 KB 和 16 KB |
+| [1.4](https://docs.vulkan.org/refpages/latest/refpages/source/VK_VERSION_1_4.html) | 19 | 3 | 16 | 离线分派测试 |
+| 扩展入口名 | 131 | 53 | 78 | 按设备枚举，含核心别名和其他平台扩展 |
+
+“候选”仅表示真机报告的物理设备版本或扩展列表中存在可能的入口。实际使用还取决于实例版本、启用的设备扩展、功能位、队列能力和函数指针。部分命令对这一设备不适用。此表不能作为功能通过率。[Android 扩展枚举](https://developer.android.com/ndk/guides/graphics/extensions) [Khronos 入口查询规则](https://docs.vulkan.org/refpages/latest/refpages/source/vkGetDeviceProcAddr.html)
+
+## 调用条件与处理
+
+| 调用 | 当前处理与限制 |
+| --- | --- |
+| 全局命令 | 对 `vkCreateInstance` 和三个枚举命令用空实例查询，避免将全局命令误判为缺失。[vkGetInstanceProcAddr](https://docs.vulkan.org/refpages/latest/refpages/source/vkGetInstanceProcAddr.html) |
+| `vkCreateRenderPass2`、开始、子通道切换和结束 | 取宿主实例与物理设备共同支持的版本。达到 1.2 才选择核心入口，否则要求已启用 KHR 扩展并检查入口。创建入口缺失时返回扩展不可用。OPPO 命中 KHR。[VK_KHR_create_renderpass2](https://docs.vulkan.org/refpages/latest/refpages/source/VK_KHR_create_renderpass2.html) |
+| `vkQueueSubmit2`、屏障、事件与时间戳 | 要求已开启 `synchronization2`。1.3 起优先核心入口，其余按已启用的 KHR 扩展选择。仅队列提交实现了旧接口转换。未在旧驱动上模拟完整的同步扩展。[vkQueueSubmit2](https://docs.vulkan.org/refpages/latest/refpages/source/vkQueueSubmit2.html) |
+| 二进制信号量提交 | 在跟踪栅栏前把批次转为 `VkSubmitInfo`，保留命令、等待和栅栏。旧接口在批次末尾发信号，可能增加等待。不能直接表示的等待阶段扩大到全部命令。拒绝时间线、受保护提交、额外结构链和多设备选择。[Khronos 同步迁移指南](https://docs.vulkan.org/guide/latest/extensions/VK_KHR_synchronization2.html) |
+| Android 缓冲区 | 对可导出的图像采用专用分配。按页大小探测可映射的 GPU BLOB，失败时使用共享内存并在提交和栅栏完成时同步。该方式增加拷贝开销，未保证多队列并发写入一致性。CPU 视频平面使用线性缓冲区，暂不支持 GPU 直接访问这些 YUV 平面。[Android 硬件缓冲区](https://docs.vulkan.org/spec/latest/chapters/memory.html) |
+
+尚未覆盖的路径包括 1.2 时间线信号量、1.3 动态渲染和部分复制命令、1.4 的映射与主机图像复制。当前 OPPO 的 65 项设备扩展中有 `VK_KHR_create_renderpass2`，没有 `VK_KHR_synchronization2`。上表 56 个高版本核心入口缺少候选，不能对客体承诺这些能力。宿主和 Guest 各有自己的版本上限。Gfxstream 本次启动日志给出的 Guest Vulkan 上限是 1.3。
+
+## 复测
+
+在仓库根目录执行。完整函数清单包含对应的核心版本、扩展名、别名、设备候选和调用文件行号。离线测试编译补丁中的实际分派函数，组合四个版本、两种扩展状态、功能开关和核心及扩展指针有无共 128 种情况，断言渲染通道创建和队列提交的选择。覆盖范围限于入口选择。
+
+```bash
+cache="$HOME/AndroidDev/addons-cache/gpu"
+python3 -B scripts/test_vulkan_dispatch.py --cache "$cache"
+adb -s "$ANDROID_SERIAL" shell cmd gpu vkjson > /tmp/opendroid-vk.json
+python3 -B scripts/audit_vulkan.py --cache "$cache" \
+    --vkjson /tmp/opendroid-vk.json --out /tmp/opendroid-vulkan.tsv
+```
+
+可选参数 `--xml /path/to/vk.xml` 用于对照其他版本的注册表。不提供 `--vkjson` 时仅生成静态清单。此轮外部 XML 的 SHA-256 为 `ec7694a94dfec1d95a09b36b1c8e158d965768b6770b632be89bb3d9b8b7aff3`。本机构建产物和结果在 `images/R14-gpu/`，实际设备记录见[兼容性测试](COMPATIBILITY.md)。
+
+## OPPO 宿主与容器的能力边界
+
+从同一次运行的宿主和 Guest 分别执行 `cmd gpu vkjson`。宿主加载器为 1.3.0，Guest 加载器为 1.4.0，物理设备均为 1.1.128。两份设备报告的基础 `features` 和 124 个格式的特性位一致。格式表不含每种 AndroidHardwareBuffer 用途、内存类型、同步对象和跨进程导入组合的实际结果。
+
+宿主列出 65 项设备扩展，Guest 列出 54 项，其中 51 项相同。Guest 没有报告 `VK_KHR_synchronization2`。旧的桥接代码收到 `VkSubmitInfo2` 消息，就调用了宿主的同名核心命令。这个消息结构本身无法证明宿主启用了相关功能。
+
+Guest 独有以下 3 项。对照源码可以解释可能的提供层，尚未逐项做完整的扩展一致性测试。
+
+- Android 16 加载器按外部栅栏能力决定是否提供 `VK_EXT_swapchain_maintenance1`。[AOSP driver.cpp](https://android.googlesource.com/platform/frameworks/native/+/refs/heads/android16-release/vulkan/libvulkan/driver.cpp#1092)
+- `VK_EXT_external_memory_dma_buf` 与 `VK_EXT_image_drm_format_modifier` 涉及客体的内存传输和图像布局。Mesa Gfxstream 包含面向 Linux Guest 的扩展声明与布局模拟逻辑。机上使用预编译的 Android 客体库，尚未确认这两个分支是否在该库中启用。[Mesa ResourceTracker.cpp](https://gitlab.freedesktop.org/mesa/mesa/-/blob/mesa-25.3.6/src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp)
+
+在审查命令中加 `--guest-vkjson /path/to/guest.json` 可输出扩展差异、基础功能与格式位的差异。对新增项应确认由哪一层实现，再验证对应的具体操作。不要仅按两个名称集合取交集，这会移除由中间层提供的能力。对新增渲染功能，至少要分别核对设备枚举、创建设备时实际启用的功能、可调用的入口，以及特定格式和用途的分配、导入、同步和读回。GPU 绘制和视频解码需要在同一实例中连续验证。
+
+## 两台 AVD 的差异
+
+两台测试 AVD 的物理设备接口都报告 1.3.0。4 KB 上两层均有 85 个设备扩展。16 KB 上宿主有 46 个，容器有 49 个，多出 `VK_KHR_external_memory_fd`、`VK_EXT_external_memory_dma_buf` 和 `VK_EXT_image_drm_format_modifier`。当前共享暂存路径向 Mesa 提供 FD 传输，解决了无法直接共享 GPU BLOB 的场景。该传输只验证了有限的读写和提交，不能由此推断所有 Vulkan 外部内存句柄、布局和栅栏都具备完整语义。16 KB 的启动卡顿与该路径的因果关系仍待验证。

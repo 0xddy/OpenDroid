@@ -23,6 +23,7 @@ import io.opendroid.engine.api.BatterySnapshot
 import io.opendroid.engine.api.ContainerEngine
 import io.opendroid.engine.api.DisplayStats
 import io.opendroid.engine.api.InstanceId
+import io.opendroid.engine.api.RendererMode
 import io.opendroid.engine.wayondroid.WayondroidDisplayBinding
 import io.opendroid.engine.wayondroid.WayondroidEngine
 import io.opendroid.engine.wayondroid.WayondroidHostProbe
@@ -193,6 +194,7 @@ class OpenDroidRuntime(
     private val postBootAppliedRuns = ConcurrentHashMap.newKeySet<String>()
 
     val controller: InstanceController
+    val supportsGfxstream get() = RendererMode.GFXSTREAM in engine.capabilities().supportedRenderers
     val pendingRootApproval: StateFlow<PendingRootApproval?>
         get() = rootAuthorizer.pendingApproval
 

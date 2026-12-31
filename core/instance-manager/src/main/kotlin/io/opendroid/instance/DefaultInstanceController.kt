@@ -12,6 +12,7 @@ import io.opendroid.engine.api.HardwareBroker
 import io.opendroid.engine.api.HardwareChannelMetrics
 import io.opendroid.engine.api.InstanceConfig
 import io.opendroid.engine.api.InstanceId
+import io.opendroid.engine.api.RendererMode
 import io.opendroid.engine.api.RunId
 import io.opendroid.engine.api.StopReason
 import io.opendroid.engine.api.TouchAction
@@ -214,6 +215,7 @@ class DefaultInstanceController(
             is InstanceCommand.ResumeHardwareAfterForeground -> handleResumeHardwareAfterForeground(command)
             is InstanceCommand.SetContainerRootEnabled -> handleSetRoot(command)
             is InstanceCommand.UpdateEnvironmentProfile -> handleUpdateEnvironmentProfile(command)
+            is InstanceCommand.SetRenderer -> handleSetRenderer(command)
             is InstanceCommand.UpdateSystemAddons -> handleUpdateSystemAddons(command)
             is InstanceCommand.GrantRootAccess -> handleGrantRoot(command)
             is InstanceCommand.RevokeRootGrant -> handleRevokeRootGrant(command)
@@ -1272,6 +1274,31 @@ class DefaultInstanceController(
             OperationReceipt(cmd.operationId, accepted = true, message = msg)
         }
     }
+
+    private suspend fun handleSetRenderer(cmd: InstanceCommand.SetRenderer): OperationReceipt =
+        lockFor(cmd.instanceId).withLock {
+            val current = stateFlowFor(cmd.instanceId).value
+            if (current.isActive || current.activeRunId != null || current.status == InstanceStatus.STOPPING) {
+                return@withLock OperationReceipt(cmd.operationId, false, "请先停止虚拟机", EngineErrorCode.BUSY)
+            }
+            val dir = resolveInstanceDir(cmd.instanceId)
+            val updated = metadataStore.read(dir)?.copy(renderer = cmd.renderer)
+            if (updated == null || (cmd.renderer == RendererMode.GFXSTREAM && updated.apiLevel != 36)) {
+                return@withLock OperationReceipt(cmd.operationId, false, "此实例无法使用该渲染模式",
+                    EngineErrorCode.INSTANCE_INCOMPATIBLE)
+            }
+            // Validate the requested mode so a software-only APK can recover a GPU instance.
+            checkCompatibility(updated, engine.capabilities())?.let {
+                return@withLock OperationReceipt(cmd.operationId, false, it, EngineErrorCode.INSTANCE_INCOMPATIBLE)
+            }
+            try {
+                metadataStore.writeAtomic(dir, updated)
+            } catch (e: java.io.IOException) {
+                return@withLock OperationReceipt(cmd.operationId, false, "无法保存渲染模式", EngineErrorCode.NO_SPACE)
+            }
+            updateState(cmd.instanceId) { it.copy(metadata = updated) }
+            OperationReceipt(cmd.operationId, true, "已保存渲染模式，下次启动生效")
+        }
 
     private suspend fun handleUpdateSystemAddons(cmd: InstanceCommand.UpdateSystemAddons): OperationReceipt {
         return lockFor(cmd.instanceId).withLock {
