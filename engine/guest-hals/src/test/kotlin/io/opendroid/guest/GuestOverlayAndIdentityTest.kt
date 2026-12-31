@@ -111,6 +111,20 @@ class GuestOverlayAndIdentityTest {
                 parentFile?.mkdirs()
                 writeText("<compatibility-matrix version=\"5.0\" type=\"framework\" level=\"7\">\n</compatibility-matrix>\n")
             }
+            val mdnsRc = File(rootfs, "system/etc/init/mdnsd.rc").apply {
+                parentFile?.mkdirs()
+                writeText(
+                    """
+                    service mdnsd /system/bin/mdnsd
+                        class main
+                        user mdnsr
+                        group inet
+                        socket mdnsd stream 0660 mdnsr inet
+                        disabled
+                        oneshot
+                    """.trimIndent(),
+                )
+            }
             val compatMatrix = File(rootfs, "system/etc/vintf/compatibility_matrix.3.xml").apply {
                 parentFile?.mkdirs()
                 writeText(
@@ -257,6 +271,10 @@ class GuestOverlayAndIdentityTest {
             assertTrue(devMatrix.readText().contains("<kernel-sepolicy-version>0</kernel-sepolicy-version>"))
             assertTrue(mat7.readText().contains("""<kernel version="6.6.0" level="7"/>"""))
             assertTrue(mat7.readText().contains("""<kernel version="6.12.0" level="7"/>"""))
+            val patchedMdns = mdnsRc.readText()
+            assertTrue(patchedMdns.contains("service mdnsd /system/bin/true"))
+            assertFalse(patchedMdns.contains("/system/bin/mdnsd"))
+            assertFalse(patchedMdns.contains("opendroid", ignoreCase = true))
 
             // 2. Switch to Xiaomi 15 preset + root enabled -> lossless re-render from backup + su staged
             val xiaomiPreset = DeviceProfilePresets.all.first { it.id == "xiaomi_15" }.profile

@@ -5,6 +5,7 @@ import java.nio.file.Files
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -74,6 +75,98 @@ class ContainerHealthMonitorTest {
         assertEquals(IncidentKind.ANR, parsedLogs[0].kind)
         assertEquals(IncidentKind.OOM, parsedLogs[1].kind)
         assertEquals(IncidentKind.OOM, parsedLogs[2].kind)
+    }
+
+    @Test
+    fun filtersDuplicateTombstoneMirrorsBinaryProtoAndExpectedRootlessBpfNoise() {
+        // DropBox tombstone mirrors & binary protobuf dumps must be ignored (tombstones dir is parsed directly).
+        assertNull(
+            GuestIncidentParsers.parseDropboxEntry(
+                "od-1",
+                "run-1",
+                "SYSTEM_TOMBSTONE@1798697985112.txt.gz",
+                "pid: 20939, tid: 20939, name: mdnsd >>> /system/bin/mdnsd <<<",
+                1000L,
+            ),
+        )
+        assertNull(
+            GuestIncidentParsers.parseDropboxEntry(
+                "od-1",
+                "run-1",
+                "SYSTEM_TOMBSTONE_PROTO@1798697985114.dat",
+                "\u0008\u0001binary-proto",
+                1000L,
+            ),
+        )
+
+        // Expected unprivileged-container BPF EACCES WTF warnings must be filtered.
+        val netStatsWtf = """
+            Process: system_server
+            Subject: NetworkStats
+            android.util.Log${'$'}TerribleFailure: Cannot open cookie tag map: android.system.ErrnoException: nativeBpfFdGet failed: EACCES (Permission denied)
+        """.trimIndent()
+        assertNull(
+            GuestIncidentParsers.parseDropboxEntry(
+                "od-1",
+                "run-1",
+                "system_server_wtf@1798697984761.txt",
+                netStatsWtf,
+                1000L,
+            ),
+        )
+        val bpfUpdaterWtf = """
+            Process: system_server
+            Subject: BpfInterfaceMapUpdater
+            android.util.Log${'$'}TerribleFailure: Fail to start: Null bpf map
+        """.trimIndent()
+        assertNull(
+            GuestIncidentParsers.parseDropboxEntry(
+                "od-1",
+                "run-1",
+                "system_server_wtf@1798697984767.txt",
+                bpfUpdaterWtf,
+                1000L,
+            ),
+        )
+
+        // Unexpected genuine system_server_wtf is still preserved, classified as SYSTEM_WARNING (not JAVA_CRASH).
+        val realWtf = """
+            Process: system_server
+            Subject: ActivityManager
+            android.util.Log${'$'}TerribleFailure: Unexpected null window token
+        """.trimIndent()
+        val parsedWtf = GuestIncidentParsers.parseDropboxEntry(
+            "od-1",
+            "run-1",
+            "system_server_wtf@1798697999999.txt",
+            realWtf,
+            2000L,
+        )
+        assertNotNull(parsedWtf)
+        assertEquals(IncidentKind.SYSTEM_WARNING, parsedWtf!!.kind)
+        assertEquals(IncidentSeverity.INFO, parsedWtf.severity)
+
+        // Known mdnsd FD_SETSIZE abort is recognized as rootless noise, while real native crashes are kept.
+        val mdnsCrash = GuestIncidentParsers.parseTombstone(
+            "od-1",
+            "run-1",
+            "tombstone_00",
+            "pid: 20939, tid: 20939, name: mdnsd  >>> /system/bin/mdnsd <<<\n" +
+                "signal 0 (SIGABRT), code -1 (SI_QUEUE)\n" +
+                "Abort message: 'FORTIFY: FD_SET: file descriptor 1066 >= FD_SETSIZE 1024'\n",
+            3000L,
+        )
+        assertTrue(GuestIncidentParsers.isKnownRootlessNoise(mdnsCrash))
+
+        val realNativeCrash = GuestIncidentParsers.parseTombstone(
+            "od-1",
+            "run-1",
+            "tombstone_01",
+            "pid: 4000, tid: 4000, name: surfaceflinger  >>> /system/bin/surfaceflinger <<<\n" +
+                "signal 11 (SIGSEGV), code 1 (SEGV_MAPERR), fault addr 0x0\n",
+            4000L,
+        )
+        assertFalse(GuestIncidentParsers.isKnownRootlessNoise(realNativeCrash))
     }
 
     @Test

@@ -77,6 +77,7 @@ class GuestOverlayProvisioner(
         if (environment != null) {
             applyDeviceEnvironmentProps(instanceDir, rootfs, environment)
         }
+        silenceRootlessIncompatibleDaemons(rootfs)
         removeWaydroidBloatApps(rootfs)
     }
 
@@ -377,6 +378,28 @@ class GuestOverlayProvisioner(
             val tzRc = File(rootfs, "vendor/etc/init/init.tz.rc")
             writeTextAtomically(tzRc, "on post-fs-data\n    setprop persist.sys.timezone ${env.timezone}\n", MODE_FILE)
         }
+    }
+
+    /**
+     * Android 13's `mdnsd` uses legacy `FD_SET()` (max fd 1024), which aborts under FORTIFY
+     * (`FD_SET: file descriptor >= FD_SETSIZE 1024`) in rootless containers where higher FDs are
+     * assigned. Point its on-demand oneshot service to `/system/bin/true` so `ctl.start mdnsd`
+     * exits 0 cleanly without generating startup tombstones or leaving any container markers.
+     */
+    private fun silenceRootlessIncompatibleDaemons(rootfs: File) {
+        val mdnsRc = File(rootfs, "system/etc/init/mdnsd.rc")
+        if (!mdnsRc.isFile) return
+        val original = runCatching { mdnsRc.readText(Charsets.UTF_8) }.getOrNull() ?: return
+        if ("/system/bin/mdnsd" !in original) return
+        val replacement = buildString {
+            appendLine("service mdnsd /system/bin/true")
+            appendLine("    class main")
+            appendLine("    user mdnsr")
+            appendLine("    group inet")
+            appendLine("    disabled")
+            appendLine("    oneshot")
+        }
+        writeTextAtomically(mdnsRc, replacement, MODE_FILE)
     }
 
     private fun removeWaydroidBloatApps(rootfs: File) {

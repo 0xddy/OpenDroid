@@ -33,7 +33,11 @@ class ContainerIncidentStore(
                 val trimmed = line.trim()
                 if (trimmed.isNotEmpty()) {
                     runCatching { json.decodeFromString(ContainerIncident.serializer(), trimmed) }
-                        .onSuccess { items.add(it) }
+                        .onSuccess { inc ->
+                            if (!GuestIncidentParsers.isKnownRootlessNoise(inc)) {
+                                items.add(inc)
+                            }
+                        }
                 }
             }
         }

@@ -275,6 +275,7 @@ internal fun incidentKindLabel(kind: IncidentKind): String = when (kind) {
     IncidentKind.OOM -> "OOM"
     IncidentKind.NATIVE_CRASH -> "Native"
     IncidentKind.JAVA_CRASH -> "Crash"
+    IncidentKind.SYSTEM_WARNING -> "告警"
     IncidentKind.UI_FREEZE -> "卡死"
     IncidentKind.SYSTEM_HANG -> "假死"
     IncidentKind.BOOT_HANG -> "启动超时"

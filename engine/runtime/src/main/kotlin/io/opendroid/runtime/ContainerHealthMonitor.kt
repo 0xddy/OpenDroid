@@ -381,8 +381,12 @@ class ContainerHealthMonitor(
         }
 
         // 2. /data/tombstones/
-        scanDir(File(guestDataDir, "tombstones"), watch, minTimestampMs) { file, text ->
-            if (file.name.endsWith(".pb")) return@scanDir
+        scanDir(
+            dir = File(guestDataDir, "tombstones"),
+            watch = watch,
+            minTimestampMs = minTimestampMs,
+            fileFilter = { f -> !f.name.endsWith(".pb", ignoreCase = true) },
+        ) { file, text ->
             val inc = GuestIncidentParsers.parseTombstone(
                 instanceId = instanceId,
                 runId = watch.runId,
@@ -390,11 +394,21 @@ class ContainerHealthMonitor(
                 text = text,
                 timestampMs = file.lastModified().takeIf { it > 0L } ?: System.currentTimeMillis(),
             ).copy(guestMemAvailableMb = watch.guestMemAvailMb, hostMemAvailableMb = hostAvailMb)
-            recordIncident(instanceId, inc)
+            if (!GuestIncidentParsers.isKnownRootlessNoise(inc)) {
+                recordIncident(instanceId, inc)
+            }
         }
 
-        // 3. /data/system/dropbox/
-        scanDir(File(guestDataDir, "system/dropbox"), watch, minTimestampMs) { file, text ->
+        // 3. /data/system/dropbox/ (skip binary protobufs and redundant SYSTEM_TOMBSTONE mirrors)
+        scanDir(
+            dir = File(guestDataDir, "system/dropbox"),
+            watch = watch,
+            minTimestampMs = minTimestampMs,
+            fileFilter = { f ->
+                val lower = f.name.lowercase(java.util.Locale.ROOT)
+                !lower.endsWith(".dat") && !lower.endsWith(".pb") && "system_tombstone" !in lower
+            },
+        ) { file, text ->
             val inc = GuestIncidentParsers.parseDropboxEntry(
                 instanceId = instanceId,
                 runId = watch.runId,
@@ -402,7 +416,7 @@ class ContainerHealthMonitor(
                 text = text,
                 timestampMs = file.lastModified().takeIf { it > 0L } ?: System.currentTimeMillis(),
             )?.copy(guestMemAvailableMb = watch.guestMemAvailMb, hostMemAvailableMb = hostAvailMb)
-            if (inc != null) {
+            if (inc != null && !GuestIncidentParsers.isKnownRootlessNoise(inc)) {
                 recordIncident(instanceId, inc)
             }
         }
@@ -412,10 +426,11 @@ class ContainerHealthMonitor(
         dir: File,
         watch: RunWatchState,
         minTimestampMs: Long,
+        fileFilter: (File) -> Boolean = { true },
         onNewFile: (File, String) -> Unit,
     ) {
         if (!dir.isDirectory) return
-        val files = runCatching { dir.listFiles { f -> f.isFile && f.length() > 0L } }.getOrNull().orEmpty()
+        val files = runCatching { dir.listFiles { f -> f.isFile && f.length() > 0L && fileFilter(f) } }.getOrNull().orEmpty()
         for (file in files.sortedByDescending { it.lastModified() }.take(30)) {
             val mtime = file.lastModified()
             if (mtime > 0L && mtime < minTimestampMs) continue

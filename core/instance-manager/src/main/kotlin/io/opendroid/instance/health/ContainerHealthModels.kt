@@ -17,6 +17,7 @@ enum class IncidentKind {
     OOM,
     NATIVE_CRASH,
     JAVA_CRASH,
+    SYSTEM_WARNING,
     UI_FREEZE,
     SYSTEM_HANG,
     BOOT_HANG,

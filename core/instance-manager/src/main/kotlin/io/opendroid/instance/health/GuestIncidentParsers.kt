@@ -115,13 +115,23 @@ object GuestIncidentParsers {
         timestampMs: Long,
     ): ContainerIncident? {
         val lower = fileName.lowercase(Locale.ROOT)
+        // Skip binary protobuf dumps and DropBox mirrors of /data/tombstones/ (already parsed directly).
+        if (lower.endsWith(".dat") || lower.endsWith(".pb") || "system_tombstone" in lower) {
+            return null
+        }
+        val isWtf = "wtf" in lower
         val kind = when {
             "watchdog" in lower -> IncidentKind.SYSTEM_HANG
             "_anr" in lower || "anr@" in lower -> IncidentKind.ANR
             "tombstone" in lower || "native_crash" in lower -> IncidentKind.NATIVE_CRASH
             "lowmem" in lower || "oom" in lower -> IncidentKind.OOM
-            "crash" in lower || "wtf" in lower -> IncidentKind.JAVA_CRASH
+            isWtf -> IncidentKind.SYSTEM_WARNING
+            "crash" in lower -> IncidentKind.JAVA_CRASH
             else -> return null
+        }
+
+        if (isWtf && isExpectedRootlessBpfWtf(text)) {
+            return null
         }
 
         val lines = text.lineSequence().take(120).toList()
@@ -138,7 +148,6 @@ object GuestIncidentParsers {
             it.contains("Exception") || it.contains("Error:") || it.startsWith("Caused by:")
         }?.trim().orEmpty()
 
-        val isWtf = "wtf" in lower
         val summary = subject.ifBlank { exceptionLine }.ifBlank { "DropBox 记录：$fileName" }
         val severity = when {
             isWtf -> IncidentSeverity.INFO
@@ -281,6 +290,35 @@ object GuestIncidentParsers {
         if (m != null) return m.groupValues[1]
         val m2 = Regex("""\b([a-zA-Z][a-zA-Z0-9_]*\.[a-zA-Z0-9_.]+)\b""").find(line)
         return m2?.groupValues?.getOrNull(1) ?: "guest"
+    }
+
+    fun isExpectedRootlessBpfWtf(text: String): Boolean {
+        val low = text.lowercase(Locale.ROOT)
+        return "nativebpffdget failed: eacces" in low ||
+            ("bpfinterfacemapupdater" in low && "null bpf map" in low)
+    }
+
+    /**
+     * Identifies known harmless rootless-sandbox artifacts (duplicate DropBox tombstone mirrors,
+     * binary protobuf DropBox files, unprivileged kernel BPF EACCES WTFs, and mdnsd FD_SETSIZE aborts)
+     * so real ANR/OOM/crash incidents stay prominent.
+     */
+    fun isKnownRootlessNoise(incident: ContainerIncident): Boolean {
+        val src = incident.source.lowercase(Locale.ROOT)
+        if (src.startsWith("dropbox:") && (src.endsWith(".dat") || src.endsWith(".pb") || "system_tombstone" in src)) {
+            return true
+        }
+        if ("wtf" in src && isExpectedRootlessBpfWtf("${incident.summary}\n${incident.details}")) {
+            return true
+        }
+        val proc = incident.processName.lowercase(Locale.ROOT)
+        if (proc.endsWith("/mdnsd") || proc == "mdnsd") {
+            val combined = "${incident.summary}\n${incident.details}".lowercase(Locale.ROOT)
+            if ("fd_setsize" in combined || "mdnsposixgetfdset" in combined) {
+                return true
+            }
+        }
+        return false
     }
 
     fun sha256Short(input: String): String {
