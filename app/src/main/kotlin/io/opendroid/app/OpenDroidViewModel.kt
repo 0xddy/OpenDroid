@@ -379,6 +379,30 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
         createInstanceFromVromFile(preview.stagedFile, preview.deleteStagedAfterUse, resolved, onCreated)
     }
 
+    fun createFromBundledRom(
+        rom: io.opendroid.runtime.BundledRomInfo,
+        options: CreateInstanceOptions,
+        onCreated: (String) -> Unit = {},
+    ) {
+        ImageCompatibility.pageSizeError(rom.pageSizes, compatibility.value.pageSizeBytes)?.let {
+            _bannerMessage.value = it
+            return
+        }
+        val resolved = resolveOfflineGappsOption(
+            options = options,
+            apiLevel = rom.apiLevel,
+            romIncludesGapps = rom.includesGapps,
+        ) ?: return
+        createInstanceFromVromPath(
+            vromPath = rom.assetUri,
+            expectedUnpackBytes = rom.unpackedBytes,
+            archiveSha256Hint = rom.sha256,
+            deleteFileAfterUse = null,
+            options = resolved,
+            onCreated = onCreated,
+        )
+    }
+
     fun createFromLocalVrom(
         entry: LocalVromEntry,
         options: CreateInstanceOptions,
@@ -688,6 +712,22 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
         deleteSourceAfterUse: Boolean,
         options: CreateInstanceOptions,
         onCreated: (String) -> Unit = {},
+    ) = createInstanceFromVromPath(
+        vromPath = vromFile.absolutePath,
+        expectedUnpackBytes = 0L,
+        archiveSha256Hint = "",
+        deleteFileAfterUse = if (deleteSourceAfterUse) vromFile else null,
+        options = options,
+        onCreated = onCreated,
+    )
+
+    private fun createInstanceFromVromPath(
+        vromPath: String,
+        expectedUnpackBytes: Long,
+        archiveSha256Hint: String,
+        deleteFileAfterUse: File?,
+        options: CreateInstanceOptions,
+        onCreated: (String) -> Unit = {},
     ) {
         if (_isCreatingInstance.value) {
             _bannerMessage.value = "正在创建虚拟机，请稍候"
@@ -723,7 +763,7 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
                         operationId = "import-${System.nanoTime()}",
                         instanceId = instanceId,
                         name = options.name.trim(),
-                        vromPath = vromFile.absolutePath,
+                        vromPath = vromPath,
                         displayWidth = w,
                         displayHeight = h,
                         dpi = dpi,
@@ -732,6 +772,8 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
                         containerRootEnabled = options.containerRootEnabled,
                         environmentProfile = profile,
                         systemAddons = addons,
+                        expectedUnpackBytes = expectedUnpackBytes,
+                        archiveSha256Hint = archiveSha256Hint,
                     ),
                 )
                 _bannerMessage.value = receipt.message
@@ -745,9 +787,7 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
                 }
             } finally {
                 _isCreatingInstance.value = false
-                if (deleteSourceAfterUse) {
-                    vromFile.delete()
-                }
+                deleteFileAfterUse?.delete()
                 refreshEnvironment()
             }
         }

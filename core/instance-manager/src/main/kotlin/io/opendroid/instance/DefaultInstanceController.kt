@@ -16,6 +16,7 @@ import io.opendroid.engine.api.RunId
 import io.opendroid.engine.api.StopReason
 import io.opendroid.engine.api.TouchAction
 import io.opendroid.engine.api.TouchContact
+import io.opendroid.image.DefaultImageManager
 import io.opendroid.image.HostImageEnvironment
 import io.opendroid.image.ImageCheckResult
 import io.opendroid.image.ImageCompatibility
@@ -338,6 +339,7 @@ class DefaultInstanceController(
                     )
                 }
 
+                val isAssetVrom = cmd.vromPath.startsWith(DefaultImageManager.ASSET_URI_PREFIX)
                 val vromFile = File(cmd.vromPath)
                 val targetDir = resolveInstanceDir(cmd.instanceId)
                 updateState(cmd.instanceId) {
@@ -345,7 +347,7 @@ class DefaultInstanceController(
                         status = InstanceStatus.VALIDATING,
                         bootStage = BootStage.VALIDATING,
                         progress = 0.05f,
-                        stageMessage = "正在校验本地镜像与设备兼容性…",
+                        stageMessage = if (isAssetVrom) "正在准备内置镜像与设备兼容性校验…" else "正在校验本地镜像与设备兼容性…",
                         lastFailedStage = null,
                         errorCode = null,
                         errorMessage = null,
@@ -353,50 +355,64 @@ class DefaultInstanceController(
                 }
 
                 var createdMeta: InstanceMetadata? = null
-                val unpackResult = imageManager.unpackToInstance(
-                    vromFile = vromFile,
-                    instanceDir = targetDir,
-                    env = hostEnvironmentProvider(),
-                    onProgress = { progress ->
-                        updateState(cmd.instanceId) {
-                            it.copy(
-                                status = InstanceStatus.UNPACKING,
-                                bootStage = BootStage.UNPACKING,
-                                progress = progress.fraction,
-                                stageMessage = progress.stepName,
-                            )
-                        }
-                    },
-                    beforeCommit = { stagingDir, inspection ->
-                        val meta = InstanceMetadata(
-                            instanceId = cmd.instanceId,
-                            name = cmd.name.ifBlank { inspection.manifest.displayName },
-                            instanceFormatVersion = InstanceMetadata.CURRENT_INSTANCE_FORMAT_VERSION,
-                            imageSha256 = inspection.archiveSha256,
-                            imageDisplayName = inspection.manifest.displayName,
-                            androidVersion = inspection.manifest.androidVersion,
-                            apiLevel = inspection.manifest.apiLevel,
-                            pageSizes = inspection.manifest.pageSizes,
-                            lastSuccessfulEngineCommit = "",
-                            requiredCapabilities = InstanceMetadata.DEFAULT_REQUIRED_CAPABILITIES,
-                            createdAtMs = System.currentTimeMillis(),
-                            displayWidth = cmd.displayWidth,
-                            displayHeight = cmd.displayHeight,
-                            dpi = cmd.dpi,
-                            refreshHz = cmd.refreshHz,
-                            ramMb = cmd.ramMb,
-                            renderer = cmd.renderer,
-                            storagePath = targetDir.absolutePath,
-                            sourceVromPath = vromFile.absolutePath,
-                            containerRootEnabled = cmd.containerRootEnabled,
-                            environmentProfile = cmd.environmentProfile,
-                            systemAddons = cmd.systemAddons,
-                            bootCount = 0,
+                val progressCallback: (io.opendroid.image.UnpackProgress) -> Unit = { progress ->
+                    updateState(cmd.instanceId) {
+                        it.copy(
+                            status = InstanceStatus.UNPACKING,
+                            bootStage = BootStage.UNPACKING,
+                            progress = progress.fraction,
+                            stageMessage = progress.stepName,
                         )
-                        metadataStore.writeAtomic(stagingDir, meta)
-                        createdMeta = meta
-                    },
-                )
+                    }
+                }
+                val commitCallback: (File, io.opendroid.image.VromInspection) -> Unit = { stagingDir, inspection ->
+                    val meta = InstanceMetadata(
+                        instanceId = cmd.instanceId,
+                        name = cmd.name.ifBlank { inspection.manifest.displayName },
+                        instanceFormatVersion = InstanceMetadata.CURRENT_INSTANCE_FORMAT_VERSION,
+                        imageSha256 = inspection.archiveSha256,
+                        imageDisplayName = inspection.manifest.displayName,
+                        androidVersion = inspection.manifest.androidVersion,
+                        apiLevel = inspection.manifest.apiLevel,
+                        pageSizes = inspection.manifest.pageSizes,
+                        lastSuccessfulEngineCommit = "",
+                        requiredCapabilities = InstanceMetadata.DEFAULT_REQUIRED_CAPABILITIES,
+                        createdAtMs = System.currentTimeMillis(),
+                        displayWidth = cmd.displayWidth,
+                        displayHeight = cmd.displayHeight,
+                        dpi = cmd.dpi,
+                        refreshHz = cmd.refreshHz,
+                        ramMb = cmd.ramMb,
+                        renderer = cmd.renderer,
+                        storagePath = targetDir.absolutePath,
+                        sourceVromPath = if (isAssetVrom) cmd.vromPath else vromFile.absolutePath,
+                        containerRootEnabled = cmd.containerRootEnabled,
+                        environmentProfile = cmd.environmentProfile,
+                        systemAddons = cmd.systemAddons,
+                        bootCount = 0,
+                    )
+                    metadataStore.writeAtomic(stagingDir, meta)
+                    createdMeta = meta
+                }
+                val unpackResult = if (isAssetVrom) {
+                    imageManager.unpackAssetToInstance(
+                        assetUri = cmd.vromPath,
+                        instanceDir = targetDir,
+                        env = hostEnvironmentProvider(),
+                        expectedUnpackBytes = cmd.expectedUnpackBytes,
+                        archiveSha256Hint = cmd.archiveSha256Hint,
+                        onProgress = progressCallback,
+                        beforeCommit = commitCallback,
+                    )
+                } else {
+                    imageManager.unpackToInstance(
+                        vromFile = vromFile,
+                        instanceDir = targetDir,
+                        env = hostEnvironmentProvider(),
+                        onProgress = progressCallback,
+                        beforeCommit = commitCallback,
+                    )
+                }
 
                 unpackResult.fold(
                     onSuccess = {

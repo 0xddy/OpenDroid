@@ -17,8 +17,8 @@ android {
     }
 
     androidResources {
-        // Bundled GApps ZIPs, LSPosed APKs/DEX/SO, and Aurora Store are already compressed/native.
-        noCompress += listOf("zip", "apk", "dex", "so")
+        // Bundled ROMs (.vrom), GApps ZIPs, LSPosed APKs/DEX/SO, and Aurora Store are already compressed/native.
+        noCompress += listOf("zip", "apk", "dex", "so", "vrom")
     }
 
     defaultConfig {
@@ -80,8 +80,9 @@ android {
 }
 
 val prepareBundledAddons = tasks.register<Exec>("prepareBundledAddons") {
-    description = "Stages offline-bundled GMS (A13/A16), Vector/LSPosed, and Aurora Store into APK assets."
+    description = "Stages offline-bundled ROMs (A13/A16), GMS (A13/A16), Vector/LSPosed, and Aurora Store into APK assets."
     val scriptFile = rootProject.file("scripts/prepare_bundled_addons.py")
+    val repoImagesDir = rootProject.file("images")
     inputs.file(scriptFile)
     outputs.dir(generatedBundledAddonsDir)
 
@@ -91,6 +92,8 @@ val prepareBundledAddons = tasks.register<Exec>("prepareBundledAddons") {
         commandLine(
             "python3",
             scriptFile.absolutePath,
+            "--repo-images-dir",
+            repoImagesDir.absolutePath,
             "--out-dir",
             outDir.absolutePath,
         )

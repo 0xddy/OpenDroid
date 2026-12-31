@@ -4,6 +4,7 @@ import io.opendroid.image.BuiltInRomCatalog
 import io.opendroid.image.ImageCompatibility
 import io.opendroid.image.VromManifest
 import io.opendroid.image.supportsPageSize
+import io.opendroid.runtime.BundledRomInfo
 import java.io.File
 
 /** Local `.vrom` archive scanned on device with its lightweight parsed manifest (no payload hash). */
@@ -37,6 +38,7 @@ data class AndroidVersionChoice(
     val subtitle: String,
     val supports16Kb: Boolean,
     val bundledGmsAvailable: Boolean,
+    val bundledRoms: List<BundledRomInfo> = emptyList(),
     val readyLocalRoms: List<LocalVromEntry>,
     val builtInRoms: List<BuiltInRomStatus>,
 ) {
@@ -48,16 +50,19 @@ data class AndroidVersionChoice(
     }
 
     fun hasReadyRomForHost(hostPageSize: Int): Boolean =
-        readyLocalRoms.any { it.supportsPageSize(hostPageSize) } ||
+        bundledRoms.any { it.supportsPageSize(hostPageSize) } ||
+            readyLocalRoms.any { it.supportsPageSize(hostPageSize) } ||
             builtInRoms.any { it.isReadyLocally && it.supportsPageSize(hostPageSize) }
 
     fun hasSelectableRomForHost(hostPageSize: Int): Boolean =
-        readyLocalRoms.any { it.supportsPageSize(hostPageSize) } ||
+        bundledRoms.any { it.supportsPageSize(hostPageSize) } ||
+            readyLocalRoms.any { it.supportsPageSize(hostPageSize) } ||
             builtInRoms.any { it.supportsPageSize(hostPageSize) }
 }
 
 /** Unified ROM choice selected in Step 3 (`选择 ROM`). */
 sealed interface SelectedRomSource {
+    data class BundledAsset(val rom: BundledRomInfo) : SelectedRomSource
     data class LocalFile(val entry: LocalVromEntry) : SelectedRomSource
     data class BuiltInCatalogRom(val status: BuiltInRomStatus) : SelectedRomSource
     data class PickedPreview(val preview: VromPreviewState.Valid) : SelectedRomSource
@@ -70,6 +75,7 @@ internal fun AndroidVersionChoice.resolveRom(
     builtInId: String,
     usePreview: Boolean,
     preview: VromPreviewState?,
+    bundledId: String = "",
 ): SelectedRomSource? {
     if (usePreview) {
         val picked = preview as? VromPreviewState.Valid ?: return null
@@ -78,10 +84,13 @@ internal fun AndroidVersionChoice.resolveRom(
         return SelectedRomSource.PickedPreview(picked)
     }
 
+    val bundled = bundledRoms.filter { it.supportsPageSize(hostPageSize) }
     val local = readyLocalRoms.filter { it.supportsPageSize(hostPageSize) }
     val catalog = builtInRoms.filter { it.supportsPageSize(hostPageSize) }
+    bundled.firstOrNull { it.id == bundledId }?.let { return SelectedRomSource.BundledAsset(it) }
     local.firstOrNull { it.file.absolutePath == localPath }?.let { return SelectedRomSource.LocalFile(it) }
     catalog.firstOrNull { it.spec.id == builtInId }?.let { return SelectedRomSource.BuiltInCatalogRom(it) }
+    bundled.firstOrNull()?.let { return SelectedRomSource.BundledAsset(it) }
     local.firstOrNull()?.let { return SelectedRomSource.LocalFile(it) }
     return (catalog.firstOrNull { it.isReadyLocally } ?: catalog.firstOrNull())
         ?.let(SelectedRomSource::BuiltInCatalogRom)
@@ -102,8 +111,12 @@ object VmVersionCatalog {
         builtInRoms: List<BuiltInRomStatus>,
         bundledGmsApiLevels: Set<Int>,
         pickedManifest: VromManifest? = null,
+        bundledRoms: List<BundledRomInfo> = emptyList(),
     ): List<AndroidVersionChoice> {
         val knownApis = linkedSetOf(36, 33)
+        for (rom in bundledRoms) {
+            if (rom.apiLevel in 33..37) knownApis.add(rom.apiLevel)
+        }
         for (entry in localVroms) {
             val api = entry.apiLevel
             if (api != null && api in 33..37) knownApis.add(api)
@@ -112,16 +125,22 @@ object VmVersionCatalog {
         val orderedApis = knownApis.sortedDescending()
         return orderedApis.map { api ->
             val ver = (api - 20).toString()
+            val matchingBundled = bundledRoms.filter { it.apiLevel == api }
             val matchingLocal = localVroms.filter { it.apiLevel == api }
-            // Keep clean base ROMs per Android version; Google services & device presets are
-            // configured in Step 1 (机型环境) and Step 4 (初始服务).
+            // Keep clean base ROMs per Android version; when APK already bundles a ROM for this
+            // Android version, omit redundant remote catalog downloads.
             val localCanonPaths = matchingLocal.map { it.file.absolutePath }.toSet()
-            val matchingBuiltIn = builtInRoms
-                .filter { it.spec.apiLevel == api }
-                .filterNot { it.spec.includesGoogleServices && api in bundledGmsApiLevels }
-                .filterNot { it.spec.id == BuiltInRomCatalog.ID_COLOROS_13 }
-                .filterNot { it.cachedFile != null && it.cachedFile.absolutePath in localCanonPaths }
+            val matchingBuiltIn = if (matchingBundled.isNotEmpty()) {
+                emptyList()
+            } else {
+                builtInRoms
+                    .filter { it.spec.apiLevel == api }
+                    .filterNot { it.spec.includesGoogleServices && api in bundledGmsApiLevels }
+                    .filterNot { it.spec.id == BuiltInRomCatalog.ID_COLOROS_13 }
+                    .filterNot { it.cachedFile != null && it.cachedFile.absolutePath in localCanonPaths }
+            }
             val supports16k = api >= 35 ||
+                matchingBundled.any { it.supportsPageSize(ImageCompatibility.PAGE_16K) } ||
                 matchingLocal.any { it.supportsPageSize(ImageCompatibility.PAGE_16K) } ||
                 matchingBuiltIn.any { it.supportsPageSize(ImageCompatibility.PAGE_16K) } ||
                 (pickedManifest?.apiLevel == api && pickedManifest.pageSizes.supportsPageSize(ImageCompatibility.PAGE_16K))
@@ -137,6 +156,7 @@ object VmVersionCatalog {
                 subtitle = subtitle,
                 supports16Kb = supports16k,
                 bundledGmsAvailable = api in bundledGmsApiLevels,
+                bundledRoms = matchingBundled,
                 readyLocalRoms = matchingLocal,
                 builtInRoms = matchingBuiltIn,
             )

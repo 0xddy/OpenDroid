@@ -3,6 +3,7 @@ package io.opendroid.app
 import io.opendroid.image.BuiltInRomCatalog
 import io.opendroid.image.VromInspection
 import io.opendroid.image.VromManifest
+import io.opendroid.runtime.BundledRomInfo
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -130,6 +131,56 @@ class VmCreationModelsTest {
         assertEquals(SelectedRomSource.PickedPreview(preview), choice.resolveRom(16384, "", "", true, preview))
         assertNull(choice.resolveRom(4096, "", "", true, preview))
         assertNull(choices.first { it.apiLevel == 36 }.resolveRom(16384, "", "", true, preview))
+    }
+
+    @Test
+    fun bundledRomsMarkBothVersionsReadyAndHideRemoteCatalogDuplicates() {
+        val rom16 = BundledRomInfo(
+            id = "bundled_a16_lineage23",
+            fileName = "od16-lineage23-4k16k.vrom",
+            displayName = "Android 16 ARM64 4K/16K",
+            androidVersion = "16",
+            apiLevel = 36,
+            pageSizes = listOf(4096, 16384),
+            assetPath = "addons/roms/od16-lineage23-4k16k.vrom",
+            sizeBytes = 900L * 1024 * 1024,
+            unpackedBytes = 2_100_000_000L,
+        )
+        val rom13 = BundledRomInfo(
+            id = "bundled_a13_lineage20",
+            fileName = "od13-lineage20-4k.vrom",
+            displayName = "OpenDroid13",
+            androidVersion = "13",
+            apiLevel = 33,
+            pageSizes = listOf(4096),
+            assetPath = "addons/roms/od13-lineage20-4k.vrom",
+            sizeBytes = 740L * 1024 * 1024,
+            unpackedBytes = 1_868_000_000L,
+        )
+        val builtIn = BuiltInRomCatalog.entries.map { BuiltInRomStatus(it, null) }
+        val choices = VmVersionCatalog.buildChoices(
+            localVroms = emptyList(),
+            builtInRoms = builtIn,
+            bundledGmsApiLevels = setOf(33, 36),
+            bundledRoms = listOf(rom16, rom13),
+        )
+
+        val a16 = choices.first { it.apiLevel == 36 }
+        val a13 = choices.first { it.apiLevel == 33 }
+        assertTrue(a16.hasReadyRomForHost(4096))
+        assertTrue(a16.hasReadyRomForHost(16384))
+        assertEquals(SelectedRomSource.BundledAsset(rom16), a16.resolveRom(4096, "", "", false, null))
+        assertEquals(SelectedRomSource.BundledAsset(rom16), a16.resolveRom(16384, "", "", false, null))
+        assertTrue(a16.builtInRoms.isEmpty())
+
+        assertTrue(a13.hasReadyRomForHost(4096))
+        assertFalse(a13.hasReadyRomForHost(16384))
+        assertEquals(SelectedRomSource.BundledAsset(rom13), a13.resolveRom(4096, "", "", false, null))
+        assertTrue(a13.builtInRoms.isEmpty())
+
+        // Both 4K and 16K hosts prefer Android 16 when its bundled dual-page ROM is ready.
+        assertEquals(36, VmVersionCatalog.preferredApiLevel(choices, 4096))
+        assertEquals(36, VmVersionCatalog.preferredApiLevel(choices, 16384))
     }
 
     @Test

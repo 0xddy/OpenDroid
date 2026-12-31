@@ -14,6 +14,7 @@ Stages them into the Gradle generated assets directory (`--out-dir`) together wi
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import hashlib
 import json
 import os
@@ -97,6 +98,25 @@ AURORA_SPEC = {
     "url": "https://f-droid.org/repo/com.aurora.store_78.apk",
     "sha256": "",
 }
+
+BUNDLED_ROM_SPECS = [
+    {
+        "id": "bundled_a16_lineage23",
+        "fileName": "od16-lineage23-4k16k.vrom",
+        "sourceCandidates": ["od16-lineage23-4k16k.vrom"],
+        "assetRel": "addons/roms/od16-lineage23-4k16k.vrom",
+        "expectedApi": 36,
+        "defaultPageSizes": [4096, 16384],
+    },
+    {
+        "id": "bundled_a13_lineage20",
+        "fileName": "od13-lineage20-4k.vrom",
+        "sourceCandidates": ["od13-compressed.vrom", "od13-lineage20-4k.vrom", "waydroid-lineage20-vanilla.vrom"],
+        "assetRel": "addons/roms/od13-lineage20-4k.vrom",
+        "expectedApi": 33,
+        "defaultPageSizes": [4096],
+    },
+]
 
 
 def is_core_gapps_entry(name: str) -> bool:
@@ -283,13 +303,242 @@ def copy_if_changed(src: Path, dst: Path) -> None:
     if dst.is_file():
         st_s = src.stat()
         st_d = dst.stat()
+        if st_s.st_ino == st_d.st_ino and st_s.st_dev == st_d.st_dev:
+            return
         if st_s.st_size == st_d.st_size and st_s.st_mtime_ns == st_d.st_mtime_ns:
             return
         if st_s.st_size == st_d.st_size and cached_sha256(src) == sha256_file(dst):
             return
     tmp = dst.with_name(f".{dst.name}.tmp")
-    shutil.copy2(src, tmp)
+    if tmp.exists():
+        tmp.unlink()
+    try:
+        os.link(src, tmp)
+    except OSError:
+        shutil.copy2(src, tmp)
     tmp.replace(dst)
+
+
+def _deflate_member_to_temp(args: tuple[str, str, str, str]) -> tuple[str, str, int, int, str]:
+    """Worker: streams one member from source .vrom, verifies SHA-256, and writes level-9 raw deflate stream."""
+    src_path, member_name, expected_sha, out_raw_path = args
+    comp = zlib.compressobj(level=9, method=zlib.DEFLATED, wbits=-zlib.MAX_WBITS)
+    h = hashlib.sha256()
+    crc = 0
+    uncomp_size = 0
+    comp_size = 0
+    with ZipFile(src_path, "r") as zf, zf.open(member_name, "r") as inp, open(out_raw_path, "wb") as out:
+        while True:
+            chunk = inp.read(512 * 1024)
+            if not chunk:
+                break
+            uncomp_size += len(chunk)
+            crc = zlib.crc32(chunk, crc) & 0xFFFFFFFF
+            h.update(chunk)
+            c = comp.compress(chunk)
+            if c:
+                out.write(c)
+                comp_size += len(c)
+        tail = comp.flush()
+        if tail:
+            out.write(tail)
+            comp_size += len(tail)
+    actual_sha = h.hexdigest()
+    if actual_sha.lower() != expected_sha.lower():
+        raise RuntimeError(f"{member_name} SHA-256 mismatch: {actual_sha} != {expected_sha}")
+    return member_name, out_raw_path, uncomp_size, crc, actual_sha
+
+
+def _write_raw_deflate_zip(dest: Path, manifest_bytes: bytes, raw_members: list[tuple[str, Path, int, int]]) -> None:
+    """Assemble a clean standard ZIP with manifest.json FIRST followed by pre-deflated payload entries."""
+    cd_records: list[bytes] = []
+    offset = 0
+
+    def emit_entry(name: str, comp_data_path: Path | None, comp_bytes: bytes | None, uncomp_size: int, crc: int, method: int) -> None:
+        nonlocal offset
+        name_b = name.encode("utf-8")
+        if comp_data_path is not None:
+            comp_size = comp_data_path.stat().st_size
+        else:
+            assert comp_bytes is not None
+            comp_size = len(comp_bytes)
+        if uncomp_size >= 0xFFFFFFFF or comp_size >= 0xFFFFFFFF or offset >= 0xFFFFFFFF:
+            raise RuntimeError(f"Entry {name} requires ZIP64 (uncomp={uncomp_size}, comp={comp_size}, off={offset})")
+        lfh = struct.pack(
+            "<IHHHHHIIIHH",
+            0x04034B50,
+            20,  # version needed 2.0
+            0,   # flags
+            method,
+            0,   # mod time
+            0,   # mod date
+            crc,
+            comp_size,
+            uncomp_size,
+            len(name_b),
+            0,   # extra len
+        )
+        out.write(lfh)
+        out.write(name_b)
+        if comp_data_path is not None:
+            with comp_data_path.open("rb") as rf:
+                shutil.copyfileobj(rf, out, length=512 * 1024)
+        else:
+            assert comp_bytes is not None
+            out.write(comp_bytes)
+
+        cd = struct.pack(
+            "<IHHHHHHIIIHHHHHII",
+            0x02014B50,
+            20,  # version made by
+            20,  # version needed
+            0,   # flags
+            method,
+            0,
+            0,
+            crc,
+            comp_size,
+            uncomp_size,
+            len(name_b),
+            0,  # extra len
+            0,  # comment len
+            0,  # disk start
+            0,  # internal attrs
+            0,  # external attrs
+            offset,
+        )
+        cd_records.append(cd + name_b)
+        offset += len(lfh) + len(name_b) + comp_size
+
+    with dest.open("wb") as out:
+        m_comp = zlib.compressobj(level=9, method=zlib.DEFLATED, wbits=-zlib.MAX_WBITS)
+        m_payload = m_comp.compress(manifest_bytes) + m_comp.flush()
+        m_crc = zlib.crc32(manifest_bytes) & 0xFFFFFFFF
+        emit_entry("manifest.json", None, m_payload, len(manifest_bytes), m_crc, ZIP_DEFLATED)
+
+        for name, raw_path, uncomp_size, crc in raw_members:
+            emit_entry(name, raw_path, None, uncomp_size, crc, ZIP_DEFLATED)
+
+        cd_offset = offset
+        cd_blob = b"".join(cd_records)
+        out.write(cd_blob)
+        eocd = struct.pack(
+            "<IHHHHIIH",
+            0x06054B50,
+            0,
+            0,
+            len(cd_records),
+            len(cd_records),
+            len(cd_blob),
+            cd_offset,
+            0,
+        )
+        out.write(eocd)
+
+
+def inspect_cached_vrom(path: Path, expected_api: int) -> tuple[dict, int]:
+    with ZipFile(path, "r") as zf:
+        infos = zf.infolist()
+        if not infos or infos[0].filename != "manifest.json":
+            raise RuntimeError(f"{path.name}: manifest.json must be the first ZIP entry")
+        manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
+        if manifest.get("kind") != "waydroid" or manifest.get("apiLevel") != expected_api:
+            raise RuntimeError(f"{path.name}: manifest api mismatch ({manifest.get('apiLevel')} != {expected_api})")
+        names = {i.filename: i for i in infos}
+        if "system.img" not in names:
+            raise RuntimeError(f"{path.name}: missing system.img")
+        unpacked = sum(names[n].file_size for n in ("vendor.img", "system.img") if n in names)
+        return manifest, unpacked
+
+
+def optimize_vrom_to_cache(src: Path, dest: Path, expected_api: int, default_page_sizes: list[int]) -> None:
+    print(f"[addons] Optimizing bundled ROM {src.name} -> {dest.name} (level 9, manifest-first) ...")
+    with ZipFile(src, "r") as zf:
+        manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
+        if manifest.get("kind") != "waydroid" or manifest.get("apiLevel") != expected_api:
+            raise RuntimeError(f"{src}: expected API {expected_api}, got {manifest.get('apiLevel')}")
+        if not manifest.get("pageSizes"):
+            manifest["pageSizes"] = default_page_sizes
+        sha_map = manifest.get("sha256", {})
+        members = [name for name in ("vendor.img", "system.img") if name in zf.namelist()]
+        if "system.img" not in members:
+            raise RuntimeError(f"{src}: missing system.img")
+
+    manifest_bytes = (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp_zip = dest.with_name(f".{dest.name}.part")
+    with tempfile.TemporaryDirectory(prefix="vrom-opt-") as tmpd:
+        tasks = [
+            (str(src), name, sha_map[name], str(Path(tmpd) / f"{name}.deflate"))
+            for name in members
+        ]
+        results_by_name: dict[str, tuple[str, Path, int, int]] = {}
+        with concurrent.futures.ProcessPoolExecutor(max_workers=len(tasks)) as pool:
+            for name, raw_p, uncomp_size, crc, _ in pool.map(_deflate_member_to_temp, tasks):
+                results_by_name[name] = (name, Path(raw_p), uncomp_size, crc)
+        ordered = [results_by_name[name] for name in members]
+        _write_raw_deflate_zip(tmp_zip, manifest_bytes, ordered)
+
+    inspect_cached_vrom(tmp_zip, expected_api)
+    tmp_zip.replace(dest)
+    saved_mb = (src.stat().st_size - dest.stat().st_size) / (1024 * 1024)
+    print(
+        f"[addons] Cached ROM {dest.name}: {dest.stat().st_size / (1024 * 1024):.1f} MiB "
+        f"(saved {saved_mb:.1f} MiB vs {src.name})"
+    )
+
+
+def stage_bundled_roms(cache_dir: Path, repo_images_dir: Path | None, out_dir: Path) -> list[dict]:
+    rom_cache_dir = cache_dir / "roms"
+    rom_cache_dir.mkdir(parents=True, exist_ok=True)
+    staged: list[dict] = []
+
+    for spec in BUNDLED_ROM_SPECS:
+        cached = rom_cache_dir / spec["fileName"]
+        valid_cached = False
+        if cached.is_file():
+            try:
+                inspect_cached_vrom(cached, spec["expectedApi"])
+                valid_cached = True
+            except Exception as exc:
+                print(f"[addons] Re-optimizing invalid cached ROM {cached.name}: {exc}")
+                cached.unlink()
+
+        if not valid_cached:
+            source_file: Path | None = None
+            search_dirs = [d for d in (repo_images_dir, rom_cache_dir, cache_dir) if d is not None and d.is_dir()]
+            for d in search_dirs:
+                for cand in spec["sourceCandidates"]:
+                    p = d / cand
+                    if p.is_file() and p.stat().st_size > 100 * 1024 * 1024:
+                        source_file = p
+                        break
+                if source_file is not None:
+                    break
+            if source_file is None:
+                print(f"[addons] Skipping bundled ROM {spec['fileName']}: source image not found locally.")
+                continue
+            optimize_vrom_to_cache(source_file, cached, spec["expectedApi"], spec["defaultPageSizes"])
+
+        manifest, unpacked_bytes = inspect_cached_vrom(cached, spec["expectedApi"])
+        dst = out_dir / spec["assetRel"]
+        copy_if_changed(cached, dst)
+        staged.append(
+            {
+                "id": spec["id"],
+                "fileName": spec["fileName"],
+                "displayName": manifest.get("displayName", spec["fileName"].removesuffix(".vrom")),
+                "androidVersion": manifest.get("androidVersion", str(spec["expectedApi"] - 20)),
+                "apiLevel": manifest["apiLevel"],
+                "pageSizes": manifest.get("pageSizes", spec["defaultPageSizes"]),
+                "description": manifest.get("description", ""),
+                "assetPath": spec["assetRel"],
+                "sizeBytes": dst.stat().st_size,
+                "unpackedBytes": unpacked_bytes,
+                "sha256": cached_sha256(cached),
+            }
+        )
+    return staged
 
 
 def write_bytes_if_changed(data: bytes, dst: Path) -> None:
@@ -354,6 +603,11 @@ def main() -> None:
         type=Path,
         default=Path(os.environ.get("OPENDROID_ADDONS_CACHE", Path.home() / "AndroidDev" / "addons-cache")),
     )
+    parser.add_argument(
+        "--repo-images-dir",
+        type=Path,
+        default=None,
+    )
     parser.add_argument("--out-dir", type=Path, required=True)
     args = parser.parse_args()
 
@@ -406,8 +660,11 @@ def main() -> None:
         "sha256": cached_sha256(aurora_cached),
     }
 
+    manifest_roms = stage_bundled_roms(cache_dir, args.repo_images_dir, out_dir)
+
     manifest = {
-        "schemaVersion": 1,
+        "schemaVersion": 2,
+        "roms": manifest_roms,
         "gapps": manifest_gapps,
         "lsposed": lsposed_meta,
         "apps": [aurora_meta],
@@ -416,9 +673,12 @@ def main() -> None:
     write_bytes_if_changed(manifest_bytes, out_dir / "addons" / "manifest.json")
 
     total_mb = (
-        sum(g["sizeBytes"] for g in manifest_gapps) + lsposed_meta["totalBytes"] + aurora_meta["sizeBytes"]
+        sum(r["sizeBytes"] for r in manifest_roms)
+        + sum(g["sizeBytes"] for g in manifest_gapps)
+        + lsposed_meta["totalBytes"]
+        + aurora_meta["sizeBytes"]
     ) / (1024 * 1024)
-    print(f"[addons] Bundled addons ready in {out_dir} (total {total_mb:.1f} MB, 100% offline).")
+    print(f"[addons] Bundled addons + {len(manifest_roms)} ROMs ready in {out_dir} (total {total_mb:.1f} MiB, 100% offline).")
 
 
 if __name__ == "__main__":

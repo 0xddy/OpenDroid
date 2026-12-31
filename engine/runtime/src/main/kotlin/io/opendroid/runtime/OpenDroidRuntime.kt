@@ -33,6 +33,7 @@ import io.opendroid.guest.GuestPackageIdentityResolver
 import io.opendroid.image.DefaultImageManager
 import io.opendroid.image.HostImageEnvironment
 import io.opendroid.image.ImageCompatibility
+import io.opendroid.image.supportsPageSize
 import io.opendroid.instance.DefaultInstanceController
 import io.opendroid.instance.DeviceEnvironmentProfile
 import io.opendroid.instance.InstanceCommand
@@ -104,6 +105,27 @@ data class GappsPackageSummary(
     val apiLevel: Int? = null,
 )
 
+data class BundledRomInfo(
+    val id: String,
+    val fileName: String,
+    val displayName: String,
+    val androidVersion: String,
+    val apiLevel: Int,
+    val pageSizes: List<Int>,
+    val description: String = "",
+    val assetPath: String,
+    val sizeBytes: Long,
+    val unpackedBytes: Long,
+    val sha256: String = "",
+) {
+    val assetUri: String get() = "${DefaultImageManager.ASSET_URI_PREFIX}$assetPath"
+    val title: String get() = fileName.removeSuffix(".vrom")
+    val includesGapps: Boolean
+        get() = listOf(fileName, displayName, description).any { it.contains("gapps", ignoreCase = true) }
+
+    fun supportsPageSize(hostPageSize: Int): Boolean = pageSizes.supportsPageSize(hostPageSize)
+}
+
 data class BundledGappsInfo(
     val apiLevel: Int,
     val androidVersion: String,
@@ -115,6 +137,7 @@ data class BundledGappsInfo(
 }
 
 data class BundledAddonsInfo(
+    val roms: List<BundledRomInfo> = emptyList(),
     val gappsByApi: Map<Int, BundledGappsInfo> = emptyMap(),
     val lsposedBundled: Boolean = false,
     val lsposedVersion: String = "",
@@ -125,6 +148,7 @@ data class BundledAddonsInfo(
     val auroraStoreSizeBytes: Long = 0L,
 ) {
     fun gappsFor(apiLevel: Int): BundledGappsInfo? = gappsByApi[apiLevel]
+    fun romsFor(apiLevel: Int): List<BundledRomInfo> = roms.filter { it.apiLevel == apiLevel }
 }
 
 /**
@@ -200,7 +224,7 @@ class OpenDroidRuntime(
 
         controller = DefaultInstanceController(
             engine = engine,
-            imageManager = DefaultImageManager(),
+            imageManager = DefaultImageManager(openAsset = { rel -> appContext.assets.open(rel) }),
             permissions = permissions,
             hardwareBroker = hardwareBroker,
             instancesRootDir = instancesDir,
@@ -352,6 +376,7 @@ class OpenDroidRuntime(
     }
 
     private fun loadBundledAddonsInfo(): BundledAddonsInfo {
+        val bundledRoms = mutableListOf<BundledRomInfo>()
         val gappsMap = linkedMapOf<Int, BundledGappsInfo>()
         var lsposedBundled = false
         var lsposedVersion = "Vector v2.2"
@@ -367,6 +392,41 @@ class OpenDroidRuntime(
         if (!manifestText.isNullOrBlank()) {
             runCatching {
                 val root = org.json.JSONObject(manifestText)
+                val romsArr = root.optJSONArray("roms")
+                if (romsArr != null) {
+                    for (i in 0 until romsArr.length()) {
+                        val obj = romsArr.getJSONObject(i)
+                        val api = obj.optInt("apiLevel", -1)
+                        val path = obj.optString("assetPath", "")
+                        val fileName = obj.optString("fileName", path.substringAfterLast('/'))
+                        if (api in 33..37 && path.isNotBlank() && assetExists(path)) {
+                            val pagesArr = obj.optJSONArray("pageSizes")
+                            val pages = buildList {
+                                if (pagesArr != null) {
+                                    for (j in 0 until pagesArr.length()) {
+                                        val v = pagesArr.optInt(j, -1)
+                                        if (v > 0) add(v)
+                                    }
+                                }
+                            }.ifEmpty { listOf(ImageCompatibility.PAGE_4K) }
+                            bundledRoms.add(
+                                BundledRomInfo(
+                                    id = obj.optString("id", "bundled_api$api"),
+                                    fileName = fileName,
+                                    displayName = obj.optString("displayName", fileName.removeSuffix(".vrom")),
+                                    androidVersion = obj.optString("androidVersion", (api - 20).toString()),
+                                    apiLevel = api,
+                                    pageSizes = pages,
+                                    description = obj.optString("description", ""),
+                                    assetPath = path,
+                                    sizeBytes = obj.optLong("sizeBytes", 0L),
+                                    unpackedBytes = obj.optLong("unpackedBytes", 0L),
+                                    sha256 = obj.optString("sha256", ""),
+                                ),
+                            )
+                        }
+                    }
+                }
                 val gappsArr = root.optJSONArray("gapps")
                 if (gappsArr != null) {
                     for (i in 0 until gappsArr.length()) {
@@ -428,6 +488,7 @@ class OpenDroidRuntime(
             }
         }
         return BundledAddonsInfo(
+            roms = bundledRoms,
             gappsByApi = gappsMap,
             lsposedBundled = lsposedBundled,
             lsposedVersion = lsposedVersion,

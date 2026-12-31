@@ -100,70 +100,120 @@ internal fun ResourcesScreen(
                 onAction = { onOpenCreateWithVrom(null) },
             )
             ExpressiveTileGroup {
-                if (localVromEntries.isEmpty()) {
+                for (rom in bundled.roms) {
+                    tile {
+                        val compatible = rom.supportsPageSize(compat.pageSizeBytes)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 18.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
+                            Icon(
+                                imageVector = OpenDroidIcons.RomDisc,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(22.dp),
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    rom.title,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    "Android ${rom.androidVersion} · ${rom.sizeBytes.formatBytes()}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            FilledTonalButton(
+                                onClick = { onOpenCreateWithVrom(rom.assetUri) },
+                                enabled = compat.isCompatible && compatible,
+                                shape = RoundedCornerShape(50),
+                                colors = ButtonDefaults.filledTonalButtonColors(
+                                    containerColor = semantics.tonalSurface,
+                                    contentColor = semantics.onTonalSurface,
+                                ),
+                                contentPadding = PaddingValues(horizontal = 14.dp),
+                                modifier = Modifier.height(32.dp),
+                            ) {
+                                Text(
+                                    if (compatible) "创建" else "不兼容",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+                    }
+                }
+                for (entry in localVromEntries) {
+                    tile {
+                        val verTag = entry.androidVersion?.let { "Android $it" } ?: "未知版本"
+                        val compatible = entry.supportsPageSize(compat.pageSizeBytes)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 18.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
+                            Icon(
+                                imageVector = OpenDroidIcons.RomDisc,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(22.dp),
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    entry.file.nameWithoutExtension,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    "$verTag · ${entry.file.length().formatBytes()}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            FilledTonalButton(
+                                onClick = { onOpenCreateWithVrom(entry.file.absolutePath) },
+                                enabled = compat.isCompatible && compatible,
+                                shape = RoundedCornerShape(50),
+                                colors = ButtonDefaults.filledTonalButtonColors(
+                                    containerColor = semantics.tonalSurface,
+                                    contentColor = semantics.onTonalSurface,
+                                ),
+                                contentPadding = PaddingValues(horizontal = 14.dp),
+                                modifier = Modifier.height(32.dp),
+                            ) {
+                                Text(
+                                    if (compatible) "创建" else "不兼容",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+                    }
+                }
+                if (bundled.roms.isEmpty() && localVromEntries.isEmpty()) {
                     tile {
                         ExpressiveActionRow(
                             icon = OpenDroidIcons.RomDisc,
                             title = "导入本地系统镜像",
-                            subtitle = "ARM64 · 本机 ${compat.pageSizeBytes / 1024} KB 页",
+                            subtitle = "ARM64 · Android 13–17",
                             enabled = compat.isCompatible,
                             onClick = { onOpenCreateWithVrom(null) },
                         )
-                    }
-                } else {
-                    for (entry in localVromEntries) {
-                        tile {
-                            val pageTag = entry.pageSizes.pageLabel()
-                            val verTag = entry.androidVersion?.let { "Android $it" } ?: "未知版本"
-                            val compatible = entry.supportsPageSize(compat.pageSizeBytes)
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 18.dp, vertical = 14.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(14.dp),
-                            ) {
-                                Icon(
-                                    imageVector = OpenDroidIcons.RomDisc,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(22.dp),
-                                )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        entry.displayName,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Text(
-                                        "$verTag · $pageTag · ${entry.file.length().formatBytes()}",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                                FilledTonalButton(
-                                    onClick = { onOpenCreateWithVrom(entry.file.absolutePath) },
-                                    enabled = compat.isCompatible && compatible,
-                                    shape = RoundedCornerShape(50),
-                                    colors = ButtonDefaults.filledTonalButtonColors(
-                                        containerColor = semantics.tonalSurface,
-                                        contentColor = semantics.onTonalSurface,
-                                    ),
-                                    contentPadding = PaddingValues(horizontal = 14.dp),
-                                    modifier = Modifier.height(32.dp),
-                                ) {
-                                    Text(
-                                        if (compatible) "创建" else "不兼容",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                    )
-                                }
-                            }
-                        }
                     }
                 }
             }
@@ -192,7 +242,7 @@ internal fun ResourcesScreen(
                         BundledOfflineRow(
                             icon = OpenDroidIcons.GooglePlay,
                             title = gapps.title,
-                            subtitle = "Play 商店 · Play 服务 · GSF",
+                            subtitle = "Google 核心三件套",
                         )
                     }
                 }

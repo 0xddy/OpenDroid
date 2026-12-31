@@ -233,6 +233,8 @@ sealed interface InstanceCommand {
         val containerRootEnabled: Boolean = false,
         val environmentProfile: DeviceEnvironmentProfile = DeviceEnvironmentProfile(),
         val systemAddons: SystemAddonsConfig = SystemAddonsConfig(),
+        val expectedUnpackBytes: Long = 0L,
+        val archiveSha256Hint: String = "",
     ) : InstanceCommand
 
     data class Start(

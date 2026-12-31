@@ -132,6 +132,15 @@ for asset in "${REQUIRED_GUEST_ASSETS[@]}" "${REQUIRED_BUNDLED_ADDONS[@]}"; do
   fi
 done
 
+for rom_name in "od16-lineage23-4k16k.vrom" "od13-lineage20-4k.vrom"; do
+  if [ -f "${OPENDROID_ADDONS_CACHE:-$HOME/AndroidDev/addons-cache}/roms/$rom_name" ]; then
+    if ! grep -Fxq "assets/addons/roms/$rom_name" <<< "$APK_LISTING"; then
+      echo "ERROR: Bundled ROM missing from APK: assets/addons/roms/$rom_name" >&2
+      exit 1
+    fi
+  fi
+done
+
 python3 scripts/verify_elf_alignment.py "$APP_APK" \
   --ndk-dir "$SDK_DIR/ndk/27.3.13750724" --required "${REQUIRED_GUEST_BINARIES[@]}"
 

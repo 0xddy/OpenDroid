@@ -72,6 +72,7 @@ import io.opendroid.image.BuiltInRomCatalog
 import io.opendroid.instance.DeviceEnvironmentProfile
 import io.opendroid.instance.DeviceProfilePresets
 import io.opendroid.runtime.BundledAddonsInfo
+import io.opendroid.runtime.BundledRomInfo
 import java.io.File
 import kotlin.math.roundToInt
 
@@ -105,11 +106,21 @@ internal fun CreateInstanceScreen(
             builtInRoms = builtInRoms,
             bundledGmsApiLevels = bundledAddons.gappsByApi.keys,
             pickedManifest = pickedManifest,
+            bundledRoms = bundledAddons.roms,
         )
     }
 
-    val defaultApiLevel = remember(versionChoices, compat.pageSizeBytes) {
-        VmVersionCatalog.preferredApiLevel(versionChoices, compat.pageSizeBytes)
+    val initialBundledRom = remember(initialLocalVromPath, bundledAddons) {
+        if (!initialLocalVromPath.isNullOrBlank() && initialLocalVromPath.startsWith("asset://")) {
+            bundledAddons.roms.firstOrNull { it.assetUri == initialLocalVromPath }
+        } else {
+            null
+        }
+    }
+
+    val defaultApiLevel = remember(versionChoices, compat.pageSizeBytes, initialBundledRom) {
+        initialBundledRom?.apiLevel
+            ?: VmVersionCatalog.preferredApiLevel(versionChoices, compat.pageSizeBytes)
     }
 
     var currentStep by rememberSaveable {
@@ -120,7 +131,7 @@ internal fun CreateInstanceScreen(
     val hostMaxRamMb = compat.totalRamMb.coerceAtLeast(1024)
     val minRamMb = 1024.coerceAtMost(hostMaxRamMb)
     var selectedApiLevel by rememberSaveable { mutableIntStateOf(defaultApiLevel) }
-    var userSelectedVersion by rememberSaveable { mutableStateOf(false) }
+    var userSelectedVersion by rememberSaveable { mutableStateOf(initialBundledRom != null) }
     var customNameEdited by rememberSaveable { mutableStateOf(false) }
     var instanceName by rememberSaveable { mutableStateOf("Android ${defaultApiLevel - 20}") }
     var selectedPresetId by rememberSaveable { mutableStateOf(DeviceEnvironmentProfile.PRESET_HOST) }
@@ -128,9 +139,12 @@ internal fun CreateInstanceScreen(
     var ramMb by rememberSaveable { mutableIntStateOf(2048.coerceIn(minRamMb, hostMaxRamMb)) }
 
     // Step 3: ROM selection
+    var selectedBundledId by rememberSaveable { mutableStateOf(initialBundledRom?.id.orEmpty()) }
     var selectedLocalPath by rememberSaveable { mutableStateOf("") }
     var selectedBuiltInId by rememberSaveable { mutableStateOf("") }
-    var usePickedPreview by rememberSaveable { mutableStateOf(!initialLocalVromPath.isNullOrBlank()) }
+    var usePickedPreview by rememberSaveable {
+        mutableStateOf(!initialLocalVromPath.isNullOrBlank() && initialBundledRom == null)
+    }
 
     // Step 4: Initial services
     var gmsEnabled by rememberSaveable { mutableStateOf(false) }
@@ -144,6 +158,7 @@ internal fun CreateInstanceScreen(
 
     val pickVrom = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
+            selectedBundledId = ""
             selectedLocalPath = ""
             selectedBuiltInId = ""
             usePickedPreview = true
@@ -153,7 +168,7 @@ internal fun CreateInstanceScreen(
 
     LaunchedEffect(Unit) {
         vm.refreshLocalFiles()
-        if (!initialLocalVromPath.isNullOrBlank()) {
+        if (!initialLocalVromPath.isNullOrBlank() && initialBundledRom == null) {
             val file = File(initialLocalVromPath)
             if (file.isFile) {
                 vm.inspectLocalVrom(file)
@@ -213,9 +228,10 @@ internal fun CreateInstanceScreen(
     }
 
     val activeRomSource = currentVersionChoice.resolveRom(
-        compat.pageSizeBytes, selectedLocalPath, selectedBuiltInId, usePickedPreview, vromPreview,
+        compat.pageSizeBytes, selectedLocalPath, selectedBuiltInId, usePickedPreview, vromPreview, selectedBundledId,
     )
     val activeRomIncludesGms = when (activeRomSource) {
+        is SelectedRomSource.BundledAsset -> activeRomSource.rom.includesGapps
         is SelectedRomSource.LocalFile -> activeRomSource.entry.includesGapps
         is SelectedRomSource.BuiltInCatalogRom -> activeRomSource.status.spec.includesGoogleServices
         is SelectedRomSource.PickedPreview -> activeRomSource.preview.includesGapps
@@ -246,6 +262,8 @@ internal fun CreateInstanceScreen(
             autoStart = autoStart,
         )
         when (source) {
+            is SelectedRomSource.BundledAsset ->
+                vm.createFromBundledRom(source.rom, opts) { id -> onCreated(id, autoStart) }
             is SelectedRomSource.LocalFile ->
                 vm.createFromLocalVrom(source.entry, opts) { id -> onCreated(id, autoStart) }
             is SelectedRomSource.BuiltInCatalogRom ->
@@ -381,13 +399,22 @@ internal fun CreateInstanceScreen(
                     vromPreview = vromPreview.takeIf { usePickedPreview },
                     compatOk = compat.isCompatible,
                     busy = busy,
+                    onSelectBundled = { rom ->
+                        selectedBundledId = rom.id
+                        selectedLocalPath = ""
+                        selectedBuiltInId = ""
+                        usePickedPreview = false
+                        if (!customNameEdited) instanceName = "Android ${rom.androidVersion}"
+                    },
                     onSelectLocal = { entry ->
+                        selectedBundledId = ""
                         selectedLocalPath = entry.file.absolutePath
                         selectedBuiltInId = ""
                         usePickedPreview = false
                         if (!customNameEdited) instanceName = entry.file.nameWithoutExtension
                     },
                     onSelectBuiltIn = { status ->
+                        selectedBundledId = ""
                         selectedBuiltInId = status.spec.id
                         selectedLocalPath = ""
                         usePickedPreview = false
@@ -555,6 +582,7 @@ private fun StepRomSelection(
     vromPreview: VromPreviewState?,
     compatOk: Boolean,
     busy: Boolean,
+    onSelectBundled: (BundledRomInfo) -> Unit,
     onSelectLocal: (LocalVromEntry) -> Unit,
     onSelectBuiltIn: (BuiltInRomStatus) -> Unit,
     onPickLocalVrom: () -> Unit,
@@ -563,6 +591,62 @@ private fun StepRomSelection(
 
     ExpressiveSectionHeader("选择 ROM · Android ${versionChoice.androidVersion}")
     ExpressiveTileGroup {
+        for (rom in versionChoice.bundledRoms) {
+            tile {
+                val compatible = rom.supportsPageSize(hostPageSize)
+                val selected = (selectedSource as? SelectedRomSource.BundledAsset)?.rom?.id == rom.id
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .alpha(if (compatible) 1f else 0.6f)
+                        .clickable(enabled = compatible) { onSelectBundled(rom) }
+                        .padding(horizontal = 18.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = OpenDroidIcons.RomDisc,
+                        contentDescription = null,
+                        tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(22.dp),
+                    )
+                    Spacer(Modifier.width(16.dp))
+                    Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                        Text(
+                            text = rom.title,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = rom.sizeBytes.formatBytes(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = if (compatible) semantics.runningContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+                    ) {
+                        Text(
+                            text = if (compatible) "已就绪" else rom.pageSizes.pageMismatchLabel(),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (compatible) semantics.running else MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                        )
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    ExpressiveCheckCircle(selected = selected)
+                }
+            }
+        }
+
         for (entry in versionChoice.readyLocalRoms) {
             tile {
                 val compatible = entry.supportsPageSize(hostPageSize)
@@ -753,15 +837,16 @@ private fun AndroidVersionRow(
 ) {
     val semantics = OpenDroidSemantics.current
     val compatible = choice.isCompatibleWithHost(hostPageSize)
+    val readyBundledCount = choice.bundledRoms.count { it.supportsPageSize(hostPageSize) }
     val readyLocalCount = choice.readyLocalRoms.count { it.supportsPageSize(hostPageSize) }
     val readyBuiltInCount = choice.builtInRoms.count { it.isReadyLocally && it.supportsPageSize(hostPageSize) }
     val statusText = when {
         !compatible -> "仅 4 KB 页"
-        readyLocalCount > 0 || readyBuiltInCount > 0 -> "已就绪"
+        readyBundledCount > 0 || readyLocalCount > 0 || readyBuiltInCount > 0 -> "已就绪"
         choice.builtInRoms.any { it.supportsPageSize(hostPageSize) } -> "可下载"
         else -> "本地导入"
     }
-    val isReady = compatible && (readyLocalCount > 0 || readyBuiltInCount > 0)
+    val isReady = compatible && (readyBundledCount > 0 || readyLocalCount > 0 || readyBuiltInCount > 0)
 
     Row(
         modifier = Modifier

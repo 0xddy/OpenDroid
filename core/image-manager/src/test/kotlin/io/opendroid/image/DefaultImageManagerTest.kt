@@ -181,4 +181,78 @@ class DefaultImageManagerTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun unpackAssetStreamsDirectlyAndValidatesManifestAndSha256() = runTest {
+        val dir = Files.createTempDirectory("opendroid-asset-vrom").toFile()
+        try {
+            val sys = "bundled-system-image-payload".toByteArray()
+            val ven = "bundled-vendor-image-payload".toByteArray()
+            val manifestJson = """{"kind":"waydroid","displayName":"Android 16 ARM64 4K/16K","androidVersion":"16","apiLevel":36,"pageSizes":[4096,16384],"supportedAbis":["arm64-v8a"],"sha256":{"system.img":"${sha256(sys)}","vendor.img":"${sha256(ven)}"}}"""
+
+            // Test manifest-first and manifest-last streaming archives.
+            val vromFirst = File(dir, "a16.vrom")
+            buildVrom(vromFirst, manifestJson, sys, ven)
+
+            val vromLast = File(dir, "a16-last.vrom")
+            ZipOutputStream(vromLast.outputStream()).use { zos ->
+                zos.putNextEntry(ZipEntry("system.img")); zos.write(sys); zos.closeEntry()
+                zos.putNextEntry(ZipEntry("vendor.img")); zos.write(ven); zos.closeEntry()
+                zos.putNextEntry(ZipEntry("manifest.json")); zos.write(manifestJson.toByteArray()); zos.closeEntry()
+            }
+
+            val vromBadSha = File(dir, "a16-bad.vrom")
+            buildVrom(
+                vromBadSha,
+                """{"kind":"waydroid","displayName":"Bad","androidVersion":"16","apiLevel":36,"pageSizes":[4096,16384],"supportedAbis":["arm64-v8a"],"sha256":{"system.img":"${"f".repeat(64)}","vendor.img":"${sha256(ven)}"}}""",
+                sys,
+                ven,
+            )
+
+            val assets = mapOf(
+                "addons/roms/a16.vrom" to vromFirst,
+                "addons/roms/a16-last.vrom" to vromLast,
+                "addons/roms/a16-bad.vrom" to vromBadSha,
+            )
+            val manager = DefaultImageManager(openAsset = { rel -> assets.getValue(rel).inputStream() })
+            val env16k = HostImageEnvironment(setOf("arm64-v8a"), 16384, 4L * 1024 * 1024 * 1024)
+
+            val target1 = File(dir, "inst-first")
+            val r1 = manager.unpackAssetToInstance(
+                assetUri = "asset://addons/roms/a16.vrom",
+                instanceDir = target1,
+                env = env16k,
+                expectedUnpackBytes = (sys.size + ven.size).toLong(),
+                archiveSha256Hint = "a".repeat(64),
+                beforeCommit = { staging, _ -> File(staging, "meta.ok").writeText("ok") },
+            )
+            assertTrue(r1.isSuccess)
+            assertEquals("a".repeat(64), r1.getOrThrow().archiveSha256)
+            assertEquals(sys.toList(), File(target1, "system.img").readBytes().toList())
+            assertEquals(ven.toList(), File(target1, "vendor.img").readBytes().toList())
+            assertTrue(File(target1, "meta.ok").isFile)
+
+            val target2 = File(dir, "inst-last")
+            val r2 = manager.unpackAssetToInstance("asset://addons/roms/a16-last.vrom", target2, env16k)
+            assertTrue(r2.isSuccess)
+            assertTrue(File(target2, "system.img").isFile)
+
+            val targetBad = File(dir, "inst-bad")
+            val rBad = manager.unpackAssetToInstance("asset://addons/roms/a16-bad.vrom", targetBad, env16k)
+            assertTrue(rBad.isFailure)
+            assertFalse(targetBad.exists())
+            assertFalse(File(dir, ".inst-bad.staging").exists())
+
+            val targetLow = File(dir, "inst-low")
+            val rLow = manager.unpackAssetToInstance(
+                assetUri = "asset://addons/roms/a16.vrom",
+                instanceDir = targetLow,
+                env = HostImageEnvironment(setOf("arm64-v8a"), 16384, 64L * 1024 * 1024),
+                expectedUnpackBytes = (sys.size + ven.size).toLong(),
+            )
+            assertEquals(EngineErrorCode.NO_SPACE, (rLow.exceptionOrNull() as ImageException).errorCode)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }
