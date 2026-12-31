@@ -24,7 +24,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -38,7 +37,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -1389,33 +1387,40 @@ private fun NameEditDialog(
     onConfirm: (String) -> Unit,
 ) {
     var draft by remember { mutableStateOf(initial) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(28.dp),
-        icon = { Icon(OpenDroidIcons.EditName, contentDescription = null, modifier = Modifier.size(22.dp)) },
-        title = { Text("虚拟机名称") },
-        text = {
-            OutlinedTextField(
-                value = draft,
-                onValueChange = { draft = it.take(28) },
-                singleLine = true,
-                placeholder = { Text("输入名称") },
-                modifier = Modifier.fillMaxWidth(),
-            )
-        },
-        confirmButton = {
+    ExpressiveBottomSheet(
+        title = "虚拟机名称",
+        onDismiss = onDismiss,
+        footer = {
             Button(
                 onClick = {
                     val trimmed = draft.trim()
                     if (trimmed.isNotBlank()) onConfirm(trimmed) else onDismiss()
                 },
+                enabled = draft.trim().isNotBlank(),
                 shape = RoundedCornerShape(50),
-            ) { Text("确定") }
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(46.dp),
+            ) { Text("保存") }
         },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消") }
-        },
-    )
+    ) {
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            OutlinedTextField(
+                value = draft,
+                onValueChange = { draft = it.take(28) },
+                singleLine = true,
+                placeholder = { Text("输入名称") },
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+            )
+        }
+    }
 }
 
 @Composable
@@ -1424,57 +1429,23 @@ private fun DevicePresetPickerDialog(
     onSelect: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(28.dp),
-        icon = { Icon(OpenDroidIcons.DeviceIdentity, contentDescription = null, modifier = Modifier.size(22.dp)) },
-        title = { Text("机型环境") },
-        text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(380.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                for (preset in DeviceProfilePresets.all) {
-                    val selected = preset.id == selectedPresetId
-                    FilledTonalButton(
+    ExpressiveBottomSheet(
+        title = "机型环境",
+        onDismiss = onDismiss,
+    ) {
+        ExpressiveTileGroup {
+            for (preset in DeviceProfilePresets.all) {
+                tile {
+                    ExpressiveSelectRow(
+                        title = preset.label,
+                        subtitle = preset.summary,
+                        selected = preset.id == selectedPresetId,
                         onClick = { onSelect(preset.id) },
-                        shape = RoundedCornerShape(16.dp),
-                        colors = if (selected) {
-                            ButtonDefaults.filledTonalButtonColors(
-                                containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                            )
-                        } else {
-                            ButtonDefaults.filledTonalButtonColors(
-                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                contentColor = MaterialTheme.colorScheme.onSurface,
-                            )
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            Text(
-                                text = if (selected) "✓ ${preset.label}" else preset.label,
-                                fontWeight = FontWeight.Medium,
-                            )
-                            Text(
-                                text = preset.summary,
-                                style = MaterialTheme.typography.bodySmall,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
+                    )
                 }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text("关闭") }
-        },
-    )
+        }
+    }
 }
 
 @Composable
@@ -1486,74 +1457,46 @@ private fun SpecPickerDialog(
     onDismiss: () -> Unit,
 ) {
     val ramOptions = listOf(2048 to "2 GB", 4096 to "4 GB", 6144 to "6 GB")
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(28.dp),
-        icon = { Icon(OpenDroidIcons.DisplaySpec, contentDescription = null, modifier = Modifier.size(22.dp)) },
-        title = { Text("分辨率与内存") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("分辨率", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    for (opt in DisplayResolutionPreset.entries) {
-                        val selected = opt.id == resolutionId
-                        FilledTonalButton(
-                            onClick = { onResolutionChange(opt.id) },
-                            shape = RoundedCornerShape(14.dp),
-                            colors = if (selected) {
-                                ButtonDefaults.filledTonalButtonColors(
-                                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                )
-                            } else {
-                                ButtonDefaults.filledTonalButtonColors(
-                                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                    contentColor = MaterialTheme.colorScheme.onSurface,
-                                )
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(
-                                text = if (selected) "✓ ${opt.label}" else opt.label,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
-                    }
-                }
-                Text("内存", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    for ((mb, label) in ramOptions) {
-                        val selected = ramMb == mb
-                        FilledTonalButton(
-                            onClick = { onRamChange(mb) },
-                            shape = RoundedCornerShape(50),
-                            colors = if (selected) {
-                                ButtonDefaults.filledTonalButtonColors(
-                                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                )
-                            } else {
-                                ButtonDefaults.filledTonalButtonColors(
-                                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                    contentColor = MaterialTheme.colorScheme.onSurface,
-                                )
-                            },
-                            contentPadding = PaddingValues(horizontal = 8.dp),
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Text(label, maxLines = 1, softWrap = false)
-                        }
-                    }
+    val ramIdx = ramOptions.indexOfFirst { it.first == ramMb }.coerceAtLeast(0)
+
+    ExpressiveBottomSheet(
+        title = "分辨率与内存",
+        onDismiss = onDismiss,
+        footer = {
+            Button(
+                onClick = onDismiss,
+                shape = RoundedCornerShape(50),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(46.dp),
+            ) { Text("完成") }
+        },
+    ) {
+        ExpressiveSectionHeader("分辨率")
+        ExpressiveTileGroup {
+            for (opt in DisplayResolutionPreset.entries) {
+                tile {
+                    ExpressiveSelectRow(
+                        title = opt.label,
+                        subtitle = when (opt) {
+                            DisplayResolutionPreset.AUTO -> "自动匹配当前设备屏幕比例"
+                            DisplayResolutionPreset.HD_720 -> "低负载 · 320 DPI"
+                            DisplayResolutionPreset.FHD_1080 -> "高清显示 · 420 DPI"
+                        },
+                        selected = opt.id == resolutionId,
+                        onClick = { onResolutionChange(opt.id) },
+                    )
                 }
             }
-        },
-        confirmButton = {
-            Button(onClick = onDismiss, shape = RoundedCornerShape(50)) { Text("完成") }
-        },
-    )
+        }
+
+        ExpressiveSectionHeader("运行内存")
+        ExpressiveSegmentedTabs(
+            tabs = ramOptions.map { it.second },
+            selectedIndex = ramIdx,
+            onSelect = { onRamChange(ramOptions[it].first) },
+        )
+    }
 }
 
 private fun pageLabel(sizes: List<Int>) = sizes.sorted().joinToString("·") { "${it / 1024}K" }

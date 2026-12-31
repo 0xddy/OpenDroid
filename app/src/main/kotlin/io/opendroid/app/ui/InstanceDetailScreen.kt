@@ -190,26 +190,20 @@ internal fun InstanceDetailScreen(
         val apiLevel = state.metadata?.apiLevel
         val bundledGms = apiLevel?.let { vm.bundledAddons.gappsFor(it) }
         val extraLocalPackages = localGapps.filter { it.summary.valid && it.summary.apiLevel == apiLevel }
-        AlertDialog(
-            onDismissRequest = { showGappsPicker = false },
-            shape = RoundedCornerShape(28.dp),
-            icon = { Icon(OpenDroidIcons.PackageZip, contentDescription = null, modifier = Modifier.size(24.dp)) },
-            title = { Text("GApps 扩展包") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        if (hasGmsInRootfs) {
-                            "已启用 Google 服务，可切换扩展包。"
-                        } else {
-                            "仅支持匹配 API $apiLevel 的 ARM64 扩展包。"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    if (bundledGms != null) {
+        ExpressiveBottomSheet(
+            title = "GApps 扩展包",
+            onDismiss = { showGappsPicker = false },
+        ) {
+            ExpressiveTileGroup {
+                if (bundledGms != null) {
+                    tile {
                         val selected = state.systemAddons.gappsArchivePath == bundledGms.assetUri ||
                             (state.systemAddons.googleServicesEnabled && state.systemAddons.gappsArchivePath.isBlank() && !hasGmsInRootfs)
-                        FilledTonalButton(
+                        ExpressiveSelectRow(
+                            icon = OpenDroidIcons.GooglePlay,
+                            title = bundledGms.title,
+                            subtitle = "Play 商店 · Play 服务 · GSF",
+                            selected = selected,
                             onClick = {
                                 showGappsPicker = false
                                 vm.updateSystemAddons(
@@ -220,32 +214,17 @@ internal fun InstanceDetailScreen(
                                     ),
                                 )
                             },
-                            shape = RoundedCornerShape(16.dp),
-                            colors = ButtonDefaults.filledTonalButtonColors(
-                                containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                            ),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Column(modifier = Modifier.fillMaxWidth()) {
-                                val prefix = if (selected) "✓ " else ""
-                                Text(
-                                    "$prefix${bundledGms.title}",
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    "Play 商店 · Play 服务 · GSF",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
+                        )
                     }
-                    for (entry in extraLocalPackages) {
+                }
+                for (entry in extraLocalPackages) {
+                    tile {
                         val selected = state.systemAddons.gappsArchivePath == entry.file.absolutePath
-                        FilledTonalButton(
+                        ExpressiveSelectRow(
+                            icon = OpenDroidIcons.PackageZip,
+                            title = entry.file.name,
+                            subtitle = "${formatBytes(entry.file.length())} · ${entry.summary.apkCount} APK",
+                            selected = selected,
                             onClick = {
                                 showGappsPicker = false
                                 vm.updateSystemAddons(
@@ -256,81 +235,72 @@ internal fun InstanceDetailScreen(
                                     ),
                                 )
                             },
-                            shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(
-                                (if (selected) "✓ " else "") + entry.file.name,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
+                        )
                     }
-                    TextButton(
+                }
+                tile {
+                    ExpressiveActionRow(
+                        icon = OpenDroidIcons.LocalFile,
+                        title = "从本地导入其他 ZIP",
+                        subtitle = if (apiLevel != null) "需匹配 API $apiLevel ARM64" else "",
                         onClick = {
                             showGappsPicker = false
                             pickGappsZip.launch(arrayOf("application/zip", "*/*"))
                         },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Icon(OpenDroidIcons.LocalFile, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("从本地导入其他 ZIP", maxLines = 1, softWrap = false)
-                    }
+                    )
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = { showGappsPicker = false }) { Text("关闭") }
-            },
-        )
+            }
+        }
     }
 
     if (showPresetPicker) {
         val currentSet = state.systemAddons.autoInstallApkPaths.toSet()
-        AlertDialog(
-            onDismissRequest = { showPresetPicker = false },
-            shape = RoundedCornerShape(28.dp),
-            icon = { Icon(OpenDroidIcons.AutoInstallApps, contentDescription = null, modifier = Modifier.size(24.dp)) },
-            title = { Text("开机自动预装") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (localApks.isEmpty()) {
+        ExpressiveBottomSheet(
+            title = "开机自动预装",
+            onDismiss = { showPresetPicker = false },
+            footer = {
+                Button(
+                    onClick = { showPresetPicker = false },
+                    shape = RoundedCornerShape(50),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(46.dp),
+                ) { Text("完成") }
+            },
+        ) {
+            ExpressiveTileGroup {
+                if (localApks.isEmpty()) {
+                    tile {
                         Text(
                             "预装应用库为空，请先在「资源」页添加 APK。",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 20.dp),
                         )
-                    } else {
-                        for (apk in localApks) {
+                    }
+                } else {
+                    for (apk in localApks) {
+                        tile {
                             val checked = apk.absolutePath in currentSet
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Checkbox(
-                                    checked = checked,
-                                    onCheckedChange = { isChecked ->
-                                        val next = if (isChecked) {
-                                            state.systemAddons.autoInstallApkPaths + apk.absolutePath
-                                        } else {
-                                            state.systemAddons.autoInstallApkPaths.filterNot { it == apk.absolutePath }
-                                        }
-                                        vm.updateSystemAddons(instanceId, state.systemAddons.copy(autoInstallApkPaths = next))
-                                    },
-                                )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(apk.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text(formatBytes(apk.length()), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                            }
+                            ExpressiveToggleRow(
+                                icon = OpenDroidIcons.InstallApk,
+                                title = apk.name,
+                                subtitle = formatBytes(apk.length()),
+                                checked = checked,
+                                onCheckedChange = { isChecked ->
+                                    val next = if (isChecked) {
+                                        state.systemAddons.autoInstallApkPaths + apk.absolutePath
+                                    } else {
+                                        state.systemAddons.autoInstallApkPaths.filterNot { it == apk.absolutePath }
+                                    }
+                                    vm.updateSystemAddons(instanceId, state.systemAddons.copy(autoInstallApkPaths = next))
+                                },
+                            )
                         }
                     }
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = { showPresetPicker = false }) { Text("完成") }
-            },
-        )
+            }
+        }
     }
 
     if (showDeleteConfirm) {

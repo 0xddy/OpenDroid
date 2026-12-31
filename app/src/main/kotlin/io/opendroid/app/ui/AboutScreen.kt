@@ -65,48 +65,25 @@ internal fun AboutScreen(
     }
 
     if (showThemeDialog) {
-        AlertDialog(
-            onDismissRequest = { showThemeDialog = false },
-            shape = RoundedCornerShape(28.dp),
-            icon = {
-                Icon(OpenDroidIcons.AppearanceTheme, contentDescription = null, modifier = Modifier.size(24.dp))
-            },
-            title = { Text("外观") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    for (mode in ThemeMode.entries) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            RadioButton(
-                                selected = themeMode == mode,
-                                onClick = {
-                                    vm.setThemeMode(mode)
-                                    showThemeDialog = false
-                                },
-                            )
-                            TextButton(
-                                onClick = {
-                                    vm.setThemeMode(mode)
-                                    showThemeDialog = false
-                                },
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Text(
-                                    mode.label,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                            }
-                        }
+        ExpressiveBottomSheet(
+            title = "深浅模式",
+            onDismiss = { showThemeDialog = false },
+        ) {
+            ExpressiveTileGroup {
+                for (mode in ThemeMode.entries) {
+                    tile {
+                        ExpressiveSelectRow(
+                            title = mode.label,
+                            selected = themeMode == mode,
+                            onClick = {
+                                vm.setThemeMode(mode)
+                                showThemeDialog = false
+                            },
+                        )
                     }
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = { showThemeDialog = false }) { Text("关闭") }
-            },
-        )
+            }
+        }
     }
 
     if (showReportPreview) {
