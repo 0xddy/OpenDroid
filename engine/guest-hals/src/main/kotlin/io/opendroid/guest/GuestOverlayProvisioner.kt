@@ -10,7 +10,10 @@ import io.opendroid.instance.ResolvedDeviceEnvironment
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
+import java.io.OutputStream
+import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.StandardCopyOption
 import java.util.Locale
 
@@ -61,7 +64,6 @@ class GuestOverlayProvisioner(
 
         cleanupLegacyArtifacts(rootfs)
         ensureDefaultLegacyHalBindings(rootfs)
-        if (apiLevel == 33) patchAndroid13LibvintfGkiCompat(rootfs)
         applyRootOverlay(rootfs, containerRootEnabled)
         GappsOverlayInstaller(chmodFn, openAsset).apply(
             instanceDir = instanceDir,
@@ -75,17 +77,15 @@ class GuestOverlayProvisioner(
             rootfs = rootfs,
             enabled = lsposedEnabled,
         )
-        applySensorsHalOverlay(rootfs, hostSensors)
-        applyGnssHalOverlay(rootfs)
-        applyHealthHalOverlay(rootfs)
-        applyVibratorHalOverlay(rootfs)
-        applyCameraHalOverlay(rootfs, hostLenses)
-        stripObsoleteHidlEntries(rootfs)
-        if (apiLevel == 33) relaxLegacyCompatMatrixEntries(rootfs)
+        installHardwareOverlays(rootfs, hostSensors, hostLenses)
+        if (apiLevel == 33) {
+            patchAndroid13LibvintfGkiCompat(rootfs)
+            relaxLegacyCompatMatrixEntries(rootfs)
+            patchAndroid13MdnsService(rootfs)
+        }
         if (environment != null) {
             applyDeviceEnvironmentProps(instanceDir, rootfs, environment)
         }
-        silenceRootlessIncompatibleDaemons(rootfs)
         removeWaydroidBloatApps(rootfs)
     }
 
@@ -120,19 +120,8 @@ class GuestOverlayProvisioner(
                 val src = File(hwDir, "$module.waydroid.so")
                 if (!src.isFile) continue
                 val dst = File(hwDir, "$module.default.so")
-                // Copy if missing or different size (e.g. replacing stub audio.primary.default.so with PulseAudio HAL)
-                if (!dst.isFile || dst.length() != src.length()) {
-                    val tmp = File(hwDir, ".$module.default.so.tmp")
-                    runCatching {
-                        src.copyTo(tmp, overwrite = true)
-                        chmodFn(tmp, MODE_FILE)
-                        if (!tmp.renameTo(dst)) {
-                            tmp.copyTo(dst, overwrite = true)
-                            tmp.delete()
-                        }
-                        chmodFn(dst, MODE_FILE)
-                    }
-                }
+                // Older images can ship a stub of the same size as the real audio HAL.
+                dst.installIfChanged(MODE_FILE, src::inputStream)
             }
         }
     }
@@ -165,126 +154,52 @@ class GuestOverlayProvisioner(
         }
     }
 
-    private fun applySensorsHalOverlay(rootfs: File, hostSensors: List<HostSensorDescriptor>) {
-        copyAsset(
-            "guest/android.hardware.sensors-service.multihal",
-            File(rootfs, "vendor/bin/hw/android.hardware.sensors-service.multihal"),
-            MODE_EXEC,
-        )
-        copyAsset(
-            "guest/android.hardware.sensors@1.0-service.waydroid.rc",
-            File(rootfs, "vendor/etc/init/android.hardware.sensors@1.0-service.waydroid.rc"),
-            MODE_FILE,
-        )
-        copyAsset(
-            "guest/android.hardware.sensors-service.xml",
-            File(rootfs, "vendor/etc/vintf/manifest/android.hardware.sensors-service.xml"),
-            MODE_FILE,
-        )
-        val confFile = File(rootfs, "vendor/etc/sensors/hals.conf")
-        confFile.parentFile?.let {
-            it.mkdirs()
-            chmodFn(it, MODE_EXEC)
+    private fun installHardwareOverlays(
+        rootfs: File,
+        sensors: List<HostSensorDescriptor>,
+        lenses: List<CameraLensInfo>,
+    ) {
+        fun install(path: String, mode: Int = MODE_FILE) {
+            val dest = rootfs.resolve(path)
+            val asset = "guest/${dest.name}"
+            dest.installIfChanged(mode) { openAsset(asset) }
         }
-        writeTextAtomically(confFile, formatSensorsConfig(hostSensors), MODE_FILE)
-    }
 
-    private fun applyGnssHalOverlay(rootfs: File) {
-        copyAsset(
-            "guest/android.hardware.gnss-service",
-            File(rootfs, "vendor/bin/hw/android.hardware.gnss-service"),
-            MODE_EXEC,
-        )
-        copyAsset(
-            "guest/android.hardware.gnss-service.rc",
-            File(rootfs, "vendor/etc/init/android.hardware.gnss-service.rc"),
-            MODE_FILE,
-        )
-        copyAsset(
-            "guest/android.hardware.gnss-service.xml",
-            File(rootfs, "vendor/etc/vintf/manifest/android.hardware.gnss-service.xml"),
-            MODE_FILE,
-        )
-    }
-
-    private fun applyHealthHalOverlay(rootfs: File) {
-        copyAsset(
-            "guest/android.hardware.health-service",
-            File(rootfs, "vendor/bin/hw/android.hardware.health-service"),
-            MODE_EXEC,
-        )
-        copyAsset(
-            "guest/android.hardware.health@2.0-service.waydroid.rc",
-            File(rootfs, "vendor/etc/init/android.hardware.health@2.0-service.waydroid.rc"),
-            MODE_FILE,
-        )
-        copyAsset(
-            "guest/android.hardware.health-service.xml",
-            File(rootfs, "vendor/etc/vintf/manifest/android.hardware.health-service.xml"),
-            MODE_FILE,
-        )
-    }
-
-    private fun applyVibratorHalOverlay(rootfs: File) {
-        copyAsset(
-            "guest/android.hardware.vibrator-service",
-            File(rootfs, "vendor/bin/hw/android.hardware.vibrator-service"),
-            MODE_EXEC,
-        )
-        copyAsset(
-            "guest/android.hardware.vibrator@1.0-service.waydroid.rc",
-            File(rootfs, "vendor/etc/init/android.hardware.vibrator@1.0-service.waydroid.rc"),
-            MODE_FILE,
-        )
-        copyAsset(
-            "guest/android.hardware.vibrator-service.xml",
-            File(rootfs, "vendor/etc/vintf/manifest/android.hardware.vibrator-service.xml"),
-            MODE_FILE,
-        )
-    }
-
-    private fun applyCameraHalOverlay(rootfs: File, hostLenses: List<CameraLensInfo>) {
-        copyAsset(
-            "guest/android.hardware.camera.provider-service",
-            File(rootfs, "system/bin/hw/android.hardware.camera.provider-service"),
-            MODE_EXEC,
-        )
-        copyAsset(
-            "guest/android.hardware.camera.provider-service.rc",
-            File(rootfs, "system/etc/init/android.hardware.camera.provider-service.rc"),
-            MODE_FILE,
-        )
-        copyAsset(
-            "guest/android.hardware.camera.provider-service.xml",
-            File(rootfs, "vendor/etc/vintf/manifest/android.hardware.camera.provider-service.xml"),
-            MODE_FILE,
-        )
-        copyAsset(
-            "guest/gralloc.sw_ext.so",
-            File(rootfs, "vendor/lib64/hw/gralloc.sw_ext.so"),
-            MODE_FILE,
-        )
-        val confFile = File(rootfs, "system/etc/camera_profiles.conf")
-        writeTextAtomically(confFile, formatCamerasConfig(hostLenses), MODE_FILE)
-    }
-
-    private fun stripObsoleteHidlEntries(rootfs: File) {
-        val manifest = File(rootfs, "vendor/etc/vintf/manifest.xml")
-        if (!manifest.isFile) return
-        val original = runCatching { manifest.readText(Charsets.UTF_8) }.getOrNull() ?: return
-        var updated = original
-        for (hal in listOf(
-            "android.hardware.sensors",
-            "android.hardware.camera.provider",
-            "android.hardware.gnss",
-            "android.hardware.health",
-            "android.hardware.vibrator",
-        )) {
-            updated = stripHidlHalFromVintfManifest(updated, hal)
+        for (hal in guestHals) {
+            install(hal.executable, MODE_EXEC)
+            install(hal.initScript)
+            install(hal.declaration)
         }
-        if (updated != original) {
-            writeTextAtomically(manifest, updated, MODE_FILE)
+        install("vendor/lib64/hw/gralloc.sw_ext.so")
+
+        val sensorDir = rootfs.resolve("vendor/etc/sensors")
+        sensorDir.mkdirs()
+        chmodFn(sensorDir, MODE_EXEC)
+        sensorDir.resolve("hals.conf").writeConfigIfChanged(formatSensorsConfig(sensors))
+        rootfs.resolve("system/etc/camera_profiles.conf").writeConfigIfChanged(formatCamerasConfig(lenses))
+        rootfs.resolve("vendor/etc/vintf/manifest.xml").patchIfPresent { xml ->
+            xml.withoutReplacedHidlHals()
         }
+    }
+
+    private fun File.writeConfigIfChanged(content: String) {
+        val bytes = content.encodeToByteArray()
+        installIfChanged(MODE_FILE) { bytes.inputStream() }
+    }
+
+    private fun File.installIfChanged(mode: Int, openSource: () -> InputStream) {
+        if (hasSameContents(openSource)) {
+            chmodFn(this, mode)
+            return
+        }
+        replaceAtomically(mode) { output -> openSource().use { it.copyTo(output) } }
+    }
+
+    private fun File.patchIfPresent(transform: (String) -> String) {
+        if (!Files.isRegularFile(toPath(), NOFOLLOW_LINKS)) return
+        val original = readText()
+        val updated = transform(original)
+        if (updated != original) writeTextAtomically(this, updated)
     }
 
     /**
@@ -294,46 +209,17 @@ class GuestOverlayProvisioner(
      * on `user/release-keys` builds without showing the system error dialog on boot.
      */
     private fun relaxLegacyCompatMatrixEntries(rootfs: File) {
-        val matrix = File(rootfs, "system/etc/vintf/compatibility_matrix.3.xml")
-        if (matrix.isFile) {
-            val original = runCatching { matrix.readText(Charsets.UTF_8) }.getOrNull()
-            if (original != null) {
-                var updated: String = original
-                for (hal in listOf("android.hardware.drm", "android.hardware.media.omx")) {
-                    updated = markHidlHalOptionalInMatrix(updated, hal)
-                }
-                if (updated != original) {
-                    writeTextAtomically(matrix, updated, MODE_FILE)
-                }
-            }
+        val dir = rootfs.resolve("system/etc/vintf")
+        dir.resolve("compatibility_matrix.3.xml").patchIfPresent { xml ->
+            xml.withOptionalLegacyHidlHals()
         }
-        // In unprivileged rootless containers, /sys/fs/selinux/policyvers cannot be read so
-        // libvintf observes kernelSepolicyVersion=0; accept >= 0 so VintfObject.verifyWithoutAvb() passes cleanly.
-        val devMatrix = File(rootfs, "system/etc/vintf/compatibility_matrix.device.xml")
-        if (devMatrix.isFile) {
-            val original = runCatching { devMatrix.readText(Charsets.UTF_8) }.getOrNull()
-            if (original != null) {
-                val updated = original.replace(
-                    Regex("""<kernel-sepolicy-version>\d+</kernel-sepolicy-version>"""),
-                    "<kernel-sepolicy-version>0</kernel-sepolicy-version>",
-                )
-                if (updated != original) {
-                    writeTextAtomically(devMatrix, updated, MODE_FILE)
-                }
-            }
+        // Preserve the Android 13 fallback when the guest cannot read the host policy version.
+        dir.resolve("compatibility_matrix.device.xml").patchIfPresent { xml ->
+            xml.replace(Regex("""<kernel-sepolicy-version>\d+</kernel-sepolicy-version>"""),
+                "<kernel-sepolicy-version>0</kernel-sepolicy-version>")
         }
-        // Android 13's compatibility_matrix.7.xml predates Android 14-17 host kernels (6.1/6.6/6.12+).
-        // Register the running host kernel major.minor (and common 6.x LTS branches) with empty config
-        // requirements so VintfObject.verifyWithoutAvb() succeeds with zero boot warning dialogs.
-        val mat7 = File(rootfs, "system/etc/vintf/compatibility_matrix.7.xml")
-        if (mat7.isFile) {
-            val original = runCatching { mat7.readText(Charsets.UTF_8) }.getOrNull()
-            if (original != null) {
-                val updated = ensureHostKernelInCompatMatrix7(original, detectHostKernelMajorMinor())
-                if (updated != original) {
-                    writeTextAtomically(mat7, updated, MODE_FILE)
-                }
-            }
+        dir.resolve("compatibility_matrix.7.xml").patchIfPresent { xml ->
+            ensureHostKernelInCompatMatrix7(xml, detectHostKernelMajorMinor())
         }
     }
 
@@ -384,7 +270,7 @@ class GuestOverlayProvisioner(
         // stored "GMT" adopt the host/custom timezone before system_server starts.
         if (env.timezone.isNotBlank() && env.timezone.all { it.isLetterOrDigit() || it in "/_-+" }) {
             val tzRc = File(rootfs, "vendor/etc/init/init.tz.rc")
-            writeTextAtomically(tzRc, "on post-fs-data\n    setprop persist.sys.timezone ${env.timezone}\n", MODE_FILE)
+            tzRc.writeConfigIfChanged("on post-fs-data\n    setprop persist.sys.timezone ${env.timezone}\n")
         }
     }
 
@@ -394,20 +280,23 @@ class GuestOverlayProvisioner(
      * assigned. Point its on-demand oneshot service to `/system/bin/true` so `ctl.start mdnsd`
      * exits 0 cleanly without generating startup tombstones or leaving any container markers.
      */
-    private fun silenceRootlessIncompatibleDaemons(rootfs: File) {
-        val mdnsRc = File(rootfs, "system/etc/init/mdnsd.rc")
-        if (!mdnsRc.isFile) return
-        val original = runCatching { mdnsRc.readText(Charsets.UTF_8) }.getOrNull() ?: return
-        if ("/system/bin/mdnsd" !in original) return
-        val replacement = buildString {
-            appendLine("service mdnsd /system/bin/true")
-            appendLine("    class main")
-            appendLine("    user mdnsr")
-            appendLine("    group inet")
-            appendLine("    disabled")
-            appendLine("    oneshot")
+    private fun patchAndroid13MdnsService(rootfs: File) {
+        rootfs.resolve("system/etc/init/mdnsd.rc").patchIfPresent { rc ->
+            val service = Regex("""(?m)^[ \t]*service[ \t]+mdnsd[ \t]+/system/bin/mdnsd[ \t]*$""")
+                .find(rc) ?: return@patchIfPresent rc
+            // A vendor may put other services, actions or imports in this same file.
+            val next = Regex("""(?m)^[ \t]*(?:service|on|import)[ \t]""")
+                .find(rc, service.range.last + 1)
+            val replacement = """
+                service mdnsd /system/bin/true
+                    class main
+                    user mdnsr
+                    group inet
+                    disabled
+                    oneshot
+            """.trimIndent() + "\n"
+            rc.replaceRange(service.range.first, next?.range?.first ?: rc.length, replacement)
         }
-        writeTextAtomically(mdnsRc, replacement, MODE_FILE)
     }
 
     private fun removeWaydroidBloatApps(rootfs: File) {
@@ -428,51 +317,28 @@ class GuestOverlayProvisioner(
     }
 
     private fun writeBytesAtomically(dest: File, content: ByteArray, mode: Int = MODE_FILE) {
-        val parent = dest.parentFile ?: throw IOException("Missing parent directory for ${dest.absolutePath}")
-        parent.mkdirs()
-        val tmp = File(parent, ".${dest.name}.tmp.${System.nanoTime()}")
-        try {
-            tmp.writeBytes(content)
-            chmodFn(tmp, mode)
-            moveReplacing(tmp, dest)
-            chmodFn(dest, mode)
-        } catch (e: Exception) {
-            runCatching { Files.deleteIfExists(tmp.toPath()) }
-            if (e is IOException) throw e
-            throw IOException("Failed to write ${dest.name} atomically: ${e.message}", e)
-        }
+        dest.replaceAtomically(mode) { it.write(content) }
     }
 
     private fun copyAsset(assetPath: String, dest: File, mode: Int) {
-        val parent = dest.parentFile ?: throw IOException("Missing parent directory for ${dest.absolutePath}")
-        parent.mkdirs()
-        val tmp = File(parent, ".${dest.name}.tmp.${System.nanoTime()}")
-        try {
-            openAsset(assetPath).use { input ->
-                tmp.outputStream().use { output ->
-                    input.copyTo(output)
-                }
-            }
-            chmodFn(tmp, mode)
-            moveReplacing(tmp, dest)
-            chmodFn(dest, mode)
-        } catch (e: Exception) {
-            runCatching { Files.deleteIfExists(tmp.toPath()) }
-            if (e is IOException) throw e
-            throw IOException("Failed to stage asset $assetPath: ${e.message}", e)
-        }
+        dest.replaceAtomically(mode) { output -> openAsset(assetPath).use { it.copyTo(output) } }
     }
 
-    private fun moveReplacing(tmp: File, dest: File) {
+    private fun File.replaceAtomically(mode: Int, write: (OutputStream) -> Unit) {
+        val dir = parentFile ?: throw IOException("Missing parent directory for $absolutePath")
+        dir.mkdirs()
+        val tmp = File.createTempFile(".$name.", ".tmp", dir)
         try {
-            Files.move(
-                tmp.toPath(),
-                dest.toPath(),
-                StandardCopyOption.REPLACE_EXISTING,
-                StandardCopyOption.ATOMIC_MOVE,
-            )
-        } catch (_: Exception) {
-            Files.move(tmp.toPath(), dest.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            tmp.outputStream().use(write)
+            chmodFn(tmp, mode)
+            try {
+                Files.move(tmp.toPath(), toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(tmp.toPath(), toPath(), StandardCopyOption.REPLACE_EXISTING)
+            }
+            chmodFn(this, mode)
+        } finally {
+            tmp.delete()
         }
     }
 
@@ -734,74 +600,6 @@ class GuestOverlayProvisioner(
             }
             if (additions.isEmpty()) return xml
             return xml.substring(0, closeIdx) + additions + xml.substring(closeIdx)
-        }
-
-        /**
-         * Rewrites `<hal format="hidl" optional="false">` to `optional="true"` for matching [halName]
-         * blocks in a framework compatibility matrix XML.
-         */
-        fun markHidlHalOptionalInMatrix(xml: String, halName: String): String {
-            val sb = StringBuilder(xml.length)
-            var pos = 0
-            while (pos < xml.length) {
-                val start = xml.indexOf("<hal", pos)
-                if (start < 0) {
-                    sb.append(xml, pos, xml.length)
-                    break
-                }
-                val endTag = xml.indexOf("</hal>", start)
-                if (endTag < 0) {
-                    sb.append(xml, pos, xml.length)
-                    break
-                }
-                val stop = endTag + "</hal>".length
-                val block = xml.substring(start, stop)
-                sb.append(xml, pos, start)
-                if (block.contains("format=\"hidl\"") && block.contains("<name>$halName</name>")) {
-                    sb.append(block.replace("optional=\"false\"", "optional=\"true\""))
-                } else {
-                    sb.append(block)
-                }
-                pos = stop
-            }
-            return sb.toString()
-        }
-
-        /**
-         * Removes `<hal format="hidl">...</hal>` blocks matching [halName] from a VINTF manifest
-         * while preserving AIDL entries and all other HAL declarations.
-         */
-        fun stripHidlHalFromVintfManifest(xml: String, halName: String): String {
-            val sb = StringBuilder(xml.length)
-            var pos = 0
-            while (pos < xml.length) {
-                val start = xml.indexOf("<hal", pos)
-                if (start < 0) {
-                    sb.append(xml, pos, xml.length)
-                    break
-                }
-                val endTag = xml.indexOf("</hal>", start)
-                if (endTag < 0) {
-                    sb.append(xml, pos, xml.length)
-                    break
-                }
-                val stop = endTag + "</hal>".length
-                val block = xml.substring(start, stop)
-                val isHidl = block.contains("format=\"hidl\"") || !block.contains("format=\"aidl\"")
-                val matchesName = block.contains("<name>$halName</name>")
-                if (isHidl && matchesName) {
-                    var lineStart = start
-                    while (lineStart > pos && (xml[lineStart - 1] == ' ' || xml[lineStart - 1] == '\t')) {
-                        lineStart--
-                    }
-                    sb.append(xml, pos, lineStart)
-                    pos = if (stop < xml.length && xml[stop] == '\n') stop + 1 else stop
-                } else {
-                    sb.append(xml, pos, stop)
-                    pos = stop
-                }
-            }
-            return sb.toString()
         }
     }
 }
