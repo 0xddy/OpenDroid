@@ -127,3 +127,22 @@ Android 13 的 12 张预建表中，10 张采用该镜像的 `netd_shared/netd.o
 8. `bash scripts/verify_all.sh` 通过，包含 13 个模块的测试任务、原生 APEX、宿主工具、打包及 23 个 ELF 的 16 KB 对齐检查。测试用 APK、截图、日志摘录和摘要保存在本机 `images/R14-host-hal/`，未纳入 Git。
 
 **仍有限制**　默认宿主没有自动解除子进程限制。无法提供匹配内核数据时，Guest 仍可能出现 Android System 兼容性弹窗。软件渲染下，Waydroid 仍会通过通知提示 GPU 未加速、缺少 DMA-BUF 系统堆及 Waydroid 桌面集成不可用，视频播放能力未验证。16 KB 上安装 Probe 时仍记录 `Error occurred while checking alignment of package`，该 APK 内无原生库。本轮验证了进程稳定性，未覆盖实体蓝牙、完整硬件桥接、国产 ROM 真机或长时间压力测试。
+
+### R14 本机无线调试
+
+使用相同的 LineageOS 23.0 VROM 和 Wayondroid `9e45632`。操作步骤见 [README](../README.md)。本轮使用 Android 16 ARM64 模拟器，测试用电脑负责安装 APK、传送 VROM、驱动界面和读取结果。配对、导入和修改或恢复子进程开关都由 OpenDroid 通过本机无线调试完成，未运行电脑端准备脚本。
+
+| 宿主 | 内核 | 配对 | App 内导入 | 关闭无线调试后 |
+| --- | --- | --- | --- | --- |
+| `R14Wifi_4K`，4096 字节 | 6.12.38 | 自动发现两类端口、通知回复 | 配置 47,423 字节，策略版本 33 | 完成首启、桌面、安装和启动 Probe |
+| `R14Wifi_16K`，16384 字节 | 6.6.66 | 自动发现两类端口、通知回复 | 配置 45,595 字节，策略版本 33 | 完成首启、桌面、安装和启动 Probe |
+
+- 两端的 `config.gz` 和 `policyvers` 都逐文件对比 SHA-256，和本机对应文件一致。快照标记与宿主 `uname -r`、`uname -v` 一致。通过 App 停用监控后读回 `false`，恢复后回到初始的未设置状态，备份文件已删除。App 不写入 `max_phantom_processes`。
+- 首启使用测试构建（SHA-256 前缀 `351ac0c6581b`）。移开测试快照并重装后，从全新实例的启动检查打开无线准备，复用配对，导入并停用限制。关闭无线调试并返回完成检查后，实例继续启动，未弹出 VINTF 告警。
+- 首启后各采样 11 次，4 KB 覆盖 303.75 秒，16 KB 覆盖 303.02 秒。宿主 App、两个 helper、binderd，以及 Guest 首次采样时运行的 19 个 vendor 服务、wpa_supplicant 和 Zygote 的 PID 保持一致。采样期间未观察到 `restarting`、子进程清理、ANR 文件或 tombstone。该时长覆盖一次 300 秒的宿主检查周期。
+- 16 KB 测试时发现重新开启无线调试后，系统会短暂上报已失效的连接端口。OpenDroid `bb63e94` 校验本机连接端口是否可用，并保留手动输入。两台 AVD 上最终 Debug APK 的 SHA-256 均为 `5899d8d15d5ebf350b91c244257e20d0e0b077ddb4fb97f0440fdf5238f74f51`。
+- 最终包在两端重新导入、恢复并再次停用监控。关闭无线调试后重启已有实例，两端均达到 `sys.boot_completed=1`，收到 `BOOT_COMPLETED`，解锁进入桌面，再次安装和打开 Probe。AuthGraph、Secretkeeper、wpa_supplicant 和 vendor.bluetooth-1-1 均为 `running`。
+- 两端重开无线调试，自动识别新端口并恢复原设置。随后在系统中移除 OpenDroid 配对，使用最终包重新通过通知配对，单独导入内核信息并复核摘要，监控设置仍为未设置。测试结束后关闭无线调试。
+- `bash scripts/verify_all.sh` 通过，包含 13 个模块的测试任务。Debug 和未签名 Release 包的 25 个 ELF 均通过 16 KB 对齐检查，与上一轮 Debug 包相比未新增权限。运行验证使用 Debug 包。最终 APK、截图、日志摘录及 `SHA256SUMS` 位于本机 `images/R14-wireless/`，未纳入 Git。
+
+**覆盖范围**　16 KB 的 Probe 安装仍记录对齐检查告警，安装与显示成功。分屏手动配对和国产 ROM 真机尚未验证。无线调试准备取决于宿主允许本机配对、读取内核信息和修改相应设置。
