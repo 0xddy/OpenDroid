@@ -7,8 +7,11 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.VIBRATE" />
 
+    <!-- No native libraries. Run with the device page size even on Android 16
+         builds that report a missing native ABI as an alignment check error. -->
     <application
         android:allowBackup="false"
+        android:pageSizeCompat="disabled"
         android:label="OpenDroid Probe">
         <activity
             android:name=".ProbeActivity"

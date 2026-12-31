@@ -35,6 +35,8 @@ import android.os.Looper
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import android.system.Os
+import android.system.OsConstants
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -88,7 +90,7 @@ class ProbeActivity : Activity() {
             infoView.text = buildString {
                 appendLine("Android 硬件与环境验收探针（全标准 API）")
                 appendLine("Android: ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) · ABI: ${Build.SUPPORTED_ABIS.joinToString()}")
-                appendLine("UID: ${android.os.Process.myUid()}")
+                appendLine("UID: ${android.os.Process.myUid()} · 页大小: ${Os.sysconf(OsConstants._SC_PAGESIZE)} B")
                 appendLine("持久化记录: $saved")
             }
         }
@@ -188,7 +190,11 @@ class ProbeActivity : Activity() {
             playAudioButton,
         ).forEach { layout.addView(it) }
 
-        val scroll = ScrollView(this).apply { addView(layout) }
+        val scroll = ScrollView(this).apply {
+            // Keep the page-size readout below the overlaid action bar on Android 16.
+            fitsSystemWindows = true
+            addView(layout)
+        }
         setContentView(scroll)
     }
 

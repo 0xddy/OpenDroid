@@ -36,17 +36,27 @@ echo "=== [3/5] Building standalone OpenDroid & Probe debug APKs ==="
 ./gradlew :app:assembleDebug :samples:probe:assembleDebug
 
 echo "=== [4/5] Verifying APK packaging, 16 KB ELF alignment, Manifest isolation and guest binaries ==="
-APP_APK=""
-for candidate in \
-  "$ROOT_DIR/app/build/outputs/apk/debug/app-debug.apk" \
-  "${HOME}/AndroidDev/builds/OpenDroid/app/outputs/apk/debug/app-debug.apk"; do
-  if [ -f "$candidate" ] && { [ -z "$APP_APK" ] || [ "$candidate" -nt "$APP_APK" ]; }; then
-    APP_APK="$candidate"
+find_debug_apk() {
+  local module="$1" name="$2" candidate latest=""
+  for candidate in \
+    "$ROOT_DIR/$module/build/outputs/apk/debug/$name" \
+    "${HOME}/AndroidDev/builds/OpenDroid/$module/outputs/apk/debug/$name"; do
+    if [ -f "$candidate" ] && { [ -z "$latest" ] || [ "$candidate" -nt "$latest" ]; }; then
+      latest="$candidate"
+    fi
+  done
+  if [ -z "$latest" ]; then
+    echo "ERROR: $name not found after assembleDebug" >&2
+    return 1
   fi
-done
+  printf '%s\n' "$latest"
+}
 
-if [ -z "$APP_APK" ]; then
-  echo "ERROR: app-debug.apk not found after assembleDebug" >&2
+APP_APK="$(find_debug_apk app app-debug.apk)"
+PROBE_APK="$(find_debug_apk samples/probe probe-debug.apk)"
+PROBE_LISTING="$(unzip -Z1 "$PROBE_APK")"
+if grep -Eq '^lib/|[.]so$' <<< "$PROBE_LISTING"; then
+  echo "ERROR: Probe gained native libraries. Verify ELF and APK alignment before opting out of page size compatibility." >&2
   exit 1
 fi
 
@@ -125,6 +135,14 @@ echo "OK: All ${#REQUIRED_LIBS[@]} ARM64 native binaries and ${#REQUIRED_GUEST_A
 
 AAPT2="$SDK_DIR/build-tools/36.0.0/aapt2"
 if [ -x "$AAPT2" ]; then
+  PROBE_MANIFEST="$("$AAPT2" dump xmltree "$PROBE_APK" --file AndroidManifest.xml)"
+  # Android 16 encodes pageSizeCompat="disabled" as MANIFEST_OVERRIDE_DISABLED (64).
+  if ! grep -Fq 'package="io.opendroid.probe"' <<< "$PROBE_MANIFEST" ||
+     ! grep -Eq 'android:pageSizeCompat(\(0x[[:xdigit:]]+\))?=(64|0x40)$' <<< "$PROBE_MANIFEST"; then
+    echo "ERROR: Expected io.opendroid.probe with android:pageSizeCompat=disabled" >&2
+    exit 1
+  fi
+  echo "OK: Probe contains no native libraries and uses the device page size."
   MANIFEST_DUMP="$("$AAPT2" dump xmltree "$APP_APK" --file AndroidManifest.xml)"
   if ! grep -Fq 'package="io.opendroid.app"' <<< "$MANIFEST_DUMP"; then
     echo "ERROR: APK package is not io.opendroid.app" >&2
