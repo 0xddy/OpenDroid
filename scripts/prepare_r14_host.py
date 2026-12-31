@@ -9,6 +9,8 @@ import sys
 import zlib
 
 FLAG = "settings_enable_monitor_phantom_procs"
+CAP = "activity_manager max_phantom_processes"
+LIMIT = "160"
 APP = "io.opendroid.app"
 INFO = "files/kernel-info"
 BACKUP = "files/original-phantom-monitor"
@@ -60,14 +62,54 @@ class Host:
     def monitor(self):
         return self.shell(f"settings get global {FLAG}").strip().decode()
 
-    def change_monitor(self, restore):
+    def change_limit(self, restore):
+        def read():
+            return self.shell(f"device_config get {CAP}").decode().strip()
+
+        current = read()
+        if restore:
+            if current == "null":
+                self.private(f"rm -f {BACKUP}")
+                return
+            if current != LIMIT:
+                raise ValueError("limit changed externally, refusing to overwrite")
+            command = f"device_config delete {CAP}"
+        else:
+            if current != "null":
+                raise ValueError("custom process limit already set, refusing to overwrite")
+            self.private("mkdir -p files")
+            self.write(BACKUP, b"cap-null")
+            command = f"device_config put {CAP} {LIMIT}"
+        try:
+            self.shell(command)
+        except subprocess.CalledProcessError:
+            pass
+        actual = read()
+        if not restore and actual == current:
+            self.private(f"rm -f {BACKUP}")
+            raise ValueError("process limit unchanged")
+        if actual != ("null" if restore else LIMIT):
+            raise ValueError("cannot verify process limit, retained the backup")
+        if restore:
+            self.private(f"rm -f {BACKUP}")
+        print(f"Verified {CAP} override = {actual}")
+
+    def change_monitor(self, restore, raise_limit=False):
         current = self.monitor()
         original = self.private(f"if test -f {BACKUP}; then cat {BACKUP}; else echo absent; fi").strip().decode()
+        if restore and original == "cap-null":
+            return self.change_limit(True)
+        if raise_limit and original == "absent":
+            return self.change_limit(False)
         if original not in ("absent", "true", "1", "null"):
             raise ValueError("unexpected saved setting")
         if restore:
             if original == "absent":
                 print("No saved setting. Unchanged.")
+                return
+            if current == original:
+                self.private(f"rm -f {BACKUP}")
+                print("Original setting already active. Removed stale backup.")
                 return
             if current != "false":
                 raise ValueError("setting has changed since preparation, refusing to overwrite")
@@ -82,10 +124,18 @@ class Host:
             self.private("mkdir -p files")
             self.write(BACKUP, current.encode())
             target = "false"
-        self.shell(f"settings delete global {FLAG}" if target == "null"
-                   else f"settings put global {FLAG} {target}")
-        if self.monitor() != target:
-            raise ValueError("host did not apply the requested setting")
+        try:
+            self.shell(f"settings delete global {FLAG}" if target == "null"
+                       else f"settings put global {FLAG} {target}")
+        except subprocess.CalledProcessError:
+            # A failed shell exit alone cannot tell us if the write took effect.
+            pass
+        after = self.monitor()
+        if not restore and after == current:
+            self.private(f"rm -f {BACKUP}")
+            raise ValueError("host did not apply the change, verified unchanged. Check Developer options.")
+        if after != target:
+            raise ValueError("cannot verify the setting, retained the backup")
         if restore:
             self.private(f"rm -f {BACKUP}")
         print(f"Host-wide {FLAG} changed from {current} to {target}")
@@ -96,6 +146,7 @@ def main():
     parser.add_argument("--serial", required=True, help="one device serial from adb devices")
     parser.add_argument("--snapshot", action="store_true", help="copy kernel metadata into Debug app storage")
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--raise-limit", action="store_true", help="set the host process limit to 160, keeping monitoring")
     mode.add_argument("--disable-limit", action="store_true", help="disable phantom monitoring for ALL host apps")
     mode.add_argument("--restore-limit", action="store_true", help="restore the saved host setting before uninstall")
     args = parser.parse_args()
@@ -103,8 +154,8 @@ def main():
     print(f"{args.serial} global {FLAG} = {host.monitor()}")
     if args.snapshot:
         host.snapshot()
-    if args.disable_limit or args.restore_limit:
-        host.change_monitor(args.restore_limit)
+    if args.disable_limit or args.restore_limit or args.raise_limit:
+        host.change_monitor(args.restore_limit, args.raise_limit)
 
 
 if __name__ == "__main__":

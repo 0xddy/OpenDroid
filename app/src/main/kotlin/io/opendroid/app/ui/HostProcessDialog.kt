@@ -60,7 +60,7 @@ internal fun HostProcessDialog(
                 }
                 if (needsLimit) Text(when (check.limit) {
                     ProcessLimit.MONITORED -> "系统正在限制子进程，虚拟机可能在启动几分钟后被关闭。"
-                    ProcessLimit.DEFAULT -> "系统使用默认的子进程限制。虚拟机运行时可能超过上限，被系统关闭。"
+                    ProcessLimit.DEFAULT -> "系统未明确停用子进程监控。如已提高上限，可选择「仍然启动」。"
                     else -> "无法确认系统的子进程限制。如果限制已停用，可直接尝试启动。"
                 })
                 if (needsLimit && hasToggle) {
@@ -68,7 +68,7 @@ internal fun HostProcessDialog(
                 }
                 if (needsLimit) {
                     if (canPair) TextButton(onClick = onWireless) { Text("无线调试 · 本机准备") }
-                    Text("请先记下原设置。停用限制会影响宿主上的所有应用，ADB 设置会优先于开发者选项。")
+                    Text("若系统拒绝停用监控，可在「本机准备」中提高上限。更改会影响所有应用，卸载前请恢复。")
                     TextButton(onClick = copy) { Text("复制 ADB 命令") }
                     Text(command, style = MaterialTheme.typography.bodySmall)
                 }

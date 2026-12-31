@@ -29,6 +29,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import io.opendroid.app.wireless.PROCESS_LIMIT
 import io.opendroid.app.wireless.SetupAction
 import io.opendroid.app.wireless.WirelessSetup
 import io.opendroid.app.wireless.WirelessState
@@ -97,6 +98,10 @@ internal fun WirelessSetupDialog(setup: WirelessSetup, state: WirelessState, don
                     enabled = idle, modifier = Modifier.fillMaxWidth(),
                     onClick = { setup.apply(port.toLocalAdbPortOrNull(), SetupAction.IMPORT) },
                 ) { Text("导入内核信息") }
+                if (!state.canRestore && Build.VERSION.SDK_INT >= 31) {
+                    OutlinedButton(enabled = idle, modifier = Modifier.fillMaxWidth(),
+                        onClick = { confirm = SetupAction.RAISE }) { Text("提高子进程上限至 $PROCESS_LIMIT") }
+                }
                 Button(enabled = idle, modifier = Modifier.fillMaxWidth(), onClick = {
                     confirm = if (state.canRestore) SetupAction.RESTORE else SetupAction.DISABLE
                 }) { Text(if (state.canRestore) "恢复子进程原设置" else "停用子进程限制") }
@@ -109,8 +114,14 @@ internal fun WirelessSetupDialog(setup: WirelessSetup, state: WirelessState, don
     confirm?.let { action ->
         AlertDialog(
             onDismissRequest = { confirm = null },
-            title = { Text(if (action == SetupAction.DISABLE) "停用子进程限制？" else "恢复宿主原设置？") },
-            text = { Text(if (action == SetupAction.DISABLE)
+            title = { Text(when (action) {
+                SetupAction.DISABLE -> "停用子进程限制？"
+                SetupAction.RAISE -> "提高子进程上限？"
+                else -> "恢复宿主原设置？"
+            }) },
+            text = { Text(if (action == SetupAction.RAISE)
+                "将本机所有应用共享的子进程上限设为 $PROCESS_LIMIT，保留监控。可能增加耗电和内存占用。关闭调试后设置仍可能生效，请在清除数据或卸载前恢复。已有自定义值时不会修改。"
+                else if (action == SetupAction.DISABLE)
                 "此操作会影响本机所有应用，可能增加耗电和内存占用。将备份当前设置，清除数据或卸载前请在此恢复。"
                 else "恢复后，系统可能清理虚拟机的子进程。如果设置已由其他操作更改，将保留新值。") },
             confirmButton = { Button(onClick = { confirm = null; setup.apply(port.toLocalAdbPortOrNull(), action) }) { Text("确认") } },

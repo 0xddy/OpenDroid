@@ -1,13 +1,15 @@
 """Offline checks for the optional Debug adb helper."""
 import gzip
+import subprocess
 import unittest
 
-from prepare_r14_host import BACKUP, FLAG, Host, validate_kernel
+from prepare_r14_host import BACKUP, CAP, FLAG, Host, validate_kernel
 
 
 class TestHost(Host):
     def __init__(self, value):
         self.value = value
+        self.limit = "null"
         self.saved = None
         self.writes = []
         self.files_ready = False
@@ -15,7 +17,15 @@ class TestHost(Host):
     def shell(self, command, data=b""):
         if command == f"settings get global {FLAG}":
             return self.value.encode()
+        if command == f"device_config get {CAP}":
+            return self.limit.encode()
         self.writes.append(command)
+        if command == f"device_config put {CAP} 160":
+            self.limit = "160"
+            return b""
+        if command == f"device_config delete {CAP}":
+            self.limit = "null"
+            return b""
         if command == f"settings delete global {FLAG}":
             self.value = "null"
         elif command.startswith(f"settings put global {FLAG} "):
@@ -42,6 +52,41 @@ class TestHost(Host):
 
 
 class PrepareHostTest(unittest.TestCase):
+    def test_limit_preserves_monitor_and_external_values(self):
+        host = TestHost("true")
+        host.change_monitor(False, raise_limit=True)
+        self.assertEqual(host.saved, b"cap-null")
+        self.assertEqual(host.limit, "160")
+        host.limit = "128"
+        with self.assertRaises(ValueError):
+            host.change_monitor(True)
+        self.assertEqual(host.limit, "128")
+        host.limit = "160"
+        host.change_monitor(True)
+        self.assertEqual(host.limit, "null")
+        self.assertIsNone(host.saved)
+        self.assertEqual(host.value, "true")
+        host.limit = "500"
+        with self.assertRaises(ValueError):
+            host.change_monitor(False, raise_limit=True)
+        self.assertEqual(host.limit, "500")
+
+    def test_refused_write_and_stale_backup(self):
+        class Refused(TestHost):
+            def shell(self, command, data=b""):
+                if command.startswith("settings put"):
+                    raise subprocess.CalledProcessError(1, command)
+                return super().shell(command, data)
+
+        host = Refused("null")
+        with self.assertRaisesRegex(ValueError, "verified unchanged"):
+            host.change_monitor(False)
+        self.assertIsNone(host.saved)
+        host.saved = b"null"
+        host.change_monitor(True)
+        self.assertIsNone(host.saved)
+        self.assertEqual(host.value, "null")
+
     def test_restores_only_original_value(self):
         for value in ("true", "1", "null"):
             host = TestHost(value)

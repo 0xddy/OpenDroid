@@ -6,6 +6,10 @@ import java.io.File
 import java.io.InputStream
 import java.util.zip.GZIPInputStream
 
+private const val PROCESS_CONFIG = "activity_manager max_phantom_processes"
+private const val LIMIT_BACKUP = "cap-null"
+internal const val PROCESS_LIMIT = 160
+
 internal class SetupFailure(message: String) : Exception(message)
 
 // No user-provided shell strings or paths. Keep the backup and file format
@@ -14,6 +18,10 @@ internal enum class HostCommand(val command: String, val maxBytes: Int = 256) {
     KERNEL("uname -r && uname -v"),
     CONFIG("cat /proc/config.gz", 1024 * 1024),
     POLICY("cat /sys/fs/selinux/policyvers"),
+    LIMIT("device_config get $PROCESS_CONFIG"),
+    ACTIVE_LIMIT("dumpsys activity settings | grep -m1 '^[[:space:]]*max_phantom_processes='"),
+    RAISE("device_config put $PROCESS_CONFIG $PROCESS_LIMIT"),
+    RESET_LIMIT("device_config delete $PROCESS_CONFIG"),
     MONITOR("settings get global $PHANTOM_FLAG"),
     DISABLE("settings put global $PHANTOM_FLAG false"),
     REMOVE("settings delete global $PHANTOM_FLAG"),
@@ -66,10 +74,41 @@ internal class HostSetup(private val files: File, private val kernel: String) {
         marker.replaceWith(kernel.encodeToByteArray())
     }
 
+    // Keep monitoring enabled. Only replace an absent override and never
+    // delete a value that changed after our write.
+    fun changeLimit(restore: Boolean, run: (HostCommand) -> ByteArray): String {
+        fun current() = run(HostCommand.LIMIT).decodeToString().trim()
+        fun effective() = try {
+            run(HostCommand.ACTIVE_LIMIT).decodeToString().trim().substringAfter("max_phantom_processes=", "").toIntOrNull()
+        } catch (_: SetupFailure) {
+            null
+        }
+        val before = current()
+        val raised = PROCESS_LIMIT.toString()
+        if (restore) {
+            if (!backup.isFile || backup.readText() != LIMIT_BACKUP) throw SetupFailure("没有上限备份。")
+            if (before == "null") {
+                check(backup.delete())
+                return "上限已恢复默认值，已清除备份。"
+            }
+            if (before != raised) throw SetupFailure("上限已由其他操作更改，未覆盖新值。")
+        } else {
+            if (backup.exists() || before != "null") throw SetupFailure("已有备份或自定义上限，未修改宿主。")
+            if ((effective() ?: 0) >= PROCESS_LIMIT) return "系统的子进程上限已经足够高，未修改设置。"
+            backup.replaceWith(LIMIT_BACKUP.encodeToByteArray())
+        }
+        verifyChange(if (restore) HostCommand.RESET_LIMIT else HostCommand.RAISE, run,
+            before, if (restore) "null" else raised, restore, ::current)
+        if (restore) return "已恢复系统默认的子进程上限。"
+        return if (effective() == PROCESS_LIMIT) "系统已确认上限为 $raised。可选择「仍然启动」，卸载前请恢复。"
+        else "已写入上限 $raised，暂未确认系统实际采用该值。卸载前请恢复。"
+    }
+
     fun changeMonitor(restore: Boolean, run: (HostCommand) -> ByteArray): String {
         fun current() = run(HostCommand.MONITOR).decodeToString().trim()
-        val before = current()
         val original = if (backup.isFile && backup.length() in 1..8) backup.readText().trim() else null
+        if (restore && original == LIMIT_BACKUP) return changeLimit(true, run)
+        val before = current()
         val target: String
         val command: HostCommand
         if (restore) {
@@ -94,10 +133,28 @@ internal class HostSetup(private val files: File, private val kernel: String) {
             command = HostCommand.DISABLE
             target = "false"
         }
-        run(command)
-        if (current() != target) throw SetupFailure("系统未应用更改，已保留原值备份。请检查开发者选项。")
+        verifyChange(command, run, before, target, restore, ::current)
+        return if (restore) "已恢复宿主原设置。" else "已关闭系统子进程监控并备份原值。厂商的后台限制可能仍然生效。"
+    }
+
+    private fun verifyChange(
+        command: HostCommand, run: (HostCommand) -> ByteArray,
+        before: String, target: String, restore: Boolean, current: () -> String,
+    ) {
+        // A shell can report failure after applying the write, or succeed
+        // without applying it. Only a fresh read can resolve either case.
+        try {
+            run(command)
+        } catch (_: SetupFailure) {
+            // Verify below. A disconnected session must leave the backup intact.
+        }
+        val after = current()
+        if (!restore && after == before) {
+            check(backup.delete())
+            throw SetupFailure("宿主未应用更改，已确认设置未变。无线调试也受系统权限限制。")
+        }
+        if (after != target) throw SetupFailure("未能确认更改，已保留原值备份。请检查开发者选项。")
         if (restore) check(backup.delete())
-        return if (restore) "已恢复宿主原设置。" else "已停用子进程限制，原设置已备份。"
     }
 
     private fun File.replaceWith(bytes: ByteArray) {

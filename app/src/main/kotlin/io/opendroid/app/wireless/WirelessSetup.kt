@@ -25,7 +25,7 @@ internal fun localAdbAvailable(port: Int): Boolean = runCatching {
     Socket().use { it.connect(InetSocketAddress("127.0.0.1", port), 500) }
 }.isSuccess
 
-internal enum class SetupAction { IMPORT, DISABLE, RESTORE }
+internal enum class SetupAction { IMPORT, RAISE, DISABLE, RESTORE }
 
 internal data class WirelessState(
     val visible: Boolean = false,

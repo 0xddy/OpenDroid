@@ -99,11 +99,56 @@ class HostSetupTest {
     }
 
     @Test
-    fun preserveBackupOnRefusalOrExternalChange() {
+    fun limitedOverrideRestoresOnlyOurOwnValue() {
+        var cap = "null"
+        fun run(cmd: HostCommand): ByteArray {
+            when (cmd) {
+                HostCommand.LIMIT -> return cap.encodeToByteArray()
+                HostCommand.ACTIVE_LIMIT -> return "max_phantom_processes=${cap.toIntOrNull() ?: 32}".encodeToByteArray()
+                HostCommand.RAISE -> cap = "160"
+                HostCommand.RESET_LIMIT -> cap = "null"
+                else -> error("Unexpected monitor operation")
+            }
+            return byteArrayOf()
+        }
+        assertTrue(setup.changeLimit(false, ::run).contains("系统已确认"))
+        assertEquals("160", cap)
+        assertTrue(setup.canRestore)
+        cap = "128"
+        assertThrows(SetupFailure::class.java) { setup.changeMonitor(true, ::run) }
+        assertEquals("128", cap)
+        cap = "160"
+        setup.changeMonitor(true, ::run)
+        assertEquals("null", cap)
+        assertFalse(setup.canRestore)
+        cap = "256"
+        assertThrows(SetupFailure::class.java) { setup.changeLimit(false, ::run) }
+        assertEquals("256", cap)
+        assertFalse(setup.canRestore)
+    }
+
+    @Test
+    fun clearBackupOnlyAfterVerifyingRefusedWrite() {
+        for (throws in listOf(false, true)) {
+            assertThrows(SetupFailure::class.java) {
+                setup.changeMonitor(false) { cmd ->
+                    if (cmd == HostCommand.MONITOR) "null".encodeToByteArray()
+                    else if (throws) throw SetupFailure("denied") else byteArrayOf()
+                }
+            }
+            assertFalse(setup.canRestore)
+        }
+    }
+
+    @Test
+    fun preserveBackupOnDisconnectOrExternalChange() {
         var current = "null"
         fun denied(cmd: HostCommand): ByteArray = when (cmd) {
             HostCommand.MONITOR -> current.encodeToByteArray()
-            HostCommand.DISABLE -> byteArrayOf()
+            HostCommand.DISABLE -> {
+                current = "unknown"
+                throw SetupFailure("disconnected")
+            }
             else -> error("Unexpected write")
         }
         assertThrows(SetupFailure::class.java) { setup.changeMonitor(false, ::denied) }

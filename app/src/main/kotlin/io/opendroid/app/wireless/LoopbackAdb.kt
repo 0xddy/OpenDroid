@@ -61,6 +61,7 @@ internal class LoopbackAdb : AbsAdbConnectionManager() {
                     files.importKernel(::execute)
                     "已导入并校验本机内核信息，下次启动实例时生效。"
                 }
+                SetupAction.RAISE -> files.changeLimit(false, ::execute)
                 SetupAction.DISABLE, SetupAction.RESTORE ->
                     files.changeMonitor(action == SetupAction.RESTORE, ::execute)
             }
