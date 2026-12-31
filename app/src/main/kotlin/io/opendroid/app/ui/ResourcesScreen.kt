@@ -42,20 +42,16 @@ import io.opendroid.app.ui.theme.OpenDroidSemantics
 @Composable
 internal fun ResourcesScreen(
     vm: OpenDroidViewModel,
-    onCreatedInstance: (instanceId: String, autoStart: Boolean) -> Unit,
+    onOpenCreateWithVrom: (vromPath: String?) -> Unit,
 ) {
     val compat by vm.compatibility.collectAsStateWithLifecycle()
     val localVroms by vm.localVroms.collectAsStateWithLifecycle()
     val localGapps by vm.localGapps.collectAsStateWithLifecycle()
     val localApks by vm.localApks.collectAsStateWithLifecycle()
-    val vromPreview by vm.vromPreview.collectAsStateWithLifecycle()
     val isImportingAddon by vm.isImportingAddon.collectAsStateWithLifecycle()
     val banner by vm.bannerMessage.collectAsStateWithLifecycle()
     val semantics = OpenDroidSemantics.current
 
-    val pickVrom = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) vm.inspectDocumentUri(uri)
-    }
     val pickGapps = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) vm.importGappsZipFromUri(uri)
     }
@@ -94,39 +90,23 @@ internal fun ResourcesScreen(
                 BannerMessageCard(banner.orEmpty(), onDismiss = { vm.clearBanner() })
             }
 
-            vromPreview?.let { preview ->
-                VromPreviewCard(
-                    preview = preview,
-                    onConfirmCreate = { autoStart ->
-                        vm.confirmPendingVromImport(autoStart = autoStart) { newId ->
-                            onCreatedInstance(newId, autoStart)
-                        }
-                    },
-                    onReselect = {
-                        vm.cancelVromPreview()
-                        pickVrom.launch(arrayOf("*/*"))
-                    },
-                    onDismiss = { vm.cancelVromPreview() },
-                )
-            }
-
             // Section 1: System ROMs (.vrom)
             ExpressiveSectionHeader(
                 title = "系统镜像",
-                actionLabel = "导入",
+                actionLabel = "新建",
                 actionIcon = OpenDroidIcons.Plus,
                 actionEnabled = compat.isCompatible,
-                onAction = { pickVrom.launch(arrayOf("*/*")) },
+                onAction = { onOpenCreateWithVrom(null) },
             )
             ExpressiveTileGroup {
                 if (localVroms.isEmpty()) {
                     tile {
                         ExpressiveActionRow(
                             icon = OpenDroidIcons.RomDisc,
-                            title = "导入 .vrom 镜像",
-                            subtitle = "Android 13 ARM64",
+                            title = "下载或导入系统镜像",
+                            subtitle = "ColorOS 13 · Android 13",
                             enabled = compat.isCompatible,
-                            onClick = { pickVrom.launch(arrayOf("*/*")) },
+                            onClick = { onOpenCreateWithVrom(null) },
                         )
                     }
                 } else {
@@ -159,7 +139,7 @@ internal fun ResourcesScreen(
                                     )
                                 }
                                 FilledTonalButton(
-                                    onClick = { vm.inspectLocalVrom(file) },
+                                    onClick = { onOpenCreateWithVrom(file.absolutePath) },
                                     enabled = compat.isCompatible,
                                     shape = RoundedCornerShape(50),
                                     colors = ButtonDefaults.filledTonalButtonColors(

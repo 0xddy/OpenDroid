@@ -21,9 +21,14 @@ import io.opendroid.engine.api.EngineCapabilities
 import io.opendroid.engine.api.HardwareChannelMetrics
 import io.opendroid.engine.api.TouchAction
 import io.opendroid.engine.api.TouchContact
+import io.opendroid.image.BuiltInRomCatalog
+import io.opendroid.image.BuiltInRomSpec
 import io.opendroid.image.ImageCheckResult
+import io.opendroid.image.RomDownloadProgress
+import io.opendroid.image.RomDownloader
 import io.opendroid.image.VromInspection
 import io.opendroid.instance.DeviceEnvironmentProfile
+import io.opendroid.instance.DeviceProfilePresets
 import io.opendroid.instance.InstanceCommand
 import io.opendroid.instance.InstanceState
 import io.opendroid.instance.ResolvedDeviceEnvironment
@@ -71,6 +76,36 @@ data class LocalGappsEntry(
     val summary: GappsPackageSummary,
 )
 
+data class BuiltInRomStatus(
+    val spec: BuiltInRomSpec,
+    val cachedFile: File?,
+) {
+    val isReadyLocally: Boolean get() = cachedFile != null
+}
+
+enum class DisplayResolutionPreset(
+    val id: String,
+    val label: String,
+    val width: Int?,
+    val height: Int?,
+    val dpi: Int?,
+) {
+    AUTO("auto", "自适应宿主", null, null, null),
+    HD_720("720p", "720×1600", 720, 1600, 320),
+    FHD_1080("1080p", "1080×2400", 1080, 2400, 420),
+}
+
+data class CreateInstanceOptions(
+    val name: String,
+    val presetId: String = DeviceEnvironmentProfile.PRESET_HOST,
+    val resolution: DisplayResolutionPreset = DisplayResolutionPreset.AUTO,
+    val ramMb: Int = 2048,
+    val containerRootEnabled: Boolean = false,
+    val googleServicesEnabled: Boolean = false,
+    val keepAliveScreenOff: Boolean = false,
+    val autoStart: Boolean = true,
+)
+
 class OpenDroidViewModel(application: Application) : AndroidViewModel(application) {
     private val app: OpenDroidApplication = application as OpenDroidApplication
     private val runtime = app.runtime
@@ -96,6 +131,20 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
 
     private val _localGapps = MutableStateFlow<List<LocalGappsEntry>>(emptyList())
     val localGapps: StateFlow<List<LocalGappsEntry>> = _localGapps.asStateFlow()
+
+    private val _builtInRoms = MutableStateFlow<List<BuiltInRomStatus>>(
+        BuiltInRomCatalog.entries.map { BuiltInRomStatus(it, null) },
+    )
+    val builtInRoms: StateFlow<List<BuiltInRomStatus>> = _builtInRoms.asStateFlow()
+
+    private val _romDownload = MutableStateFlow<RomDownloadProgress?>(null)
+    val romDownload: StateFlow<RomDownloadProgress?> = _romDownload.asStateFlow()
+
+    private val _isCreatingInstance = MutableStateFlow(false)
+    val isCreatingInstance: StateFlow<Boolean> = _isCreatingInstance.asStateFlow()
+
+    private val romDownloader = RomDownloader()
+    private var downloadJob: Job? = null
 
     private val _isImportingAddon = MutableStateFlow(false)
     val isImportingAddon: StateFlow<Boolean> = _isImportingAddon.asStateFlow()
@@ -182,6 +231,12 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
             _localApks.value = foundApks.sortedBy { it.name }
             _localGapps.value = foundGapps.sortedBy { it.name }.map { file ->
                 LocalGappsEntry(file = file, summary = runtime.inspectGappsArchive(file))
+            }
+            _builtInRoms.value = BuiltInRomCatalog.entries.map { spec ->
+                BuiltInRomStatus(
+                    spec = spec,
+                    cachedFile = BuiltInRomCatalog.findCachedFile(spec, vromDirs),
+                )
             }
         }
     }
@@ -298,27 +353,141 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun confirmPendingVromImport(autoStart: Boolean, onCreated: (String) -> Unit = {}) {
         val preview = _vromPreview.value as? VromPreviewState.Valid ?: return
+        createInstanceFromPendingPreview(
+            options = CreateInstanceOptions(
+                name = preview.inspection.manifest.displayName.ifBlank { "OpenDroid Android 13" },
+                autoStart = autoStart,
+            ),
+            onCreated = onCreated,
+        )
+    }
+
+    fun createInstanceFromPendingPreview(
+        options: CreateInstanceOptions,
+        onCreated: (String) -> Unit = {},
+    ) {
+        val preview = _vromPreview.value as? VromPreviewState.Valid ?: return
         _vromPreview.value = null
+        createInstanceFromVromFile(
+            vromFile = preview.stagedFile,
+            deleteSourceAfterUse = preview.deleteStagedAfterUse,
+            options = options,
+            onCreated = onCreated,
+        )
+    }
+
+    fun createFromBuiltInRom(
+        romId: String,
+        options: CreateInstanceOptions,
+        onCreated: (String) -> Unit = {},
+    ) {
+        val status = _builtInRoms.value.firstOrNull { it.spec.id == romId } ?: return
+        val cached = status.cachedFile
+        if (cached != null && cached.isFile) {
+            createInstanceFromVromFile(
+                vromFile = cached,
+                deleteSourceAfterUse = false,
+                options = options,
+                onCreated = onCreated,
+            )
+            return
+        }
+        downloadBuiltInRom(romId) { downloadedFile ->
+            createInstanceFromVromFile(
+                vromFile = downloadedFile,
+                deleteSourceAfterUse = false,
+                options = options,
+                onCreated = onCreated,
+            )
+        }
+    }
+
+    fun downloadBuiltInRom(
+        romId: String,
+        onReady: (File) -> Unit = {},
+    ) {
+        val spec = BuiltInRomCatalog.findById(romId) ?: return
+        if (downloadJob?.isActive == true) {
+            _bannerMessage.value = "已有镜像正在下载"
+            return
+        }
+        downloadJob = runtime.scope.launch(Dispatchers.IO) {
+            _romDownload.value = RomDownloadProgress(spec.id, 0L, spec.expectedBytes, 0L)
+            try {
+                val res = romDownloader.download(spec, app.vromsDir) { progress ->
+                    _romDownload.value = progress
+                }
+                res.fold(
+                    onSuccess = { file ->
+                        _romDownload.value = null
+                        refreshLocalFiles()
+                        _bannerMessage.value = "镜像已就绪：${spec.title}"
+                        withContext(Dispatchers.Main) { onReady(file) }
+                    },
+                    onFailure = { err ->
+                        _romDownload.value = null
+                        _bannerMessage.value = err.message ?: "下载失败，请检查网络或改选本地 .vrom"
+                    },
+                )
+            } catch (e: CancellationException) {
+                _romDownload.value = null
+                _bannerMessage.value = "已取消下载"
+                throw e
+            }
+        }
+    }
+
+    fun cancelRomDownload() {
+        downloadJob?.cancel()
+        downloadJob = null
+        _romDownload.value = null
+    }
+
+    private fun createInstanceFromVromFile(
+        vromFile: File,
+        deleteSourceAfterUse: Boolean,
+        options: CreateInstanceOptions,
+        onCreated: (String) -> Unit = {},
+    ) {
+        if (_isCreatingInstance.value) {
+            _bannerMessage.value = "正在创建虚拟机，请稍候"
+            return
+        }
         runtime.scope.launch(Dispatchers.IO) {
+            _isCreatingInstance.value = true
             try {
                 val instanceId = "od-" + UUID.randomUUID().toString().take(8)
-                val (w, h, dpi) = recommendedGuestDisplay()
+                val (autoW, autoH, autoDpi) = recommendedGuestDisplay()
+                val w = options.resolution.width ?: autoW
+                val h = options.resolution.height ?: autoH
+                val dpi = options.resolution.dpi ?: autoDpi
+                val profile = DeviceProfilePresets.all
+                    .firstOrNull { it.id == options.presetId }
+                    ?.profile
+                    ?: DeviceEnvironmentProfile()
+                val addons = SystemAddonsConfig(
+                    googleServicesEnabled = options.googleServicesEnabled,
+                    keepAliveScreenOff = options.keepAliveScreenOff,
+                )
                 val receipt = controller.submit(
                     InstanceCommand.ImportAndCreate(
                         operationId = "import-${System.nanoTime()}",
                         instanceId = instanceId,
-                        name = preview.inspection.manifest.displayName.ifBlank { "OpenDroid Android 13" },
-                        vromPath = preview.stagedFile.absolutePath,
+                        name = options.name.trim().ifBlank { "OpenDroid Android 13" },
+                        vromPath = vromFile.absolutePath,
                         displayWidth = w,
                         displayHeight = h,
                         dpi = dpi,
                         refreshHz = 60,
-                        ramMb = 2048,
+                        ramMb = options.ramMb,
+                        containerRootEnabled = options.containerRootEnabled,
+                        environmentProfile = profile,
+                        systemAddons = addons,
                     ),
                 )
                 _bannerMessage.value = receipt.message
                 if (receipt.accepted) {
-                    if (autoStart) {
+                    if (options.autoStart) {
                         startInstance(instanceId)
                     }
                     withContext(Dispatchers.Main) {
@@ -326,8 +495,9 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
                     }
                 }
             } finally {
-                if (preview.deleteStagedAfterUse) {
-                    preview.stagedFile.delete()
+                _isCreatingInstance.value = false
+                if (deleteSourceAfterUse) {
+                    vromFile.delete()
                 }
                 refreshEnvironment()
             }

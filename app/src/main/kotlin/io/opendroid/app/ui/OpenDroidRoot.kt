@@ -44,6 +44,7 @@ enum class TopTab(val label: String, val iconProvider: () -> ImageVector) {
 
 sealed interface Screen {
     data class Tabs(val tab: TopTab = TopTab.MACHINES) : Screen
+    data class Create(val initialLocalVromPath: String? = null) : Screen
     data class Detail(val instanceId: String, val initialTab: Int = 0) : Screen
     data class Display(val instanceId: String) : Screen
 }
@@ -52,12 +53,16 @@ private val ScreenSaver = listSaver<Screen, Any>(
     save = { screen ->
         when (screen) {
             is Screen.Tabs -> listOf("tabs", screen.tab.name)
+            is Screen.Create -> listOf("create", screen.initialLocalVromPath.orEmpty())
             is Screen.Detail -> listOf("detail", screen.instanceId, screen.initialTab)
             is Screen.Display -> listOf("display", screen.instanceId)
         }
     },
     restore = { saved ->
         when (saved.firstOrNull() as? String) {
+            "create" -> Screen.Create(
+                initialLocalVromPath = (saved.getOrNull(1) as? String)?.takeIf { it.isNotBlank() },
+            )
             "detail" -> Screen.Detail(
                 instanceId = saved.getOrNull(1) as? String ?: "",
                 initialTab = saved.getOrNull(2) as? Int ?: 0,
@@ -134,6 +139,7 @@ fun OpenDroidRoot(
                         when (screen.tab) {
                             TopTab.MACHINES -> HomeScreen(
                                 vm = vm,
+                                onOpenCreate = { currentScreen = Screen.Create() },
                                 onOpenDetail = { id, tabIdx -> currentScreen = Screen.Detail(id, tabIdx) },
                                 onOpenDisplay = { currentScreen = Screen.Display(it) },
                                 onOpenResources = {
@@ -144,9 +150,7 @@ fun OpenDroidRoot(
 
                             TopTab.RESOURCES -> ResourcesScreen(
                                 vm = vm,
-                                onCreatedInstance = { newId, autoStart ->
-                                    currentScreen = if (autoStart) Screen.Display(newId) else Screen.Detail(newId)
-                                },
+                                onOpenCreateWithVrom = { vromPath -> currentScreen = Screen.Create(vromPath) },
                             )
 
                             TopTab.ABOUT -> AboutScreen(vm = vm)
@@ -154,6 +158,15 @@ fun OpenDroidRoot(
                     }
                 }
             }
+
+            is Screen.Create -> CreateInstanceScreen(
+                vm = vm,
+                initialLocalVromPath = screen.initialLocalVromPath,
+                onBack = { currentScreen = Screen.Tabs(TopTab.MACHINES) },
+                onCreated = { newId, autoStart ->
+                    currentScreen = if (autoStart) Screen.Display(newId) else Screen.Detail(newId)
+                },
+            )
 
             is Screen.Detail -> InstanceDetailScreen(
                 vm = vm,

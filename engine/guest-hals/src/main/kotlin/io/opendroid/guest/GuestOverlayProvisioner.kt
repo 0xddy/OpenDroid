@@ -614,6 +614,23 @@ class GuestOverlayProvisioner(
                     "gsm.sim.state" to "READY",
                     "gsm.network.type" to env.networkType,
                 )
+                // Add consistent OEM ROM identity markers when simulating ColorOS / HyperOS devices.
+                if (env.brand.equals("OPPO", ignoreCase = true) ||
+                    env.brand.equals("OnePlus", ignoreCase = true) ||
+                    env.brand.equals("realme", ignoreCase = true)
+                ) {
+                    val marketName = "${env.brand} ${env.model}".trim()
+                    extras["ro.build.version.oplusrom"] = "V13.1.0"
+                    extras["ro.build.version.oplusrom.display"] = "ColorOS 13.1"
+                    extras["ro.build.version.opporom"] = "V13.1.0"
+                    extras["ro.vendor.oplus.market.name"] = marketName
+                    extras["ro.product.marketname"] = marketName
+                } else if (env.brand.equals("Xiaomi", ignoreCase = true) ||
+                    env.brand.equals("Redmi", ignoreCase = true)
+                ) {
+                    extras["ro.miui.ui.version.name"] = "V140"
+                    extras["ro.product.marketname"] = "${env.brand} ${env.model}".trim()
+                }
                 for ((k, v) in extras) {
                     if (k !in seenKeys && v.isNotBlank()) {
                         out.append(k).append('=').append(v).append('\n')

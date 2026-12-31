@@ -1,7 +1,5 @@
 package io.opendroid.app.ui
 
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -24,7 +22,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
@@ -35,7 +32,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -44,13 +40,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.opendroid.app.OpenDroidViewModel
-import io.opendroid.app.VromPreviewState
 import io.opendroid.app.ui.icons.OpenDroidIcons
 import io.opendroid.app.ui.theme.OpenDroidSemantics
 import io.opendroid.instance.DeviceProfileMode
@@ -64,6 +58,7 @@ import io.opendroid.runtime.HostCompatibilityReport
 @Composable
 internal fun HomeScreen(
     vm: OpenDroidViewModel,
+    onOpenCreate: () -> Unit,
     onOpenDetail: (instanceId: String, initialTab: Int) -> Unit,
     onOpenDisplay: (String) -> Unit,
     onOpenResources: () -> Unit,
@@ -71,12 +66,7 @@ internal fun HomeScreen(
     val compat by vm.compatibility.collectAsStateWithLifecycle()
     val instances by vm.instances.collectAsStateWithLifecycle()
     val localVroms by vm.localVroms.collectAsStateWithLifecycle()
-    val vromPreview by vm.vromPreview.collectAsStateWithLifecycle()
     val banner by vm.bannerMessage.collectAsStateWithLifecycle()
-
-    val pickVrom = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) vm.inspectDocumentUri(uri)
-    }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -88,7 +78,7 @@ internal fun HomeScreen(
                 },
                 actions = {
                     FilledTonalButton(
-                        onClick = { pickVrom.launch(arrayOf("*/*")) },
+                        onClick = onOpenCreate,
                         enabled = compat.isCompatible,
                         shape = RoundedCornerShape(50),
                         colors = ButtonDefaults.filledTonalButtonColors(
@@ -122,27 +112,11 @@ internal fun HomeScreen(
 
             HostStatusPillBar(compat = compat)
 
-            vromPreview?.let { preview ->
-                VromPreviewCard(
-                    preview = preview,
-                    onConfirmCreate = { autoStart ->
-                        vm.confirmPendingVromImport(autoStart = autoStart) { newId ->
-                            if (autoStart) onOpenDisplay(newId) else onOpenDetail(newId, 0)
-                        }
-                    },
-                    onReselect = {
-                        vm.cancelVromPreview()
-                        pickVrom.launch(arrayOf("*/*"))
-                    },
-                    onDismiss = { vm.cancelVromPreview() },
-                )
-            }
-
             if (instances.isEmpty()) {
                 EmptyInstancesCard(
                     compatOk = compat.isCompatible,
                     localVromCount = localVroms.size,
-                    onPickVrom = { pickVrom.launch(arrayOf("*/*")) },
+                    onCreate = onOpenCreate,
                     onOpenResources = onOpenResources,
                 )
             } else {
@@ -234,7 +208,7 @@ private fun HostStatusPillBar(compat: HostCompatibilityReport) {
 private fun EmptyInstancesCard(
     compatOk: Boolean,
     localVromCount: Int,
-    onPickVrom: () -> Unit,
+    onCreate: () -> Unit,
     onOpenResources: () -> Unit,
 ) {
     Surface(
@@ -265,7 +239,7 @@ private fun EmptyInstancesCard(
             }
             Text("暂无虚拟机", style = MaterialTheme.typography.titleMedium)
             Text(
-                "导入 .vrom 镜像即可创建",
+                "选择内置镜像或导入本地 .vrom 开始",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -274,14 +248,14 @@ private fun EmptyInstancesCard(
                 modifier = Modifier.padding(top = 6.dp),
             ) {
                 Button(
-                    onClick = onPickVrom,
+                    onClick = onCreate,
                     enabled = compatOk,
                     shape = RoundedCornerShape(50),
                     modifier = Modifier.height(40.dp),
                 ) {
                     Icon(OpenDroidIcons.Plus, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("导入镜像", maxLines = 1, softWrap = false)
+                    Text("新建虚拟机", maxLines = 1, softWrap = false)
                 }
                 if (localVromCount > 0) {
                     FilledTonalButton(
@@ -526,109 +500,6 @@ private fun InstanceExpressiveCard(
                         Icon(OpenDroidIcons.TuneSliders, contentDescription = null, modifier = Modifier.size(17.dp))
                         Spacer(Modifier.width(6.dp))
                         Text("管理", maxLines = 1, softWrap = false)
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-internal fun VromPreviewCard(
-    preview: VromPreviewState,
-    onConfirmCreate: (autoStart: Boolean) -> Unit,
-    onReselect: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val semantics = OpenDroidSemantics.current
-    when (preview) {
-        is VromPreviewState.Inspecting -> {
-            Surface(
-                shape = RoundedCornerShape(24.dp),
-                color = MaterialTheme.colorScheme.surfaceContainer,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Row(
-                    modifier = Modifier.padding(18.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                ) {
-                    CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.5.dp)
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("校验镜像中", style = MaterialTheme.typography.titleSmall)
-                        Text(
-                            preview.displayLabel,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-            }
-        }
-
-        is VromPreviewState.Valid -> {
-            val ins = preview.inspection
-            Surface(
-                shape = RoundedCornerShape(24.dp),
-                color = MaterialTheme.colorScheme.primaryContainer,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        ins.manifest.displayName,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                    )
-                    Text(
-                        "Android ${ins.manifest.androidVersion} · ${formatBytes(ins.fileSizeBytes)} · 需 ${formatBytes(ins.requiredFreeBytes)}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f),
-                    )
-                    Text(
-                        "SHA-256 ${ins.archiveSha256.take(16)}…",
-                        fontFamily = FontFamily.Monospace,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.72f),
-                    )
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.padding(top = 6.dp),
-                    ) {
-                        Button(
-                            onClick = { onConfirmCreate(true) },
-                            shape = RoundedCornerShape(50),
-                            modifier = Modifier.height(38.dp),
-                        ) { Text("创建并启动", maxLines = 1, softWrap = false) }
-                        FilledTonalButton(
-                            onClick = { onConfirmCreate(false) },
-                            shape = RoundedCornerShape(50),
-                            modifier = Modifier.height(38.dp),
-                        ) { Text("仅创建", maxLines = 1, softWrap = false) }
-                        TextButton(onClick = onDismiss) { Text("取消") }
-                    }
-                }
-            }
-        }
-
-        is VromPreviewState.Invalid -> {
-            Surface(
-                shape = RoundedCornerShape(24.dp),
-                color = semantics.dangerContainer,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("镜像校验失败", style = MaterialTheme.typography.titleSmall, color = semantics.danger)
-                    Text(preview.displayLabel, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(preview.reason, style = MaterialTheme.typography.bodySmall, color = semantics.danger)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 4.dp)) {
-                        Button(
-                            onClick = onReselect,
-                            shape = RoundedCornerShape(50),
-                            modifier = Modifier.height(36.dp),
-                        ) { Text("重新选择", maxLines = 1, softWrap = false) }
-                        TextButton(onClick = onDismiss) { Text("关闭") }
                     }
                 }
             }

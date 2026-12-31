@@ -386,7 +386,9 @@ class DefaultInstanceController(
                             renderer = cmd.renderer,
                             storagePath = targetDir.absolutePath,
                             sourceVromPath = vromFile.absolutePath,
-                            containerRootEnabled = false,
+                            containerRootEnabled = cmd.containerRootEnabled,
+                            environmentProfile = cmd.environmentProfile,
+                            systemAddons = cmd.systemAddons,
                             bootCount = 0,
                         )
                         metadataStore.writeAtomic(stagingDir, meta)
@@ -403,6 +405,7 @@ class DefaultInstanceController(
                                 message = "实例元数据未能提交",
                                 errorCode = EngineErrorCode.IMAGE_INVALID,
                             )
+                        permissions.setContainerRootEnabled(InstanceId(cmd.instanceId), meta.containerRootEnabled)
                         engine.create(meta.toEngineConfig(targetDir))
                         updateState(cmd.instanceId) {
                             it.copy(
@@ -411,6 +414,9 @@ class DefaultInstanceController(
                                 progress = 1f,
                                 stageMessage = "实例已就绪，可启动容器",
                                 metadata = meta,
+                                containerRootEnabled = meta.containerRootEnabled,
+                                environmentProfile = meta.environmentProfile,
+                                systemAddons = meta.systemAddons,
                                 lastFailedStage = null,
                                 errorCode = null,
                                 errorMessage = null,

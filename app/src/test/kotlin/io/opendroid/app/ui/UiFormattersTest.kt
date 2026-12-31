@@ -63,8 +63,13 @@ class UiFormattersTest {
             OpenDroidIcons.AppearanceTheme,
             OpenDroidIcons.NavHome,
             OpenDroidIcons.ExitToHost,
+            OpenDroidIcons.ColorOsEmblem,
+            OpenDroidIcons.DownloadCloud,
+            OpenDroidIcons.LocalFile,
+            OpenDroidIcons.DisplaySpec,
+            OpenDroidIcons.EditName,
         )
-        assertEquals(37, icons.size)
+        assertEquals(42, icons.size)
         for (vec in icons) {
             assertEquals(24f, vec.viewportWidth)
             assertEquals(24f, vec.viewportHeight)

@@ -228,6 +228,9 @@ sealed interface InstanceCommand {
         val refreshHz: Int = 60,
         val ramMb: Int = 2048,
         val renderer: RendererMode = RendererMode.SOFTWARE,
+        val containerRootEnabled: Boolean = false,
+        val environmentProfile: DeviceEnvironmentProfile = DeviceEnvironmentProfile(),
+        val systemAddons: SystemAddonsConfig = SystemAddonsConfig(),
     ) : InstanceCommand
 
     data class Start(

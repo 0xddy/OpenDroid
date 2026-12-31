@@ -814,4 +814,103 @@ object OpenDroidIcons {
             }
         }
     }
+
+    // --- Create Virtual Machine Flow ---
+
+    /** Concentric geometric C-arc emblem -> ColorOS built-in environment */
+    val ColorOsEmblem: ImageVector by lazy {
+        icon("ColorOsEmblem") {
+            stroke(2f) {
+                // Outer C arc
+                moveTo(18.2f, 7.6f)
+                arcTo(7.8f, 7.8f, 0f, true, false, 18.2f, 16.4f)
+                // Inner accent circle
+                moveTo(15.2f, 12f)
+                arcTo(3.2f, 3.2f, 0f, true, true, 8.8f, 12f)
+                arcTo(3.2f, 3.2f, 0f, true, true, 15.2f, 12f)
+            }
+        }
+    }
+
+    /** Cloud with downward arrow -> Download built-in ROM */
+    val DownloadCloud: ImageVector by lazy {
+        icon("DownloadCloud") {
+            stroke(1.9f) {
+                moveTo(7.2f, 17f)
+                horizontalLineTo(6.5f)
+                arcTo(4f, 4f, 0f, false, true, 5.8f, 9.1f)
+                arcTo(5.6f, 5.6f, 0f, false, true, 16.6f, 7.6f)
+                arcTo(4f, 4f, 0f, false, true, 17.5f, 15.5f)
+                horizontalLineTo(16.8f)
+                moveTo(12f, 11.5f)
+                verticalLineTo(20f)
+                moveTo(9f, 17f)
+                lineTo(12f, 20f)
+                lineTo(15f, 17f)
+            }
+        }
+    }
+
+    /** Folder outline -> Pick local .vrom file */
+    val LocalFile: ImageVector by lazy {
+        icon("LocalFile") {
+            stroke(1.9f) {
+                moveTo(3.5f, 6.5f)
+                arcTo(2f, 2f, 0f, false, true, 5.5f, 4.5f)
+                horizontalLineTo(9.4f)
+                lineTo(11.4f, 7f)
+                horizontalLineTo(18.5f)
+                arcTo(2f, 2f, 0f, false, true, 20.5f, 9f)
+                verticalLineTo(17.5f)
+                arcTo(2f, 2f, 0f, false, true, 18.5f, 19.5f)
+                horizontalLineTo(5.5f)
+                arcTo(2f, 2f, 0f, false, true, 3.5f, 17.5f)
+                close()
+            }
+        }
+    }
+
+    /** Frame with resolution diagonal arrows -> Display Resolution & RAM */
+    val DisplaySpec: ImageVector by lazy {
+        icon("DisplaySpec") {
+            stroke(1.9f) {
+                moveTo(5.5f, 4f)
+                horizontalLineTo(18.5f)
+                arcTo(2f, 2f, 0f, false, true, 20.5f, 6f)
+                verticalLineTo(18f)
+                arcTo(2f, 2f, 0f, false, true, 18.5f, 20f)
+                horizontalLineTo(5.5f)
+                arcTo(2f, 2f, 0f, false, true, 3.5f, 18f)
+                verticalLineTo(6f)
+                arcTo(2f, 2f, 0f, false, true, 5.5f, 4f)
+                close()
+                moveTo(14.5f, 7.5f)
+                horizontalLineTo(17f)
+                verticalLineTo(10f)
+                moveTo(9.5f, 16.5f)
+                horizontalLineTo(7f)
+                verticalLineTo(14f)
+                moveTo(17f, 7.5f)
+                lineTo(7f, 16.5f)
+            }
+        }
+    }
+
+    /** Pencil stroke -> Instance Name */
+    val EditName: ImageVector by lazy {
+        icon("EditName") {
+            stroke(1.9f) {
+                moveTo(4.5f, 19.5f)
+                lineTo(5.8f, 15.2f)
+                lineTo(15.6f, 5.4f)
+                arcTo(1.8f, 1.8f, 0f, false, true, 18.2f, 5.4f)
+                lineTo(18.6f, 5.8f)
+                arcTo(1.8f, 1.8f, 0f, false, true, 18.6f, 8.4f)
+                lineTo(8.8f, 18.2f)
+                close()
+                moveTo(13.5f, 7.5f)
+                lineTo(16.5f, 10.5f)
+            }
+        }
+    }
 }

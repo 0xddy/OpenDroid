@@ -400,4 +400,48 @@ class GuestOverlayAndIdentityTest {
             tempRoot.deleteRecursively()
         }
     }
+
+    @Test
+    fun colorOsOppoPresetInjectsOplusRomPropertiesWithoutContainerMarkers() {
+        val oppoPreset = io.opendroid.instance.DeviceProfilePresets.all
+            .first { it.id == "oppo_find_x8" }
+        val hostFallback = ResolvedDeviceEnvironment(
+            brand = "google",
+            manufacturer = "Google",
+            model = "Pixel 9",
+            device = "tokay",
+            productName = "tokay",
+            board = "tokay",
+            hardware = "tokay",
+            socManufacturer = "Google",
+            socModel = "Tensor G4",
+            buildId = "AD1A.240905.004",
+            buildDisplayId = "AD1A.240905.004",
+            buildIncremental = "12271364",
+            buildFingerprint = "google/tokay/tokay:13/AD1A.240905.004/12271364:user/release-keys",
+            securityPatch = "2026-02-01",
+            timezone = "Asia/Shanghai",
+            locale = "zh-CN",
+            carrierName = "中国联通",
+            operatorNumeric = "46001",
+            simCountryIso = "cn",
+            networkType = "NR",
+            mirrorHostBattery = true,
+            customBatteryLevel = 85,
+            customBatteryCharging = false,
+            mirrorHostVibrator = true,
+        )
+        val resolved = io.opendroid.instance.DeviceProfilePresets.resolve(oppoPreset.profile, hostFallback)
+        val out = GuestOverlayProvisioner.sanitizeBuildProp(
+            original = "ro.product.brand=waydroid\nro.lineage.version=20\n",
+            env = resolved,
+            appendGlobalOverrides = true,
+        )
+        assertTrue(out.contains("ro.product.brand=OPPO"))
+        assertTrue(out.contains("ro.build.version.oplusrom=V13.1.0"))
+        assertTrue(out.contains("ro.build.version.oplusrom.display=ColorOS 13.1"))
+        assertTrue(out.contains("ro.vendor.oplus.market.name=OPPO PKB110"))
+        assertFalse(out.contains("waydroid", ignoreCase = true))
+        assertFalse(out.contains("lineage", ignoreCase = true))
+    }
 }
