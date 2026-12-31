@@ -3,7 +3,6 @@ package io.opendroid.app.ui
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -52,7 +51,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -431,12 +429,7 @@ internal fun CreateInstanceScreen(
                 )
 
                 else -> StepInitialServices(
-                    instanceName = instanceName.ifBlank { "Android ${currentVersionChoice.androidVersion}" },
-                    androidVersion = currentVersionChoice.androidVersion,
                     apiLevel = currentVersionChoice.apiLevel,
-                    romTitle = romSourceDisplayTitle(activeRomSource),
-                    presetLabel = presetLabel,
-                    ramMb = ramMb.coerceIn(minRamMb, hostMaxRamMb),
                     romIncludesGms = activeRomIncludesGms,
                     bundledAddons = bundledAddons,
                     hasLocalGapps = hasLocalGapps,
@@ -611,9 +604,6 @@ private fun StepRomSelection(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(
-                            if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
-                        )
                         .alpha(if (compatible) 1f else 0.6f)
                         .clickable(enabled = compatible) { onSelectLocal(entry) }
                         .padding(horizontal = 18.dp, vertical = 14.dp),
@@ -622,7 +612,7 @@ private fun StepRomSelection(
                     Icon(
                         imageVector = OpenDroidIcons.RomDisc,
                         contentDescription = null,
-                        tint = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                        tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(22.dp),
                     )
                     Spacer(Modifier.width(16.dp))
@@ -631,18 +621,14 @@ private fun StepRomSelection(
                             text = entry.displayName,
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                            color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
                             text = "${pageLabel(entry.pageSizes)} · ${formatBytes(entry.file.length())} · ${entry.file.name}",
                             style = MaterialTheme.typography.bodySmall,
-                            color = if (selected) {
-                                MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f)
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -700,12 +686,7 @@ private fun StepRomSelection(
 
 @Composable
 private fun StepInitialServices(
-    instanceName: String,
-    androidVersion: String,
     apiLevel: Int,
-    romTitle: String,
-    presetLabel: String,
-    ramMb: Int,
     romIncludesGms: Boolean,
     bundledAddons: BundledAddonsInfo,
     hasLocalGapps: Boolean,
@@ -722,31 +703,6 @@ private fun StepInitialServices(
 ) {
     val bundledGms = bundledAddons.gappsFor(apiLevel)
     val gmsAvailable = romIncludesGms || bundledGms != null || hasLocalGapps
-
-    Surface(
-        shape = RoundedCornerShape(22.dp),
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            Text(
-                text = instanceName,
-                style = MaterialTheme.typography.titleSmall,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = "Android $androidVersion · $romTitle · $presetLabel · $ramMb MB",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-    }
 
     ExpressiveSectionHeader("初始服务")
     ExpressiveTileGroup {
@@ -838,9 +794,6 @@ private fun AndroidVersionRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(
-                if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
-            )
             .alpha(if (compatible) 1f else 0.58f)
             .clickable(enabled = compatible, onClick = onClick)
             .padding(horizontal = 18.dp, vertical = 14.dp),
@@ -849,7 +802,7 @@ private fun AndroidVersionRow(
         Icon(
             imageVector = OpenDroidIcons.AndroidVersion,
             contentDescription = null,
-            tint = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+            tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.size(22.dp),
         )
         Spacer(Modifier.width(16.dp))
@@ -858,29 +811,21 @@ private fun AndroidVersionRow(
                 text = choice.label,
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
                 text = choice.subtitle,
                 style = MaterialTheme.typography.bodySmall,
-                color = if (selected) {
-                    MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f)
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }
         Surface(
             shape = RoundedCornerShape(50),
-            color = when {
-                isReady -> semantics.runningContainer
-                selected -> MaterialTheme.colorScheme.surfaceContainer
-                else -> MaterialTheme.colorScheme.surfaceContainerHigh
-            },
+            color = if (isReady) semantics.runningContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
         ) {
             Text(
                 text = statusText,
@@ -1289,13 +1234,6 @@ internal fun buildRamPresetStops(minRamMb: Int, maxRamMb: Int): List<Int> {
 
 private fun pageLabel(sizes: List<Int>) = sizes.sorted().joinToString("·") { "${it / 1024}K" }
 
-private fun romSourceDisplayTitle(source: SelectedRomSource?): String = when (source) {
-    is SelectedRomSource.LocalFile -> source.entry.displayName
-    is SelectedRomSource.BuiltInCatalogRom -> source.status.spec.title
-    is SelectedRomSource.PickedPreview -> source.preview.inspection.manifest.displayName
-    null -> "未选择"
-}
-
 @Composable
 private fun BuiltInRomTile(
     entry: BuiltInRomStatus,
@@ -1307,9 +1245,6 @@ private fun BuiltInRomTile(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(
-                if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
-            )
             .alpha(if (compatible) 1f else 0.65f)
             .clickable(enabled = compatible, onClick = onClick)
             .padding(horizontal = 18.dp, vertical = 14.dp),
@@ -1318,7 +1253,7 @@ private fun BuiltInRomTile(
         Icon(
             imageVector = OpenDroidIcons.RomDisc,
             contentDescription = null,
-            tint = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+            tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.size(22.dp),
         )
         Spacer(Modifier.width(16.dp))
@@ -1327,29 +1262,21 @@ private fun BuiltInRomTile(
                 text = entry.spec.title,
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
                 text = "${pageLabel(entry.spec.pageSizes)} · ${entry.spec.subtitle}",
                 style = MaterialTheme.typography.bodySmall,
-                color = if (selected) {
-                    MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f)
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }
         Surface(
             shape = RoundedCornerShape(50),
-            color = when {
-                compatible && entry.isReadyLocally -> semantics.runningContainer
-                selected -> MaterialTheme.colorScheme.surfaceContainer
-                else -> MaterialTheme.colorScheme.surfaceContainerHigh
-            },
+            color = if (compatible && entry.isReadyLocally) semantics.runningContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
         ) {
             Text(
                 text = when {
