@@ -40,6 +40,18 @@ class CompletionRuntimeTest {
     }
 
     @Test
+    fun synchronousBurstHandsOverflowToWorkerWithoutRecursiveDispatch() = exercise { runtime ->
+        val queue = Channel<CompletionRuntime.Request<Int>>(96)
+        val work = List(96) { async { runtime.submit<Int> { queue.trySend(it) } } }
+        val tickets = List(96) { queue.receive() }
+        runtime.submit<Unit>(CompletionRuntime.Lane.CONTROL) { batch ->
+            tickets.forEachIndexed { i, request -> request.complete(i) }
+            batch.complete(Unit)
+        }
+        assertEquals((0 until 96).toList(), work.awaitAll().sorted())
+    }
+
+    @Test
     fun controlSurvivesSaturatedDataAndCancelledWaiter() = exercise { runtime ->
         val started = Channel<Unit>(96)
         val work = List(96) { async { runtime.submit<Unit> { started.trySend(Unit) } } }

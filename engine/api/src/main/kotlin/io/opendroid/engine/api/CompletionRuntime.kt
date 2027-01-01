@@ -8,6 +8,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -17,7 +18,7 @@ import kotlinx.coroutines.withTimeout
  * Process-local submission and completion queues. Each in-flight request
  * reserves one slot until delivered or cancelled. Queue entries are indexed
  * by the same token used on the helper wire, so cancellation is O(1).
- * Registration must be non-blocking. Native callbacks only post a result.
+ * Registration must be non-blocking. The first producer drains one batch.
  */
 class CompletionRuntime(
     private val scope: CoroutineScope,
@@ -50,19 +51,12 @@ class CompletionRuntime(
     private val submissions = LinkedHashMap<Long, () -> Unit>()
     private val completions = LinkedHashMap<Long, () -> Unit>()
     private val wake = Channel<Unit>(Channel.CONFLATED)
+    private var draining = false
     private var closed = false
 
     init {
         scope.launch(Dispatchers.Default) {
-            for (signal in wake) {
-                // Deliver a bounded batch from each side. Nothing invokes
-                // user code or resumes a continuation under the queue lock.
-                drain(completions)
-                drain(submissions)
-                synchronized(gate) {
-                    if (submissions.isNotEmpty() || completions.isNotEmpty()) wake.trySend(Unit)
-                }
-            }
+            for (signal in wake) pump()
         }.invokeOnCompletion {
             val abandoned = synchronized(gate) {
                 closed = true
@@ -72,6 +66,30 @@ class CompletionRuntime(
             }
             wake.close()
             abandoned.forEach { it.reply.cancel() }
+        }
+    }
+
+    // The caller that finds an idle queue owns its first batch. This avoids
+    // a dispatcher hop on both sides of every short socket transfer. A
+    // callback invoked synchronously by arm() just enqueues its completion.
+    // Only overflow is handed to the worker. User code runs outside gate.
+    private fun claimLocked(): Boolean {
+        if (draining) return false
+        draining = true
+        return true
+    }
+
+    private fun pump() {
+        try {
+            drain(submissions)
+            drain(completions)
+        } finally {
+            val more = synchronized(gate) {
+                val pending = submissions.isNotEmpty() || completions.isNotEmpty()
+                if (!pending) draining = false
+                pending
+            }
+            if (more) wake.trySend(Unit)
         }
     }
 
@@ -88,25 +106,33 @@ class CompletionRuntime(
         queue.remove(key)
     }
 
-    private fun publish(id: Long, deliver: () -> Unit): Boolean = synchronized(gate) {
-        // Claim the request exactly once, even if two callbacks race a timeout.
-        if (id !in active || id in completions) return false
-        completions[id] = deliver
-        wake.trySend(Unit)
-        true
+    private fun publish(id: Long, deliver: () -> Unit): Boolean {
+        val owner = synchronized(gate) {
+            if (id !in active || id in completions) return false
+            completions[id] = deliver
+            claimLocked()
+        }
+        if (owner) pump()
+        return true
     }
 
     suspend fun <T> submit(
         lane: Lane = Lane.DATA,
         timeoutMs: Long = Long.MAX_VALUE,
         arm: (Request<T>) -> Unit,
-    ): T = withTimeout(timeoutMs) {
+    ): T = if (timeoutMs == Long.MAX_VALUE) {
+        enqueue(lane, arm)
+    } else {
+        withTimeout(timeoutMs) { enqueue(lane, arm) }
+    }
+
+    private suspend fun <T> enqueue(lane: Lane, arm: (Request<T>) -> Unit): T {
         val permits = if (lane == Lane.DATA) data else control
-        permits.withPermit {
+        return permits.withPermit {
             val id = sequence.incrementAndGet()
             val request = Request<T>(id, this@CompletionRuntime)
-            synchronized(gate) {
-                if (closed) throw CancellationException("Runtime stopped")
+            val owner = synchronized(gate) {
+                if (closed || !scope.isActive) throw CancellationException("Runtime stopped")
                 active[id] = request
                 submissions[id] = {
                     if (request.reply.isActive) {
@@ -117,9 +143,10 @@ class CompletionRuntime(
                         }
                     }
                 }
-                wake.trySend(Unit)
+                claimLocked()
             }
             try {
+                if (owner) pump()
                 request.reply.await().getOrThrow()
             } finally {
                 synchronized(gate) {

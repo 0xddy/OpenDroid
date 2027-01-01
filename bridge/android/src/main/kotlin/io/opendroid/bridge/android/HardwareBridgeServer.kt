@@ -121,22 +121,22 @@ class HardwareBridgeServer(
             descriptorFile = desc
             broker.addRevocationListener(revocationListener)
 
-            acceptJob = scope.launch(Dispatchers.IO) {
+            acceptJob = scope.launch(Dispatchers.Default) {
                 while (socket.isOpen) {
                     val client = runCatching { transport.accept(socket) }.getOrNull() ?: break
                     val conn = registerAcceptedClient(socket, client, runId, isCameraStream = false) ?: continue
-                    val handlerJob = launch(Dispatchers.IO) { handleClient(conn, instanceId, runId) }
+                    val handlerJob = launch { handleClient(conn, instanceId, runId) }
                     handlerJob.invokeOnCompletion {
                         activeClients.remove(conn)
                         runCatching { conn.socket.close() }
                     }
                 }
             }
-            cameraAcceptJob = scope.launch(Dispatchers.IO) {
+            cameraAcceptJob = scope.launch(Dispatchers.Default) {
                 while (camSocket.isOpen) {
                     val client = runCatching { transport.accept(camSocket) }.getOrNull() ?: break
                     val conn = registerAcceptedClient(camSocket, client, runId, isCameraStream = true) ?: continue
-                    val handlerJob = launch(Dispatchers.IO) { handleCameraStreamClient(conn, instanceId, runId) }
+                    val handlerJob = launch { handleCameraStreamClient(conn, instanceId, runId) }
                     handlerJob.invokeOnCompletion {
                         activeClients.remove(conn)
                         runCatching { conn.socket.close() }
@@ -238,7 +238,7 @@ class HardwareBridgeServer(
         try {
             coroutineScope {
                 val peer = transport.Peer(socket)
-                launch(Dispatchers.IO) {
+                launch {
                     try {
                         for (first in outbox) {
                             val batch = StringBuilder()
@@ -265,7 +265,7 @@ class HardwareBridgeServer(
                 }
 
                 // Child coroutines scoped strictly to this client handler lifecycle
-                val locJob = launch(Dispatchers.IO) {
+                val locJob = launch {
                     broker.location.routedSamples.collect { routed ->
                         if (routed.runId == runId && ownedSessions.containsKey(routed.sessionId) && broker.isSessionActive(routed.sessionId)) {
                             sendMessage(
@@ -282,7 +282,7 @@ class HardwareBridgeServer(
                         }
                     }
                 }
-                val motionJob = launch(Dispatchers.IO) {
+                val motionJob = launch {
                     broker.sensors.routedSamples.collect { routed ->
                         if (routed.runId == runId && ownedSessions.containsKey(routed.sessionId) && broker.isSessionActive(routed.sessionId)) {
                             sendMessage(
@@ -299,7 +299,7 @@ class HardwareBridgeServer(
                         }
                     }
                 }
-                val camJob = launch(Dispatchers.IO) {
+                val camJob = launch {
                     broker.camera.routedFrames.collect { routed ->
                         if (routed.runId == runId && ownedSessions.containsKey(routed.sessionId) && broker.isSessionActive(routed.sessionId)) {
                             sendMessage(
@@ -692,7 +692,7 @@ class HardwareBridgeServer(
                         if (line == "CLOSE" || !broker.camera.hasActiveSession(sid)) break
                         when {
                             line == "STREAM" && stream == null -> {
-                                stream = launch(Dispatchers.IO) {
+                                stream = launch {
                                     try {
                                         broker.camera.previewFrames(sid).collect { frame ->
                                             preview.trySend(Frame(1, frame.nv21Bytes, frame.width, frame.height, if (frame.crFirst) 1 else 0))

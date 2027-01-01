@@ -6,6 +6,7 @@ import java.io.IOException
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.nio.ByteBuffer
+import java.nio.channels.AsynchronousChannelGroup
 import java.nio.channels.AsynchronousServerSocketChannel
 import java.nio.channels.AsynchronousSocketChannel
 import java.nio.channels.CompletionHandler
@@ -14,8 +15,18 @@ import kotlinx.coroutines.withTimeout
 
 /** An accept/read/write occupies a queue slot, never an IO dispatcher thread. */
 internal class BridgeTransport(private val runtime: CompletionRuntime) {
+    // All runs share the same two completion threads. No parked thread per
+    // accepted socket and no unbounded pool growth when many peers arrive.
+    private companion object {
+        val group: AsynchronousChannelGroup by lazy {
+            AsynchronousChannelGroup.withFixedThreadPool(2) { task ->
+                Thread(task, "OD-Bridge").apply { isDaemon = true }
+            }
+        }
+    }
+
     fun listen(address: InetAddress, backlog: Int): AsynchronousServerSocketChannel {
-        val server = AsynchronousServerSocketChannel.open()
+        val server = AsynchronousServerSocketChannel.open(group)
         try {
             return server.bind(InetSocketAddress(address, 0), backlog)
         } catch (error: Exception) {
