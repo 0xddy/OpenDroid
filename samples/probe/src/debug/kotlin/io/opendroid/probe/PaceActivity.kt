@@ -233,7 +233,7 @@ class PaceActivity : Activity() {
         }
 
         override fun onSurfaceChanged(gl: GL10, width: Int, height: Int) {
-            check(width == 720 && height == 1600)
+            check((width == 720 && height == 1600) || (width == 1600 && height == 720))
             glViewport(0, 0, width, height)
             Log.i("OdPace", "surface ${width}x$height ${glGetString(GL_RENDERER)}")
         }
