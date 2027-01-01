@@ -9,6 +9,23 @@ import org.junit.Test
 class WayondroidHelperProtocolTest {
 
     @Test
+    fun guestDeadlineDoesNotIncludeTransportOrLifecycleFailures() {
+        val deadline = HelperReply(true, "exit=timeout\npartial").toGuestExecResult()
+        assertTrue(deadline.timedOut)
+        assertEquals("partial", deadline.output)
+        for (reply in listOf(
+            HelperReply(true, "exit=-1\n"),
+            HelperReply(false, "instance is not running"),
+            HelperReply(false, "helper deadline", timedOut = true),
+            HelperReply(true, "invalid"),
+        )) {
+            val result = reply.toGuestExecResult()
+            assertTrue(!result.timedOut && result.exitCode != 0)
+        }
+        assertEquals(7, HelperReply(true, "exit=7\n").toGuestExecResult().exitCode)
+    }
+
+    @Test
     fun escapeAndUnescapeRoundTrip() {
         val raw = "line1\nline2\twith\\slash\rend"
         val escaped = WayondroidHelperProtocol.escape(raw)

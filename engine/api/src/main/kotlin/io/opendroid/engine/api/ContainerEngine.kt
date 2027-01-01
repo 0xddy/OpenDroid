@@ -121,6 +121,8 @@ data class EngineExecResult(
     val exitCode: Int,
     val output: String,
     val error: String = "",
+    /** True only when the guest command ran past its deadline, excluding helper/transport failures. */
+    val timedOut: Boolean = false,
 )
 
 data class GuestAppInfo(

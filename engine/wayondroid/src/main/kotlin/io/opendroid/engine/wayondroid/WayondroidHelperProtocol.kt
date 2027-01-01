@@ -1,5 +1,6 @@
 package io.opendroid.engine.wayondroid
 
+import io.opendroid.engine.api.EngineExecResult
 import io.opendroid.engine.api.TouchAction
 import io.opendroid.engine.api.TouchContact
 import java.util.Locale
@@ -9,6 +10,16 @@ internal data class HelperReply(
     val payload: String,
     val timedOut: Boolean = false,
 )
+
+internal fun HelperReply.toGuestExecResult(): EngineExecResult {
+    if (!ok) return EngineExecResult(-1, "", payload)
+    val header = payload.substringBefore('\n')
+    val body = payload.substringAfter('\n', "")
+    if (header == "exit=timeout") return EngineExecResult(-1, body, "客体命令超时", timedOut = true)
+    val code = header.takeIf { it.startsWith("exit=") }?.removePrefix("exit=")?.toIntOrNull()
+        ?: return EngineExecResult(-1, "", "无效的客体命令响应")
+    return EngineExecResult(code, body)
+}
 
 internal data class HelperEvent(
     val name: String,

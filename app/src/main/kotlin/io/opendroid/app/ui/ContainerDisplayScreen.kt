@@ -51,7 +51,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.opendroid.instance.InstanceStatus
 import io.opendroid.app.readProcessLimit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -82,6 +84,15 @@ internal fun ContainerDisplayScreen(
     var showOverlayDiag by remember(instanceId) { mutableStateOf(false) }
     var dismissedIncidentId by remember(instanceId) { mutableStateOf<String?>(null) }
     val rawDebugLog by vm.rawDebugLogText.collectAsStateWithLifecycle()
+
+    var attached by remember(displaySession) { mutableStateOf(false) }
+    val runId = state.activeRunId
+    if (attached && runId != null && state.status == InstanceStatus.RUNNING) {
+        LifecycleResumeEffect(displaySession, runId) {
+            vm.displayChanged(instanceId, runId, displaySession, true)
+            onPauseOrDispose { vm.displayChanged(instanceId, runId, displaySession, false) }
+        }
+    }
 
     DisposableEffect(instanceId) {
         onDispose { displaySession.close() }
@@ -156,8 +167,15 @@ internal fun ContainerDisplayScreen(
                 contentAlignment = Alignment.Center,
             ) {
                 ContainerSurfaceView(
-                    onSurfaceReady = { displaySession.attachSurface(it) },
-                    onSurfaceDestroyed = { displaySession.detachSurface() },
+                    onSurfaceReady = {
+                        displaySession.attachSurface(it)
+                        attached = true
+                    },
+                    onSurfaceDestroyed = {
+                        attached = false
+                        vm.displayChanged(instanceId, runId, displaySession, false)
+                        displaySession.detachSurface()
+                    },
                     onTouch = { action, index, contacts -> vm.sendTouch(instanceId, action, index, contacts) },
                     modifier = Modifier.aspectRatio(aspectRatio),
                 )
@@ -344,7 +362,7 @@ internal fun ContainerDisplayScreen(
                 }
             }
             IconButton(onClick = {
-                vm.onHostBackgrounded()
+                vm.pauseHardwareForBackground()
                 onBack()
             }) {
                 Icon(OpenDroidIcons.ExitToHost, contentDescription = "回宿主", tint = Color(0xFFCBD5E1), modifier = Modifier.size(20.dp))

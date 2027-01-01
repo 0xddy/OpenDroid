@@ -407,14 +407,7 @@ class WayondroidEngine(
         }
         val args = listOf(id.value, timeoutMs.toString()) + argv
         val reply = helperClient.request("exec", *args.toTypedArray(), timeoutMs = timeoutMs + 5_000L)
-        if (!reply.ok) {
-            return EngineExecResult(exitCode = -1, output = "", error = reply.payload)
-        }
-        val nl = reply.payload.indexOf('\n')
-        val firstLine = if (nl >= 0) reply.payload.substring(0, nl) else reply.payload
-        val exitCode = firstLine.removePrefix("exit=").toIntOrNull() ?: 0
-        val body = if (nl >= 0) reply.payload.substring(nl + 1) else ""
-        return EngineExecResult(exitCode = exitCode, output = body)
+        return reply.toGuestExecResult()
     }
 
     override suspend fun installApk(

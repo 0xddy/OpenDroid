@@ -1054,6 +1054,12 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun onHostBackgrounded() {
         controller.setHostForeground(false)
+        pauseHardwareForBackground()
+    }
+
+    // Returning to the instance list releases hardware too, but the host
+    // activity stays started and will not receive another onStart callback.
+    fun pauseHardwareForBackground() {
         runtime.scope.launch(Dispatchers.IO) {
             val active = instances.value.filter { it.isActive }
             for (inst in active) {
@@ -1276,6 +1282,9 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     // --- Host Container Health Monitor (ANR / OOM / Crash / Hang) ---
+
+    fun displayChanged(instanceId: String, runId: String?, owner: Any, visible: Boolean) =
+        runtime.healthMonitor.displayChanged(instanceId, runId, owner, visible)
 
     fun observeHealth(instanceId: String): StateFlow<ContainerHealthSnapshot> =
         runtime.observeHealth(instanceId)

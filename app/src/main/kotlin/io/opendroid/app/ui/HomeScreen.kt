@@ -359,18 +359,23 @@ private fun InstanceExpressiveCard(
                     for (tag in featureTags.take(4)) {
                         ExpressivePillTag(tag)
                     }
-                    if (healthLevel == HealthLevel.UNRESPONSIVE || healthLevel == HealthLevel.DEGRADED || incidentCount > 0) {
+                    val alert = healthLevel == HealthLevel.UNRESPONSIVE || healthLevel == HealthLevel.DEGRADED
+                    if (alert || incidentCount > 0) {
                         Surface(
                             shape = RoundedCornerShape(50),
-                            color = semantics.dangerContainer,
+                            color = if (alert) semantics.dangerContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
                             modifier = Modifier
                                 .clip(RoundedCornerShape(50))
                                 .clickable { onOpenDetail(3) },
                         ) {
                             Text(
-                                text = if (healthLevel == HealthLevel.UNRESPONSIVE) "疑似卡死" else "异常 $incidentCount",
+                                text = when (healthLevel) {
+                                    HealthLevel.UNRESPONSIVE -> "疑似卡死"
+                                    HealthLevel.DEGRADED -> "运行告警"
+                                    else -> "历史记录 $incidentCount"
+                                },
                                 style = MaterialTheme.typography.labelSmall,
-                                color = semantics.danger,
+                                color = if (alert) semantics.danger else MaterialTheme.colorScheme.onSurfaceVariant,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
                                 softWrap = false,
