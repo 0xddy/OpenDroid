@@ -38,7 +38,7 @@
 * 在 Android AHB 与 ExternalBlob 模式下，排除 SystemBlob 和 udmabuf 后，先探测 BLOB 映射能力，导出时再逐个验证。多描述符缓冲区要求恰好一个大小符合宿主页对齐、可读写、可共享映射且通过 DMA-BUF 同步检查的候选。探测失败时使用共享暂存。单次导出无法唯一确定数据文件时，仅该分配使用暂存。提交和完成时分别同步，回收映射前等待当前拷贝完成。两条路径均使用 Vulkan GPU 渲染。
 * 导出对象持有一个 AHB 引用或一个文件描述符。取出后所有权转给接收方，重复 ID、丢弃的导出和上下文销毁会清理仍持有的资源。跨进程传递时检查消息和描述符数量，失败时关闭已收到的句柄。
 * 驱动可能复用已释放的句柄值。删除或更新旧对象时，只有反向映射仍指向该对象才移除它。跨线程指令先检查序列号，缺少前序指令时在条件变量上等待。前序完成或上下文销毁时唤醒等待者。仅在等待期间以 100 毫秒为上限复查独立的渲染线程退出标志，超过 500 毫秒按指令记录一次 `Vulkan sequence stalled`。销毁上下文时先通知阻塞的解码器退出，再等待渲染线程结束。存活上下文始终按序执行，不会因超时跳过缺失的指令。
-* 当前 Android Kumquat 桥无法传递所有合法的同步句柄，特别是已触发的 `SYNC_FD` 可以表示为 `-1`。本版本统一通过 virtio 时间线完成异步等待，关闭这条桥接路径的 VulkanExternalSync 声明。GPU 仍使用宿主 Vulkan 执行。[Khronos 外部信号量](https://docs.vulkan.org/refpages/latest/refpages/source/vkGetSemaphoreFdKHR.html)
+* 自 P27 起，客体通过 Kumquat 传递二进制信号量导出的原生 `SYNC_FD`。创建时核对当前 Vulkan 设备、上下文、传递能力和信号量导出类型。支持时将信号量留在 GPU 提交里，宿主只导出一次，已完成的特殊值单独编码。设备不支持时沿用 virtio 时间线。导出错误直接返回，不能用成功替代。P28 在归还硬件 Binder 缓冲区时释放借用的描述符。P29 修复游戏提交时导入临时呈现栅栏的生命周期，重置成功或重新导入后释放旧的描述符。[Khronos 外部信号量](https://docs.vulkan.org/refpages/latest/refpages/source/vkGetSemaphoreFdKHR.html)和[真机验证](GAME-PACING.md)。
 * 异步工作项提交时捕获对应的栅栏周期，重置、回收或销毁时唤醒旧等待者。等待提交和驱动完成共享一个超时预算。普通 Vulkan 多栅栏等待保留驱动的 waitAll 语义。二进制信号量只等待已经提交的操作。[Khronos 栅栏等待](https://docs.vulkan.org/refpages/latest/refpages/source/vkWaitForFences.html)
 
 出现输入超时时，需同时查看主线程、RenderThread、容器图形服务和宿主驱动。两种页大小的模拟器都曾在嵌套驱动等待回包时卡住。真机启动向导也曾在 `QueuePresentKHR` 等待时出现 ANR。仅凭该堆栈无法把卡顿归因于页大小。

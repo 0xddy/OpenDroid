@@ -10,6 +10,8 @@
 - [引擎版本与补丁索引](patches/wayondroid/README.md)
 - [图形环事件通知、分段计时与 ARM64 实测](docs/ADAPTIVE-ASG.md)
 - [宿主、Android 13 与 Android 16 的 3D 帧率和 CPU 实测](docs/FRAME-PACING.md)
+- [游戏长帧问题清单和下一轮验证顺序](docs/GAME-PACING-ISSUES.md)
+- [SuperTuxKart 真机长测、合成开销和温度对比](docs/GAME-PACING.md)
 - [统一异步运行时和 Android 13、16 真机对照](docs/COMPLETION-RUNTIME.md)
 - [第一轮异步改造与真机对照测试](docs/ASYNC-ENGINE.md)
 - [设备兼容性与验证状态](docs/COMPATIBILITY.md)
