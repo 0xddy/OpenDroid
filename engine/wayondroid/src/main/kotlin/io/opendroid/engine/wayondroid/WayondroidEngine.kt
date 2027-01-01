@@ -45,6 +45,15 @@ data class WayondroidRuntimeConfig(
     val debugSocketPath: String? = null,
 )
 
+// FileObserver dispatches by inotify watch descriptor. Watching the
+// instance directory here would compete with the incident monitor on
+// first boot. Only create the display leaf, never a deleted instance.
+internal fun displayWatchDirectory(frame: File): File? {
+    val shared = frame.parentFile ?: return null
+    if (shared.name != "shared" || frame.name != "vinefb") return null
+    return shared.takeIf { it.isDirectory || it.mkdir() || it.isDirectory }
+}
+
 /**
  * Android-side display binding for Wayondroid's shared vinefb framebuffer.
  * Kept out of :core:engine-api so platform Surface types do not leak into JVM modules.
@@ -56,29 +65,28 @@ class WayondroidDisplayBinding(private val completions: CompletionRuntime) {
     private var available = CompletableDeferred<Unit>()
     private var submitted = CompletableDeferred<Unit>()
 
-    // Arm each parent watch before checking the child. The display server
-    // publishes a fully initialized file with rename(), including on restart.
-    @Suppress("DEPRECATION")
-    private suspend fun awaitFile(file: File) {
-        if (file.exists()) return
-        val parent = file.parentFile ?: return
-        if (!parent.exists()) awaitFile(parent)
+    // The display server publishes its initialized framebuffer by rename.
+    // Recheck after registration to cover publication during startWatching.
+    private suspend fun awaitFile(file: File): Boolean {
+        val parent = displayWatchDirectory(file) ?: return false
+        if (file.isFile) return true
         val ready = CompletableDeferred<Unit>()
-        val observer = object : FileObserver(parent.path, CREATE or MOVED_TO) {
+        val observer = object : FileObserver(parent, CREATE or MOVED_TO) {
             override fun onEvent(event: Int, path: String?) {
                 if (path == file.name) ready.complete(Unit)
             }
         }
         observer.startWatching()
         try {
-            if (!file.exists()) ready.await()
+            if (!file.isFile) ready.await()
+            return file.isFile
         } finally {
             observer.stopWatching()
         }
     }
 
     suspend fun awaitOpen(path: String, refreshHz: Int): Boolean {
-        awaitFile(File(path))
+        if (!withContext(Dispatchers.IO) { awaitFile(File(path)) }) return false
         if (!open(path, refreshHz)) return false
         val frame = synchronized(lock) { available }
         completions.awaitSignal(frame)
