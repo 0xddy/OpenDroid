@@ -5,7 +5,7 @@
 - **上游基线仓库**: `https://github.com/yoro1836/wayondroid`
 - **上游基线提交**: `99f64b19a62500f03ee3b82175fe06ebcf54299c`
 - **子模块路径**: `third_party/wayondroid/`
-- **当前锁定 Fork 提交**: `eed84250255b2a6199f7d412ad45ef1d8f08a5aa`（`perf/async-engine`）
+- **当前锁定 Fork 提交**: `827f61f81fb6cdeac6b0ad0835f7e0b2764c6c15`（`perf/async-engine`）
 
 | 补丁编号 | 涉及文件 | 目的 | Fork 提交号 | 对应上游基线 | 上游 PR | 移除条件 |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -38,7 +38,7 @@
 | P28 | binderd 和接收端 Binder 适配 | 用事务缓冲区地址和交付序号跟踪借用的 FDA 描述符，归还缓冲区时释放 | `8b281b2` | `99f64b1` | 待提 | 上游实现同等的 FD 数组生命周期并通过地址复用测试后移除 |
 | P29 | 客体 Mesa 临时栅栏 | 导入成功后接管同步文件，在重置和替换时释放，修正重置完成状态及多枚导入栅栏的联合等待 | `73940e0` | `99f64b1` | 待提 | 上游具备等效临时栅栏生命周期并通过 Android 16 长测后移除 |
 | P30 | 共享内存 GPU 栅栏状态表、Gfxstream 热路径、tawcroot ioctl BPF 放行、ADPF 与全量 `-O2` | 宿主经 SYNC_FD 与单设备 epoll 零自旋推送栅栏完成状态，客体零 IPC 查态；`submitLegacy` 零堆分配、`DeviceOpTracker` 内部栅栏池化、`COMPOSER_OVERLAY` 优先分配、`tawcroot` 非模拟 `ioctl` cBPF 直接放行、Binder O(1) 线程探测及全量原生 `-O2` 构建 | `3cc8f3f` | `99f64b1` | 待提 | 上游合入等效渲染链路优化并通过真机同步与游戏回归后移除 |
-| P31 | 客体 HWC 单层全屏 `DEVICE` 直通、Wayland/vinefb 旋转与释放屏障、异步 `vkResetFences`/`vkCreateBuffer` | 单层全屏 GPU 画面在客体 HWC 提升为 `HWC_OVERLAY`（`DEVICE`）跳过 SurfaceFlinger RenderEngine GPU 合成，附带 `poll()` 获取栅栏等待、关闭 `HWC2On1Adapter` 残留 target 获取栅栏、句柄地址复用缓存失效、流水线化 `N-2`（双缓冲自动回退 `N-1`）`wayland-0.sync` 零自旋宿主释放屏障与 `ASurfaceTransaction_setGeometry` 旋转支持（覆盖 Android 13/16）；配对 Gfxstream/Mesa 增加受追踪栅栏异步重置与基于每设备前缀和已验证内存需求缓存的异步 `vkCreateBuffer` | `0370b1a`、`eed8425` | `99f64b1` | 待提 | 上游具备同等 HWC 直通与零往返 Vulkan 路径并通过真机验证后移除 |
+| P31 | 客体 HWC 单层全屏 `DEVICE` 直通、Wayland/vinefb 旋转与释放栅栏、异步 `vkResetFences`/`vkCreateBuffer` | 单层全屏 GPU 画面在客体 HWC 提升为 `HWC_OVERLAY`（`DEVICE`）跳过 SurfaceFlinger RenderEngine GPU 合成，附带 `poll()` 获取栅栏等待、关闭 `HWC2On1Adapter` 残留 target 获取栅栏、句柄地址复用缓存失效、经 `wayland-0.sync`（`SCM_RIGHTS`）注册并由 `vine_wl` 在宿主退休后发信的真实 `eventfd` 释放栅栏（`releaseFenceFd`，零阻塞且杜绝连续渲染游戏覆盖在屏缓冲闪屏）与 `ASurfaceTransaction_setGeometry` 旋转支持（覆盖 Android 13/16）；配对 Gfxstream/Mesa 增加受追踪栅栏异步重置与基于每设备前缀和已验证内存需求缓存的异步 `vkCreateBuffer` | `0370b1a`、`eed8425`、`827f61f` | `99f64b1` | 待提 | 上游具备同等 HWC 直通与零往返 Vulkan 路径并通过真机验证后移除 |
 
 ## 引擎开发与发布
 
