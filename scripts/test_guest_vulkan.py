@@ -20,6 +20,16 @@ def check(guest, work):
     connection = (enc / "GfxStreamVulkanConnection.cpp").read_text()
     tracker = (enc / "ResourceTracker.cpp").read_text()
     impl = (enc / "VkEncoder.cpp.inl").read_text()
+    # Inspect the patched build inputs. Earlier patches can still contain
+    # removed implementations in their diff context.
+    stream = guest / "GoldfishAddressSpace"
+    for source in [stream / "AddressSpaceStream.cpp", stream / "asg_progress.h"]:
+        text = source.read_text()
+        for retry in ("usleep(", "sched_yield(", "ring_buffer_yield(", "backoff(", "spinUntil("):
+            if retry in text:
+                raise RuntimeError(f"{source.name} reintroduced active waiting via {retry}")
+    if "mLock.test_and_set(" in impl:
+        raise RuntimeError("VkEncoder must not spin for the encoding lock")
     code = [
         impl[impl.index("void VkEncoder::incRef()"):impl.index("std::string VkEncoder::getPacketContents")],
         function(connection, "GfxStreamVulkanConnection::~GfxStreamVulkanConnection()"),

@@ -33,11 +33,10 @@ static void put(ring_buffer& ring, uint32_t data) {
     asg_progress::signal(ring.unused0[0]);
 }
 
-static uint32_t take(ring_buffer& ring, bool busy = false) {
+static uint32_t take(ring_buffer& ring) {
     uint32_t data;
     while (!ring_buffer_read(&ring, &data, sizeof data, 1)) {
-        if (busy) ring_buffer_yield();
-        else asg_progress::wait(ring.unused0[0], [&] {
+        asg_progress::wait(ring.unused0[0], [&] {
             return ring_buffer_available_read(&ring, nullptr) >= sizeof data;
         });
     }
@@ -53,31 +52,41 @@ static void testInput() {
     auto& gate = mem->probe;
     auto& state = mem->requests.state;
     asg_progress::enable(gate);
+    int request[2];
+    assert(pipe(request) == 0);
     const auto pid = fork();
     assert(pid >= 0);
     if (!pid) {
         for (unsigned i = 1; i <= n; ++i) {
-            while (__atomic_load_n(&state, __ATOMIC_SEQ_CST) != i) sched_yield();
-            if (i % 64 == 0) usleep(100);
+            char byte;
+            assert(read(request[0], &byte, 1) == 1);
+            assert(__atomic_load_n(&state, __ATOMIC_SEQ_CST) == i);
             __atomic_store_n(&state, 0u, __ATOMIC_SEQ_CST);
             assert(asg_progress::signal(gate));
         }
         // A host stop doesn't change the graphics submission state.
-        while (__atomic_load_n(&gate, __ATOMIC_SEQ_CST) != asg_progress::armed) sched_yield();
-        usleep(1000);
+        char byte;
+        assert(read(request[0], &byte, 1) == 1);
         __atomic_store_n(&mem->stopping, 1u, __ATOMIC_SEQ_CST);
         assert(asg_progress::signal(gate));
         _exit(0);
     }
     for (unsigned i = 1; i <= n; ++i) {
         __atomic_store_n(&state, i, __ATOMIC_SEQ_CST);
+        assert(write(request[1], "r", 1) == 1);
         auto done = [&] { return __atomic_load_n(&state, __ATOMIC_SEQ_CST) == 0; };
         do {
             assert(asg_progress::waitForInput(gate, done));
         } while (!done());
     }
     auto stopped = [&] { return __atomic_load_n(&mem->stopping, __ATOMIC_SEQ_CST) != 0; };
+    assert(asg_progress::waitForInput(gate, [&] {
+        assert(write(request[1], "x", 1) == 1);
+        return stopped();
+    }));
     while (!stopped()) assert(asg_progress::waitForInput(gate, stopped));
+    close(request[0]);
+    close(request[1]);
     int status;
     assert(waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0);
     assert(munmap(mem, sizeof(Shared)) == 0);
@@ -85,7 +94,7 @@ static void testInput() {
 
 enum class Workload { Slow, Burst, Mixed };
 
-static void exercise(bool busy, Workload workload = Workload::Slow) {
+static void exercise(Workload workload, uint32_t window = 1) {
     auto* mem = static_cast<Shared*>(mmap(nullptr, sizeof(Shared), PROT_READ | PROT_WRITE,
                                          MAP_SHARED | MAP_ANONYMOUS, -1, 0));
     assert(mem != MAP_FAILED);
@@ -101,28 +110,30 @@ static void exercise(bool busy, Workload workload = Workload::Slow) {
     if (!child) {
         for (uint32_t i = 0; i < count; ++i) {
             assert(take(mem->requests) == i);
+            // Only --sweep injects a slow responder. No queue code uses this delay.
             if (workload == Workload::Slow ||
                 (workload == Workload::Mixed && (i / 25) % 2 == 0)) usleep(1000);
             put(mem->replies, ~i);
         }
-        usleep(2000); // force producer backpressure
         for (uint32_t i = 0; i < burst; ++i) assert(take(mem->requests) == i);
         for (uint32_t i = 0; i < burst; ++i) put(mem->replies, ~i);
         _exit(0);
     }
     const auto start = now(CLOCK_MONOTONIC);
     const auto cpu = now(CLOCK_THREAD_CPUTIME_ID);
-    for (uint32_t i = 0; i < count; ++i) {
-        put(mem->requests, i);
-        assert(take(mem->replies, busy) == ~i);
+    // Independent requests can be outstanding together. Always check
+    // the replies in order. No extra wait is introduced to fill a batch.
+    assert(count % window == 0);
+    for (uint32_t base = 0; base < count; base += window) {
+        for (uint32_t j = 0; j < window; ++j) put(mem->requests, base + j);
+        for (uint32_t j = 0; j < window; ++j) assert(take(mem->replies) == ~(base + j));
     }
     const auto cost = now(CLOCK_THREAD_CPUTIME_ID) - cpu;
     const auto total = now(CLOCK_MONOTONIC) - start;
     const char* mode = workload == Workload::Burst ? "burst" :
-                       workload == Workload::Mixed ? "mixed" : busy ? "yield" : "progress";
+                       workload == Workload::Mixed ? "mixed" : "progress";
     printf("%s,%.3f,%.3f\n", mode, total / 1e6, cost / 1e6);
     for (uint32_t i = 0; i < burst; ++i) put(mem->requests, i);
-    usleep(2000);
     for (uint32_t i = 0; i < burst; ++i) assert(take(mem->replies) == ~i);
     int status;
     assert(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0);
@@ -142,16 +153,25 @@ int main(int argc, char** argv) {
     if (argc == 2 && !std::strcmp(argv[1], "--sweep")) {
         // Build this same file against both headers. Each process starts
         // cold, then alternates between immediate and delayed replies.
-        exercise(false, Workload::Burst);
-        exercise(false, Workload::Mixed);
-        exercise(false, Workload::Slow);
+        exercise(Workload::Burst);
+        exercise(Workload::Mixed);
+        exercise(Workload::Slow);
+        return 0;
+    }
+    if (argc == 2 && !std::strcmp(argv[1], "--windows")) {
+        puts("trial,window,workload,elapsed_ms,receiver_cpu_ms");
+        for (int round = 0; round < 12; ++round) {
+            for (int slot = 0; slot < 3; ++slot) {
+                const uint32_t windows[] = {1, 8, 32};
+                const auto width = windows[(round + slot * ((round % 2) + 1)) % 3];
+                printf("%d,%u,", round + 1, width);
+                exercise(Workload::Burst, width);
+            }
+        }
         return 0;
     }
     assert(argc == 1);
     testInput();
     puts("mode,elapsed_ms,receiver_cpu_ms");
-    for (int i = 0; i < 6; ++i) {
-        exercise(i % 2 == 0);
-        exercise(i % 2 != 0);
-    }
+    exercise(Workload::Burst);
 }

@@ -322,6 +322,13 @@ def check(backend, work):
     structs = (vulkan / "vk_decoder_internal_structs.h").read_text()
     blobs = (backend / "host/common/include/gfxstream/host/external_object_manager.h").read_text()
     tracker = (vulkan / "device_op_tracker.h").read_text()
+    ring = (backend / "host/ring_stream.cpp").read_text()
+    sequence = (backend / "host/common/include/gfxstream/host/process_resources.h").read_text()
+    for retry in ("maxSpins", "spinUntil(", "ring_buffer_yield(", "kMaxUnavailableReads", "sleepUs("):
+        if retry in ring:
+            raise RuntimeError(f"ASG input reintroduced active waiting via {retry}")
+    if "changed.wait_for(" in sequence or "use.wait_for(" in decoder:
+        raise RuntimeError("Vulkan ordering and operation completion must use notifications")
     for source, marker, name in [(tracker, "class DeviceOpCompletion {", "completion"),
                                  (structs, "class FenceGeneration {", "generation"),
                                  (blobs, "struct BlobDescriptorType {", "blob")]:
