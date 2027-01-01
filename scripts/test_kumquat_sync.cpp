@@ -21,8 +21,19 @@
 struct VkEncoder {
     VkResult reset = VK_SUCCESS;
     VkResult statusResult = VK_NOT_READY;
+    bool asyncResetEnabled = true;
+    int syncResetRpcCalls = 0;
+    int asyncResetRpcCalls = 0;
     int statusRpcCalls = 0;
-    VkResult vkResetFences(VkDevice, uint32_t, const VkFence*, bool) { return reset; }
+    VkResult vkResetFences(VkDevice, uint32_t, const VkFence*, bool) {
+        ++syncResetRpcCalls;
+        return reset;
+    }
+    bool vkResetFencesAsyncVINE(VkDevice, uint32_t, const VkFence*, uint64_t, bool) {
+        if (!asyncResetEnabled) return false;
+        ++asyncResetRpcCalls;
+        return true;
+    }
     VkResult vkGetFenceStatus(VkDevice, VkFence, bool) {
         ++statusRpcCalls;
         return statusResult;
@@ -117,8 +128,9 @@ static void checkFenceStatusTable(gfxstream::SyncHelper& sync) {
     assert(tracker.on_vkGetFenceStatus(&host, VK_SUCCESS, nullptr, fence) == VK_SUCCESS);
     assert(host.statusRpcCalls == 0);
 
-    // 2. Reset -> VK_NOT_READY with zero host RPC.
+    // 2. Reset tracked fence -> async reset (0 sync RPC) + VK_NOT_READY with 0 status RPC.
     assert(tracker.on_vkResetFences(&host, VK_SUCCESS, nullptr, 1, &fence) == VK_SUCCESS);
+    assert(host.asyncResetRpcCalls == 1 && host.syncResetRpcCalls == 0);
     assert(tracker.on_vkGetFenceStatus(&host, VK_SUCCESS, nullptr, fence) == VK_NOT_READY);
     assert(host.statusRpcCalls == 0);
 
@@ -144,9 +156,16 @@ static void checkFenceStatusTable(gfxstream::SyncHelper& sync) {
     assert(write(pipeFds[1], "1", 1) == 1);
     assert(tracker.on_vkGetFenceStatus(&host, VK_SUCCESS, nullptr, fence) == VK_SUCCESS);
     assert(tracker.on_vkResetFences(&host, VK_SUCCESS, nullptr, 1, &fence) == VK_SUCCESS);
+    assert(host.syncResetRpcCalls == 1 && host.asyncResetRpcCalls == 1);
     assert(close(pipeFds[1]) == 0);
     assert(tracker.on_vkGetFenceStatus(&host, VK_SUCCESS, nullptr, fence) == VK_NOT_READY);
     assert(host.statusRpcCalls == 0);
+
+    // 4b. When kFlagDeviceLost or kFlagNeedsStaging is set, tracked reset falls back to sync.
+    page.header.flags.store(gfxstream::fence_status::kFlagNeedsStaging, std::memory_order_release);
+    assert(tracker.on_vkResetFences(&host, VK_SUCCESS, nullptr, 1, &fence) == VK_SUCCESS);
+    assert(host.syncResetRpcCalls == 2 && host.asyncResetRpcCalls == 1);
+    page.header.flags.store(0, std::memory_order_release);
 
     // 5. Slot fallback bit forces host RPC.
     tracker.info_VkFence[fence].submitGen = 3;

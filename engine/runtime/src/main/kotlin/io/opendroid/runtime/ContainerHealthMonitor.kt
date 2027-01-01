@@ -76,6 +76,7 @@ class ContainerHealthMonitor(
         var lastFreezeIncidentMs: Long = 0L
         var lastOomIncidentMs: Long = 0L
         var lastHostLowMemIncidentMs: Long = 0L
+        var lastArtifactHeartbeatMs: Long = 0L
         var lastProcessExitReportedRun: Boolean = false
     }
 
@@ -278,8 +279,16 @@ class ContainerHealthMonitor(
         launch {
             observeArtifacts(File(instancesDir, instanceId)) {
                 if (runWatchStates[instanceId] === watch) {
-                    scanGuestArtifactDirs(instanceId, watch, false)
-                    watch.diagnostics.trySend(Unit)
+                    val foundNew = scanGuestArtifactDirs(instanceId, watch, false)
+                    if (foundNew) {
+                        val now = System.currentTimeMillis()
+                        if (now - watch.lastArtifactHeartbeatMs >= ARTIFACT_HEARTBEAT_COOLDOWN_MS) {
+                            watch.lastArtifactHeartbeatMs = now
+                            watch.diagnostics.trySend(Unit)
+                        } else {
+                            publishSnapshot(states.value, watch)
+                        }
+                    }
                 }
             }
         }
@@ -383,9 +392,9 @@ class ContainerHealthMonitor(
         instanceId: String,
         watch: RunWatchState,
         scanHistoricalWindow: Boolean,
-    ) {
+    ): Boolean {
         val guestDataDir = File(instancesDir, "$instanceId/rootless/data")
-        if (!guestDataDir.isDirectory) return
+        if (!guestDataDir.isDirectory) return false
         val minTimestampMs = if (scanHistoricalWindow) {
             System.currentTimeMillis() - 86_400_000L
         } else {
@@ -394,10 +403,11 @@ class ContainerHealthMonitor(
         val (hostAvailMb, _) = readHostMemory()
         // Guest filesystems can round timestamps down to a whole second.
         fun File.originRun() = watch.runId.takeIf { lastModified() / 1000 >= watch.runStartedAtMs / 1000 }
+        var foundNew = false
 
 
         // 1. /data/anr/
-        scanDir(File(guestDataDir, "anr"), watch, minTimestampMs) { file, text ->
+        foundNew = scanDir(File(guestDataDir, "anr"), watch, minTimestampMs) { file, text ->
             val inc = GuestIncidentParsers.parseAnrTrace(
                 instanceId = instanceId,
                 runId = file.originRun(),
@@ -406,10 +416,10 @@ class ContainerHealthMonitor(
                 timestampMs = file.lastModified().takeIf { it > 0L } ?: System.currentTimeMillis(),
             ).copy(guestMemAvailableMb = watch.guestMemAvailMb, hostMemAvailableMb = hostAvailMb)
             recordIncident(instanceId, inc)
-        }
+        } || foundNew
 
         // 2. /data/tombstones/
-        scanDir(
+        foundNew = scanDir(
             dir = File(guestDataDir, "tombstones"),
             watch = watch,
             minTimestampMs = minTimestampMs,
@@ -425,10 +435,10 @@ class ContainerHealthMonitor(
             if (!GuestIncidentParsers.isKnownRootlessNoise(inc)) {
                 recordIncident(instanceId, inc)
             }
-        }
+        } || foundNew
 
         // 3. /data/system/dropbox/ (skip binary protobufs and redundant SYSTEM_TOMBSTONE mirrors)
-        scanDir(
+        foundNew = scanDir(
             dir = File(guestDataDir, "system/dropbox"),
             watch = watch,
             minTimestampMs = minTimestampMs,
@@ -447,7 +457,9 @@ class ContainerHealthMonitor(
             if (inc != null && !GuestIncidentParsers.isKnownRootlessNoise(inc)) {
                 recordIncident(instanceId, inc)
             }
-        }
+        } || foundNew
+
+        return foundNew
     }
 
     private fun scanDir(
@@ -456,9 +468,10 @@ class ContainerHealthMonitor(
         minTimestampMs: Long,
         fileFilter: (File) -> Boolean = { true },
         onNewFile: (File, String) -> Unit,
-    ) {
-        if (!dir.isDirectory) return
+    ): Boolean {
+        if (!dir.isDirectory) return false
         val files = runCatching { dir.listFiles { f -> f.isFile && f.length() > 0L && fileFilter(f) } }.getOrNull().orEmpty()
+        var foundNew = false
         for (file in files.sortedByDescending { it.lastModified() }.take(30)) {
             val mtime = file.lastModified()
             if (mtime > 0L && mtime < minTimestampMs) continue
@@ -468,9 +481,11 @@ class ContainerHealthMonitor(
             watch.seenFiles[key] = sig
             val text = readTextBounded(file) ?: continue
             if (text.isNotBlank()) {
+                foundNew = true
                 runCatching { onNewFile(file, text) }
             }
         }
+        return foundNew
     }
 
     private suspend fun runGuestHeartbeat(state: InstanceState, watch: RunWatchState) {
@@ -716,6 +731,7 @@ class ContainerHealthMonitor(
         private const val GUEST_LOW_MEM_MB = 180L
         private const val OOM_COOLDOWN_MS = 60_000L
         private const val HOST_LOW_MEM_COOLDOWN_MS = 60_000L
+        private const val ARTIFACT_HEARTBEAT_COOLDOWN_MS = 10_000L
 
         private const val HEARTBEAT_SHELL_CMD =
             "echo '===MEM==='; head -n 5 /proc/meminfo 2>/dev/null; " +

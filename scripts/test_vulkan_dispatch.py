@@ -331,6 +331,21 @@ static void fenceStatusManagerChecks() {
     mgr.addPendingFd(s1);
     mgr.finishPendingFd(s1, 6, true);
     assert((page.header.flags.load() & kFlagDeviceLost) != 0);
+
+    // Async buffer prefix & sequence counters + handle uniqueness.
+    mgr.setHandlePrefix(7);
+    assert(page.header.handle_prefix == 7);
+    mgr.advanceAsyncResetSeq(10);
+    mgr.advanceAsyncResetSeq(5);
+    assert(page.header.completed_async_reset_seq.load() == 10);
+    mgr.advanceAsyncBufferSeq(42);
+    mgr.advanceAsyncBufferSeq(3);
+    assert(page.header.completed_async_buffer_seq.load() == 42);
+    const uint64_t bh1 = makeAsyncBufferBoxedHandle(7, 1);
+    const uint64_t bh2 = makeAsyncBufferBoxedHandle(7, 2);
+    const uint64_t bhOther = makeAsyncBufferBoxedHandle(8, 1);
+    assert(bh1 != bh2 && bh1 != bhOther && (bh1 >> 48) == kTagVkBuffer);
+    assert((static_cast<uint32_t>(bh1) & kAsyncBufferIndexBit) != 0);
 }
 
 int main() {

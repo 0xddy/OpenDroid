@@ -2,14 +2,18 @@ package io.opendroid.probe
 
 import android.app.Activity
 import android.content.Context
+import android.content.pm.ActivityInfo
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.opengl.GLES30.*
 import android.opengl.GLSurfaceView
+import android.os.Build
 import android.os.Bundle
 import android.util.Log
 import android.view.MotionEvent
 import android.view.View
+import android.view.WindowInsets
+import android.view.WindowInsetsController
 import android.view.WindowManager
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -33,6 +37,25 @@ class PaceActivity : Activity() {
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        val landscape = intent.getBooleanExtra("landscape", false)
+        if (landscape) {
+            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+        }
+        val immersive = intent.getBooleanExtra("immersive", false)
+        if (immersive) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                window.setDecorFitsSystemWindows(false)
+            }
+            @Suppress("DEPRECATION")
+            window.decorView.systemUiVisibility = (
+                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
+                    View.SYSTEM_UI_FLAG_FULLSCREEN or
+                    View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+                    View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+                    View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or
+                    View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                )
+        }
         scene = when (intent.getStringExtra("scene")) {
             "spheres" -> "spheres"
             "draws" -> "draws"
@@ -45,7 +68,8 @@ class PaceActivity : Activity() {
                 gl.setEGLConfigChooser(8, 8, 8, 8, 24, 0)
                 gl.setRenderer(Spheres(gl))
                 gl.renderMode = GLSurfaceView.RENDERMODE_WHEN_DIRTY
-                gl.holder.setFixedSize(720, 1600)
+                if (landscape) gl.holder.setFixedSize(1600, 720)
+                else gl.holder.setFixedSize(720, 1600)
             }
         }
         view.setOnTouchListener { target, event ->
@@ -59,6 +83,13 @@ class PaceActivity : Activity() {
             true
         }
         setContentView(view)
+        if (immersive && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            window.insetsController?.let { controller ->
+                controller.hide(WindowInsets.Type.systemBars())
+                controller.systemBarsBehavior =
+                    WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            }
+        }
     }
 
     override fun onResume() {
