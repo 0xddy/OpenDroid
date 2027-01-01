@@ -67,7 +67,6 @@ data class InstanceMetadata(
     val dpi: Int = 320,
     val refreshHz: Int = 60,
     val ramMb: Int = 2048,
-    val renderer: RendererMode = RendererMode.SOFTWARE,
     val storagePath: String = "",
     val sourceVromPath: String = "",
     val containerRootEnabled: Boolean = false,
@@ -79,6 +78,10 @@ data class InstanceMetadata(
     val wasRunningBeforeExit: Boolean = false,
     val pageSizes: List<Int> = listOf(4096),
 ) {
+    // Old metadata can carry "renderer": "SOFTWARE". The store ignores that
+    // obsolete key. Every image now has the same, non-configurable renderer.
+    val renderer: RendererMode get() = RendererMode.GFXSTREAM
+
     companion object {
         const val CURRENT_INSTANCE_FORMAT_VERSION = 1
         val DEFAULT_REQUIRED_CAPABILITIES = setOf("rootless-tawcroot", "wayland-vinefb")
@@ -229,7 +232,6 @@ sealed interface InstanceCommand {
         val dpi: Int = 320,
         val refreshHz: Int = 60,
         val ramMb: Int = 2048,
-        val renderer: RendererMode = RendererMode.SOFTWARE,
         val containerRootEnabled: Boolean = false,
         val environmentProfile: DeviceEnvironmentProfile = DeviceEnvironmentProfile(),
         val systemAddons: SystemAddonsConfig = SystemAddonsConfig(),
@@ -313,12 +315,6 @@ sealed interface InstanceCommand {
         override val operationId: String,
         override val instanceId: String,
         val profile: DeviceEnvironmentProfile,
-    ) : InstanceCommand
-
-    data class SetRenderer(
-        override val operationId: String,
-        override val instanceId: String,
-        val renderer: RendererMode,
     ) : InstanceCommand
 
     data class UpdateSystemAddons(

@@ -232,7 +232,7 @@ Android 13 的 12 张预建表中，10 张采用该镜像的 `netd_shared/netd.o
 
 **旧内核**　4.19.157 宿主还触发了 Guest 的 Android 25Q2 网络 BPF 加载器最低版本检查。对该系列旧内核上使用用户态映射的目标 ROM，选择其兼容 ABI，运行原始 Guest 加载器创建所需的映射。保留宿主内核和 uname。参见 [LineageOS KernelUtils.h](https://github.com/LineageOS/android_packages_modules_Connectivity/blob/lineage-23.0/bpf/headers/include/bpf/KernelUtils.h#L32-L45)。内核 GPU 工作量统计跟踪点仍不可用。
 
-**图形**　详见 [Vulkan 1.1–1.4 函数对照](VULKAN.md)。软件渲染仍为默认选项。真机的原始 GPU 服务退出与桥接层调用不可用的渲染通道和队列入口有关。视频缓冲区还有独立的问题，CPU 用的 YUV 平面被当成可导出的 GPU 图像。早期改成线性 Vulkan 缓冲区后，16 KB AVD 报告绑定内存句柄无效并退出。最终对纯 CPU 的 Codec2 块和 YUV 平面直接分配共享内存，GPU 图像仍通过 Vulkan 处理。
+**图形**　详见 [Vulkan 1.1–1.4 函数对照](VULKAN.md)。该轮旧版构建默认使用软件渲染。真机的原始 GPU 服务退出与桥接层调用不可用的渲染通道和队列入口有关。视频缓冲区还有独立的问题，CPU 用的 YUV 平面被当成可导出的 GPU 图像。早期改成线性 Vulkan 缓冲区后，16 KB AVD 报告绑定内存句柄无效并退出。最终对纯 CPU 的 Codec2 块和 YUV 平面直接分配共享内存，GPU 图像仍通过 Vulkan 处理。
 
 **剩余风险**　16 KB AVD 的启动失败包含 SystemUI 等待 SurfaceFlinger 的调用栈。另有渲染线程在 Gfxstream 创建同步对象时等待的记录。日志中的 `sync_merge` 错误在正常运行的真机上也出现过，不能单据此归因。当前检查不等同于持续帧率、长时间压力、16 KB 真机或全部 Vulkan 应用通过。实验渲染仍需独立验证跨进程外部内存与同步对象的有效性。
 

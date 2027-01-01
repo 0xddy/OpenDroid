@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Build the experimental ARM64 Android host renderer from verified local inputs."""
+"""Build the required ARM64 Android host renderer from verified local inputs."""
 import argparse
 import hashlib
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -31,6 +32,13 @@ def prepare_source(cache, work):
 
 
 def build(cache, ndk, out, work):
+    # Android Studio and terminal builds can share the same local build tools.
+    bindir = cache / "venv/bin"
+    if bindir.is_dir():
+        os.environ["PATH"] = str(bindir) + os.pathsep + os.environ["PATH"]
+    for tool in ("meson", "ninja"):
+        if not shutil.which(tool):
+            raise SystemExit(f"{tool} is required for Vulkan rendering. See README.md for setup.")
     bridge = checked(cache / "wayondroid-a45f80b.apk", BRIDGE)
     tools = next((ndk / "toolchains/llvm/prebuilt").glob("*/bin/llvm-strip")).parent
     backend = prepare_source(cache, work)

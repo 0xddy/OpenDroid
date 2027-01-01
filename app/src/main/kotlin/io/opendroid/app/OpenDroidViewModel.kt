@@ -19,7 +19,6 @@ import io.opendroid.app.wireless.WirelessSetup
 import io.opendroid.engine.api.BridgeChannel
 import io.opendroid.engine.api.EngineCapabilities
 import io.opendroid.engine.api.HardwareChannelMetrics
-import io.opendroid.engine.api.RendererMode
 import io.opendroid.engine.api.TouchAction
 import io.opendroid.engine.api.TouchContact
 import io.opendroid.image.BuiltInRomCatalog
@@ -1203,16 +1202,6 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
     // --- System Add-ons: Google Services (GApps), Screen-Off WakeLock, Auto-Install Preset APKs ---
 
     fun hasGmsPresent(instanceId: String): Boolean = runtime.hasGmsPresent(instanceId)
-
-    val supportsGfxstream by lazy { runtime.supportsGfxstream }
-
-    fun setGpuAcceleration(instanceId: String, enabled: Boolean) {
-        viewModelScope.launch {
-            val mode = if (enabled) RendererMode.GFXSTREAM else RendererMode.SOFTWARE
-            val receipt = controller.submit(InstanceCommand.SetRenderer("gpu-${System.nanoTime()}", instanceId, mode))
-            _bannerMessage.value = receipt.message
-        }
-    }
 
     fun updateSystemAddons(instanceId: String, addons: SystemAddonsConfig) {
         runtime.scope.launch(Dispatchers.IO) {

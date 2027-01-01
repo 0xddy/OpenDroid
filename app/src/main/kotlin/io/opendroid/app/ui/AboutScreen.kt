@@ -199,7 +199,7 @@ internal fun AboutScreen(
                     val ready = compat.missingBinaries.isEmpty() && compat.nativeLoaded
                     ExpressiveKeyValueRow(
                         label = "运行组件",
-                        value = if (ready) "10 / 10 就绪" else "缺失 ${compat.missingBinaries.size} 项",
+                        value = if (ready) "全部就绪" else "缺失 ${compat.missingBinaries.size} 项",
                         valueColor = if (ready) semantics.running else semantics.danger,
                     )
                 }

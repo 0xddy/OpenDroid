@@ -15,6 +15,7 @@ fi
 echo "=== [2/5] Running native APEX, dual-page ROM and all 13 module unit test suites ==="
 ANDROID_HOME="$SDK_DIR" python3 third_party/wayondroid/app/src/main/cpp/tests/native/test_apex.py
 bash -n tools/rom-builder/build.sh
+python3 -B scripts/test_vulkan_dispatch.py --cache "${OPENDROID_ADDONS_CACHE:-$HOME/AndroidDev/addons-cache}/gpu"
 python3 -B scripts/test_prepare_r14_host.py -b
 python3 -B scripts/test_prepare_bundled_addons.py -b
 ANDROID_HOME="$SDK_DIR" python3 -B tools/rom-builder/test_package.py -b
@@ -77,6 +78,10 @@ REQUIRED_LIBS=(
   "lib/arm64-v8a/libvine_kernel_info.so"
   "lib/arm64-v8a/libvine_pulse.so"
   "lib/arm64-v8a/libvine_gralloc.so"
+  "lib/arm64-v8a/libvine_kumquat.so"
+  "lib/arm64-v8a/libgfxstream_backend.so"
+  "lib/arm64-v8a/libvine_vk_gfxstream.so"
+  "lib/arm64-v8a/libc++_shared.so"
   "lib/arm64-v8a/libvine_vold_shim.so"
 )
 

@@ -127,6 +127,14 @@ object WayondroidHostProbe {
     fun supportsAArch32(): Boolean =
         VineRuntime.isLoaded && VineRuntime.hostSupportsAArch32()
 
+    private val gpuBinaries = listOf(
+        "libvine_kumquat.so", "libgfxstream_backend.so", "libvine_vk_gfxstream.so",
+        "libc++_shared.so", "libvine_gralloc.so",
+    )
+
+    internal fun missingGpuBinaries(nativeLibraryDir: String): List<String> =
+        gpuBinaries.filterNot { File(nativeLibraryDir, it).isFile }
+
     fun verifyRequiredBinaries(nativeLibraryDir: String): List<String> {
         val required = listOf(
             "libvine_runtime.so",
@@ -141,15 +149,16 @@ object WayondroidHostProbe {
             "libvine_hwc_pool.so",
             "libvine_kernel_info.so",
             "libvine_pulse.so",
-            "libvine_gralloc.so",
             "libvine_vold_shim.so",
         )
-        return required.filterNot { File(nativeLibraryDir, it).isFile }
+        return required.filterNot { File(nativeLibraryDir, it).isFile } + missingGpuBinaries(nativeLibraryDir)
     }
 }
 
 class WayondroidEngine(
     private val runtimeConfig: WayondroidRuntimeConfig,
+    /** Returns a failure message unless SurfaceFlinger is using the host GPU bridge. */
+    private val verifyGuestGraphics: suspend (InstanceId, RunId) -> String?,
     private val scope: CoroutineScope = CoroutineScope(Dispatchers.IO + SupervisorJob()),
     private val beforeStartOverlay: (suspend (InstanceId, File) -> Unit)? = null,
 ) : ContainerEngine {
@@ -157,6 +166,7 @@ class WayondroidEngine(
     private data class ActiveRun(
         val runId: RunId,
         var nativeSawStart: Boolean = false,
+        var graphicsVerified: Boolean = false,
     )
 
     private val configs = ConcurrentHashMap<String, InstanceConfig>()
@@ -201,12 +211,9 @@ class WayondroidEngine(
         adapterVersion = BuildConfig.ADAPTER_VERSION,
         supportedInstanceFormats = 1..1,
         supportedAbis = setOf("arm64-v8a"),
-        supportedRenderers = buildSet {
-            add(RendererMode.SOFTWARE)
-            val gpuLibraries = listOf("libvine_kumquat.so", "libgfxstream_backend.so",
-                "libvine_vk_gfxstream.so", "libc++_shared.so", "libvine_gralloc.so")
-            if (gpuLibraries.all { File(runtimeConfig.nativeLibraryDir, it).isFile }) add(RendererMode.GFXSTREAM)
-        },
+        supportedRenderers = if (WayondroidHostProbe.missingGpuBinaries(runtimeConfig.nativeLibraryDir).isEmpty()) {
+            setOf(RendererMode.GFXSTREAM)
+        } else emptySet(),
         supportedBridgeChannels = setOf(BridgeChannel.AUDIO_OUTPUT),
         requiredCapabilities = setOf("rootless-tawcroot", "wayland-vinefb"),
     )
@@ -224,6 +231,8 @@ class WayondroidEngine(
                 throw IllegalStateException("Wayondroid 免 Root 引擎需要 64 位设备（arm64-v8a）")
             }
 
+            val missing = WayondroidHostProbe.missingGpuBinaries(runtimeConfig.nativeLibraryDir)
+            check(missing.isEmpty()) { "缺少必需的 Vulkan GPU 组件 ${missing.joinToString()}" }
             val state = helperClient.connect()
             if (state is HelperConnectionState.Failed) {
                 throw IllegalStateException(state.reason)
@@ -267,10 +276,6 @@ class WayondroidEngine(
                 }
             }
 
-            val graphicsArg = when (cfg.renderer) {
-                RendererMode.SOFTWARE -> "cpu"
-                RendererMode.GFXSTREAM -> "gfxstream"
-            }
             val reply = helperClient.request(
                 "start",
                 id.value,
@@ -281,7 +286,7 @@ class WayondroidEngine(
                 "refresh=${cfg.refreshHz}",
                 "ram_mb=${cfg.ramMb}",
                 "boot_timeout=${cfg.bootTimeoutSec}",
-                "graphics=$graphicsArg",
+                "graphics=gfxstream",
                 timeoutMs = 120_000L,
             )
             if (!reply.ok) {
@@ -308,39 +313,42 @@ class WayondroidEngine(
 
     override fun observe(id: InstanceId): Flow<EngineEvent> = eventFlowFor(id).asSharedFlow()
 
+    private suspend fun stopHelperLocked(id: InstanceId) {
+        if (!helperClient.isReady) {
+            val reconnected = helperClient.connect(timeoutMs = 5_000L)
+            if (reconnected !is HelperConnectionState.Ready) {
+                throw IllegalStateException("Wayondroid 后台引擎未连接，无法确认容器已停止，请重试")
+            }
+        }
+
+        var stopReply = helperClient.request("stop", id.value, timeoutMs = 30_000L)
+        if (!stopReply.ok) {
+            val killReply = helperClient.request("kill", id.value, timeoutMs = 15_000L)
+            if (killReply.ok) {
+                stopReply = killReply
+            }
+        }
+
+        val statusReply = helperClient.request("status", id.value, timeoutMs = 5_000L)
+        val confirmedStopped = if (statusReply.ok) {
+            val status = WayondroidHelperProtocol.parseStatus(statusReply.payload)
+            status.state == "stopped" || status.state == "idle" || status.state == "none"
+        } else {
+            // Only treat an explicit "not found / unknown instance" response as stopped;
+            // never treat transport timeouts or disconnected replies as confirmed shutdown.
+            val msg = statusReply.payload.lowercase()
+            stopReply.ok && (msg.contains("not found") || msg.contains("unknown") || msg.contains("no such"))
+        }
+
+        if (!confirmedStopped) {
+            val detail = stopReply.payload.ifBlank { statusReply.payload }.ifBlank { "未知状态" }
+            throw IllegalStateException("未能确认容器已完全停止：$detail")
+        }
+    }
+
     override suspend fun stop(id: InstanceId, runId: RunId) {
         lockFor(id.value).withLock {
-            if (!helperClient.isReady) {
-                val reconnected = helperClient.connect(timeoutMs = 5_000L)
-                if (reconnected !is HelperConnectionState.Ready) {
-                    throw IllegalStateException("Wayondroid 后台引擎未连接，无法确认容器已停止，请重试")
-                }
-            }
-
-            var stopReply = helperClient.request("stop", id.value, timeoutMs = 30_000L)
-            if (!stopReply.ok) {
-                val killReply = helperClient.request("kill", id.value, timeoutMs = 15_000L)
-                if (killReply.ok) {
-                    stopReply = killReply
-                }
-            }
-
-            val statusReply = helperClient.request("status", id.value, timeoutMs = 5_000L)
-            val confirmedStopped = if (statusReply.ok) {
-                val status = WayondroidHelperProtocol.parseStatus(statusReply.payload)
-                status.state == "stopped" || status.state == "idle" || status.state == "none"
-            } else {
-                // Only treat an explicit "not found / unknown instance" response as stopped;
-                // never treat transport timeouts or disconnected replies as confirmed shutdown.
-                val msg = statusReply.payload.lowercase()
-                stopReply.ok && (msg.contains("not found") || msg.contains("unknown") || msg.contains("no such"))
-            }
-
-            if (!confirmedStopped) {
-                val detail = stopReply.payload.ifBlank { statusReply.payload }.ifBlank { "未知状态" }
-                throw IllegalStateException("未能确认容器已完全停止：$detail")
-            }
-
+            stopHelperLocked(id)
             val finishedRun = activeRuns.remove(id.value)?.runId ?: runId
             emitEvent(
                 EngineEvent(
@@ -571,6 +579,16 @@ class WayondroidEngine(
 
                         "running" -> {
                             active.nativeSawStart = true
+                            // The helper also reports running on resume. Verify once per boot,
+                            // before the controller can publish READY or start guest add-ons.
+                            if (!active.graphicsVerified) {
+                                val error = verifyGuestGraphics(id, active.runId)
+                                if (error != null) {
+                                    rejectGraphicsLocked(id, active.runId, error)
+                                    return@withLock
+                                }
+                                active.graphicsVerified = true
+                            }
                             emitEvent(
                                 EngineEvent(
                                     instanceId = id,
@@ -625,7 +643,11 @@ class WayondroidEngine(
                                     instanceId = id,
                                     runId = active.runId,
                                     stage = EngineStage.FAILED,
-                                    message = errDetail.ifBlank { "容器运行异常终止" },
+                                    message = if (errDetail.startsWith("The GPU server exited")) {
+                                        "GPU 服务已退出。请确认宿主支持 Vulkan 1.1 及以上版本，并检查图形驱动。"
+                                    } else {
+                                        errDetail.ifBlank { "容器运行异常终止" }
+                                    },
                                     errorCode = errorCode,
                                 ),
                             )
@@ -660,6 +682,18 @@ class WayondroidEngine(
 
     private fun eventFlowFor(id: InstanceId): MutableSharedFlow<EngineEvent> =
         eventFlows.computeIfAbsent(id.value) { MutableSharedFlow(extraBufferCapacity = 64) }
+
+    private suspend fun rejectGraphicsLocked(id: InstanceId, runId: RunId, error: String) {
+        try {
+            stopHelperLocked(id)
+        } catch (e: IllegalStateException) {
+            // Keep the live run addressable so an explicit Stop can reconcile it.
+            emitEvent(EngineEvent(id, runId, EngineStage.BOOTING, message = "$error ${e.message}，请手动停止实例。"))
+            return
+        }
+        activeRuns.remove(id.value)
+        emitEvent(EngineEvent(id, runId, EngineStage.FAILED, message = error, errorCode = EngineErrorCode.START_FAILED))
+    }
 
     private fun emitEvent(event: EngineEvent) {
         eventFlowFor(event.instanceId).tryEmit(event)

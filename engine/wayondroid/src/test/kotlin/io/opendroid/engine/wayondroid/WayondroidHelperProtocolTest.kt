@@ -59,6 +59,7 @@ class WayondroidHelperProtocolTest {
                 instancesBaseDir = "/tmp/opendroid-test-instances",
                 nativeLibraryDir = "/tmp/opendroid-test-libs",
             ),
+            verifyGuestGraphics = { _, _ -> null },
         )
         val caps = engine.capabilities()
         assertEquals("Wayondroid", caps.engineName)

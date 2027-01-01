@@ -23,7 +23,6 @@ import io.opendroid.engine.api.BatterySnapshot
 import io.opendroid.engine.api.ContainerEngine
 import io.opendroid.engine.api.DisplayStats
 import io.opendroid.engine.api.InstanceId
-import io.opendroid.engine.api.RendererMode
 import io.opendroid.engine.wayondroid.WayondroidDisplayBinding
 import io.opendroid.engine.wayondroid.WayondroidEngine
 import io.opendroid.engine.wayondroid.WayondroidHostProbe
@@ -194,7 +193,7 @@ class OpenDroidRuntime(
     private val postBootAppliedRuns = ConcurrentHashMap.newKeySet<String>()
 
     val controller: InstanceController
-    val supportsGfxstream get() = RendererMode.GFXSTREAM in engine.capabilities().supportedRenderers
+
     val pendingRootApproval: StateFlow<PendingRootApproval?>
         get() = rootAuthorizer.pendingApproval
 
@@ -206,6 +205,11 @@ class OpenDroidRuntime(
                 debugSocketPath = config.debugSocketPath,
             ),
             scope = scope,
+            verifyGuestGraphics = { id, run ->
+                val status = controller.readMediaStatus(id.value, run.value)
+                currentMediaStatus.value = status
+                status.graphicsError
+            },
             beforeStartOverlay = { id, instanceDir ->
                 ImageCompatibility.verifyGuestElf(instanceDir, currentHostImageEnvironment().pageSizeBytes)
                 val instState = controller.observe(id.value).value
@@ -318,14 +322,6 @@ class OpenDroidRuntime(
                     if (runId != null && running.bootCompleted) {
                         hardwareBridgeServer.startForRun(running.instanceId, runId)
                         if (postBootAppliedRuns.add("${running.instanceId}:$runId")) {
-                            if (running.metadata?.apiLevel == 36) {
-                                scope.launch(Dispatchers.IO) {
-                                    val status = controller.readMediaStatus(running, runId)
-                                    if (controller.observe(running.instanceId).value.activeRunId == runId) {
-                                        currentMediaStatus.value = status
-                                    }
-                                }
-                            }
                             scope.launch(Dispatchers.IO) {
                                 applyPostBootAddons(running)
                             }

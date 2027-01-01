@@ -136,7 +136,7 @@ class DefaultInstanceControllerTest {
                 adapterVersion = "0.1.0",
                 supportedInstanceFormats = 1..1,
                 supportedAbis = setOf("arm64-v8a"),
-                supportedRenderers = setOf(RendererMode.SOFTWARE),
+                supportedRenderers = setOf(RendererMode.GFXSTREAM),
                 supportedBridgeChannels = setOf(BridgeChannel.AUDIO_OUTPUT),
                 requiredCapabilities = InstanceMetadata.DEFAULT_REQUIRED_CAPABILITIES,
             )
@@ -203,31 +203,36 @@ class DefaultInstanceControllerTest {
     }
 
     @Test
-    fun rendererChangesRequireSupportAndAllowRecoveryWithSoftwareBuild() = runTest {
+    fun rendererIsMandatoryAcrossVersionsAndLegacyPreferencesAreIgnored() = runTest {
         val root = Files.createTempDirectory("opendroid-renderer").toFile()
         try {
-            fun controller(engine: FakeEngine) = DefaultInstanceController(
+            val store = InstanceMetadataStore(root)
+            val engine = FakeEngine(FakeEngine.defaultCaps().copy(supportedRenderers = emptySet()))
+            val controller = DefaultInstanceController(
                 engine, DefaultImageManager(), PermissionPolicyManager(), RecordingHardwareBroker(), root,
-                { HostImageEnvironment(setOf("arm64-v8a"), 16384, Long.MAX_VALUE) }, backgroundScope,
+                { HostImageEnvironment(setOf("arm64-v8a"), 4096, Long.MAX_VALUE) }, backgroundScope,
             )
-            val dir = writeSeedMetadata(root, InstanceMetadata(
-                instanceId = "gpu", name = "Test", imageSha256 = "a", imageDisplayName = "Android",
-                androidVersion = "16", apiLevel = 36, createdAtMs = 1, pageSizes = listOf(4096, 16384),
-            ))
-            val file = File(dir, DefaultInstanceController.METADATA_FILENAME)
-            val original = file.readText()
-            val enable = InstanceCommand.SetRenderer("on", "gpu", RendererMode.GFXSTREAM)
-            assertFalse(controller(FakeEngine()).submit(enable).accepted)
-            assertEquals(original, file.readText())
-            val caps = FakeEngine.defaultCaps().copy(supportedRenderers = RendererMode.entries.toSet())
-            val full = controller(FakeEngine(caps))
-            assertTrue(full.submit(enable).accepted)
-            assertEquals(RendererMode.GFXSTREAM, full.observe("gpu").value.metadata?.renderer)
-            assertTrue(file.readText().contains("GFXSTREAM"))
-            val basic = controller(FakeEngine())
-            assertTrue(basic.submit(InstanceCommand.SetRenderer("off", "gpu", RendererMode.SOFTWARE)).accepted)
-            assertEquals(RendererMode.SOFTWARE, basic.observe("gpu").value.metadata?.renderer)
-            assertFalse(file.readText().contains("GFXSTREAM"))
+            for (api in 33..37) {
+                val id = "gpu-$api"
+                val meta = InstanceMetadata(
+                    instanceId = id, name = "Test", imageSha256 = "a", imageDisplayName = "Android",
+                    androidVersion = (api - 20).toString(), apiLevel = api, createdAtMs = 1,
+                )
+                assertEquals(RendererMode.GFXSTREAM, meta.renderer)
+                val dir = writeSeedMetadata(root, meta)
+                val file = File(dir, DefaultInstanceController.METADATA_FILENAME)
+                val original = file.readText()
+                for (mode in listOf("SOFTWARE", "GFXSTREAM")) {
+                    file.writeText(original.replaceFirst("{", """{"renderer":"$mode","""))
+                    assertEquals(RendererMode.GFXSTREAM, store.read(dir)?.renderer)
+                }
+                val previous = file.readText()
+                val rejected = controller.submit(InstanceCommand.Start("start-$api", id))
+                assertFalse(rejected.accepted)
+                assertTrue(rejected.message, rejected.message.contains("GPU"))
+                assertEquals(previous, file.readText())
+            }
+            assertEquals(0, engine.startCount.get())
         } finally {
             root.deleteRecursively()
         }

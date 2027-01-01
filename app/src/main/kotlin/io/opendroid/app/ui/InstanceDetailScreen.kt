@@ -55,7 +55,6 @@ import io.opendroid.app.OpenDroidViewModel
 import io.opendroid.app.ui.icons.OpenDroidIcons
 import io.opendroid.app.ui.theme.OpenDroidSemantics
 import io.opendroid.engine.api.BridgeChannel
-import io.opendroid.engine.api.RendererMode
 import io.opendroid.image.BuiltInRomCatalog
 import io.opendroid.image.RomDownloadProgress
 import io.opendroid.instance.DeviceEnvironmentProfile
@@ -587,10 +586,7 @@ private fun SystemAndEnvTab(
 
     val media by vm.mediaStatus.collectAsStateWithLifecycle()
     media?.takeIf { state.bootCompleted && it.instanceId == instanceId && it.runId == state.activeRunId }?.let {
-        val renderer = when {
-            it.softwareRendering == true -> "软件渲染"
-            else -> it.renderer?.substringBefore(", OpenGL ES") ?: "未获取渲染器信息"
-        }
+        val renderer = it.renderer?.substringBefore(", OpenGL ES") ?: "未获取渲染器信息"
         val buffers = when (it.gpuDataBuffer) {
             false -> "宿主不支持直接共享 GPU 数据缓冲区"
             true -> "宿主支持 GPU 数据缓冲区"
@@ -688,21 +684,7 @@ private fun SystemAndEnvTab(
     }
 
     ExpressiveSectionHeader("系统")
-    val gpu = state.metadata?.renderer == RendererMode.GFXSTREAM
     ExpressiveTileGroup {
-        if (gpu || (state.metadata?.apiLevel == 36 && vm.supportsGfxstream)) {
-            tile {
-                ExpressiveToggleRow(
-                    icon = OpenDroidIcons.DisplaySpec,
-                    title = "Vulkan GPU 加速（实验）",
-                    subtitle = if (vm.supportsGfxstream) "停机后切换。遇到黑屏或卡顿时可关闭并重新启动。"
-                        else "此版本缺少 GPU 组件，请关闭后使用软件渲染。",
-                    checked = gpu,
-                    enabled = !state.isActive && state.activeRunId == null && state.status != InstanceStatus.STOPPING,
-                    onCheckedChange = { vm.setGpuAcceleration(instanceId, it) },
-                )
-            }
-        }
         tile {
             ExpressiveToggleRow(
                 icon = OpenDroidIcons.RootHash,

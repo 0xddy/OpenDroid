@@ -13,7 +13,6 @@ value class RunId(val value: String)
 
 @Serializable
 enum class RendererMode {
-    SOFTWARE,
     GFXSTREAM,
 }
 
@@ -81,7 +80,6 @@ data class InstanceConfig(
     val dpi: Int = 320,
     val refreshHz: Int = 60,
     val ramMb: Int = 2048,
-    val renderer: RendererMode = RendererMode.SOFTWARE,
     val bootTimeoutSec: Int = 900,
 )
 

@@ -1,8 +1,8 @@
 # OpenDroid
 
-在未 Root 的 Android 手机上启动 Android 13 容器，提供独立宿主 APK、实例管理、权限策略与硬件共享框架。
+在未 Root 的 Android 手机上启动 Android 容器，提供独立宿主 APK、实例管理、权限策略与硬件共享框架。
 
-宿主已支持 ARM64 4 KB 和 16 KB 页检测。可导入 Android 13–17（API 33–37）镜像进行兼容性测试。离线包中的 Android 13 镜像仅支持 4 KB。Android 16 ARM64 模拟器已用同一份 LineageOS 23.0 镜像在两种页大小下启动容器并通过 Probe 的 H.264 解码测试。该版本使用 OpenDroid 安装应用，图形仍由软件渲染。详见[桌面集成与媒体回归](docs/COMPATIBILITY.md#r14-桌面集成与媒体回归)。
+宿主需要 ARM64 和支持 Vulkan 1.1 或更高版本的 GPU。可导入 Android 13–17（API 33–37）镜像进行兼容性测试。内置的 Android 13 镜像支持 4 KB 页，Android 16 镜像支持 4 KB 和 16 KB 页。所有实例均使用 GPU 渲染，详见[兼容性记录](docs/COMPATIBILITY.md)。
 
 - [产品需求文档](docs/OpenDroid-PRD.md)
 - [技术开发文档](docs/OpenDroid-DEV.md)
@@ -15,7 +15,7 @@
 
 - `app/` — 【应用模块】OpenDroid 宿主应用壳层（拆分后的中文 Jetpack Compose 页面、ViewModel、前台服务，不直接依赖具体容器引擎）
 - `engine/api/` — 【引擎契约】中立的 `ContainerEngine`、`HardwareBroker`、`BridgeWireProtocol` 接口与错误码（纯 Kotlin/JVM）
-- `engine/wayondroid/` — 【引擎实现】Wayondroid 引擎适配库（从锁定子模块暂存源码构建 11 个必需的 ARM64 原生组件，含 JNI 绑定和 APEX 启动辅助程序）
+- `engine/wayondroid/` — 【引擎实现】Wayondroid 引擎适配库（从锁定子模块暂存源码构建 ARM64 原生组件，含 JNI 绑定、APEX 启动辅助程序和 Vulkan 图形后端）
 - `engine/guest-hals/` — 【容器叠加层】容器端 AIDL HAL 和 `su` 构建与 `GuestOverlayProvisioner`、`GuestPackageIdentityResolver`
 - `engine/runtime/` — 【运行期门面】`OpenDroidRuntime` 与 `RootAuthorizationCoordinator`，统一编排引擎、叠加层、宿主桥接与实例控制
 - `core/instance-manager/` — `InstanceController`、`DeviceEnvironmentProfile`（默认镜像宿主 + 旗舰机型预设/自定义）、脱敏报告
@@ -34,23 +34,21 @@
 
 新建虚拟机时，「预载服务」里的 Google Play 商店与服务、Aurora Store、Root、LSPosed 等默认关闭。可选资源随宿主 APK 独立提供，勾选后仅应用到当前实例。自行导入的外部镜像保留原有内容。
 
+### Vulkan GPU 渲染
+
+所有构建变体都需要 Meson、Ninja 和两个本地输入文件。默认缓存目录为 `${OPENDROID_ADDONS_CACHE:-$HOME/AndroidDev/addons-cache}/gpu`，Gradle 属性 `opendroid.gpuCache` 可指定其他路径。请在该目录中将 [Gfxstream 源码](https://codeload.github.com/google/gfxstream/tar.gz/7f77a8faf1d67311deec9d9a1e5301223c06a039) 保存为 `gfxstream.tgz`，将 [Wayondroid 调试包](https://github.com/yoro1836/wayondroid/releases/download/dev/wayondroid-debug.apk) 保存为 `wayondroid-a45f80b.apk`。上游 dev 链接会变，脚本拒绝与固定 SHA-256 不符的文件。构建只从调试包提取三个桥接库，Gfxstream 后端从源码打补丁编译。
+
 ```bash
 git submodule sync --recursive
 git submodule update --init --recursive --checkout
+cache="${OPENDROID_ADDONS_CACHE:-$HOME/AndroidDev/addons-cache}/gpu"
+# 若系统已有 Meson 和 Ninja，可略过以下两行
+python3 -m venv "$cache/venv"
+"$cache/venv/bin/pip" install meson==1.11.2 ninja==1.13.2
 bash scripts/verify_all.sh
 ```
 
-### 可选 Vulkan 渲染器
-
-普通构建默认使用软件渲染。实验版需要 Meson、Ninja 和两个校验过的本地输入。将 [Gfxstream 源码](https://codeload.github.com/google/gfxstream/tar.gz/7f77a8faf1d67311deec9d9a1e5301223c06a039) 保存为 `gfxstream.tgz`，将 [Wayondroid 调试包](https://github.com/yoro1836/wayondroid/releases/download/dev/wayondroid-debug.apk) 保存为 `wayondroid-a45f80b.apk`。上游 dev 链接会变，脚本拒绝与固定 SHA-256 不符的文件。构建只从调试包提取三个桥接库，Gfxstream 后端从源码打补丁编译。
-
-```bash
-cache="$HOME/AndroidDev/addons-cache/gpu"
-python3 -B scripts/test_vulkan_dispatch.py --cache "$cache"
-./gradlew -Popendroid.gpuCache="$cache" :app:assembleDebug :samples:probe:assembleDebug
-```
-
-停止 Android 16 实例，在「系统」开启「Vulkan GPU 加速（实验）」后重新启动。「图形与媒体」可查看实际渲染器。遇到黑屏或卡在开机动画时，停机并关闭该开关。支持范围和复测步骤见 [Vulkan 函数对照](docs/VULKAN.md)。
+内置和导入镜像统一通过 Gfxstream 使用宿主 GPU。旧实例升级后自动采用相同路径，启动后可在「系统」的「图形与媒体」查看实际渲染器。缺少图形组件、没有可用的 GPU 或无法确认客体使用了 Gfxstream 时，启动会中止并提示原因。参见 [Vulkan 函数对照](docs/VULKAN.md)。
 
 ## LineageOS 23.0 双页测试
 

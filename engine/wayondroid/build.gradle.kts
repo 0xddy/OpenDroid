@@ -166,9 +166,12 @@ dependencies {
     testImplementation(libs.coroutines.test)
 }
 
-// Only opt-in builds depend on the external bridge and the Meson toolchain.
-providers.gradleProperty("opendroid.gpuCache").orNull?.let { path ->
-    val cache = rootProject.file(path)
+// Every host variant ships the Vulkan bridge. The property only relocates its inputs.
+run {
+    val defaultCache = providers.environmentVariable("OPENDROID_ADDONS_CACHE")
+        .orElse("${System.getProperty("user.home")}/AndroidDev/addons-cache")
+    val cache = rootProject.file(providers.gradleProperty("opendroid.gpuCache")
+        .orElse(defaultCache.map { "$it/gpu" }).get())
     val output = layout.buildDirectory.dir("generated/gfxstreamJni")
     val buildGpu = tasks.register<Exec>("buildWayondroidGfxstream") {
         val script = rootProject.file("scripts/build_gfxstream.py")

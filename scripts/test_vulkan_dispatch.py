@@ -18,12 +18,39 @@ HARNESS = r"""
 #include <future>
 #include <mutex>
 #include <thread>
+#include <vector>
 #include <unistd.h>
 #include <fcntl.h>
 #include "cereal/common/goldfish_vk_dispatch.h"
 using gfxstream::host::vk::VulkanDispatch;
 #include "selector.inc"
+#include "gpu.inc"
 #include "generation.inc"
+
+static void gpuSelectionChecks() {
+    struct Device { VkPhysicalDeviceProperties physdevProps; bool hasGraphicsQueueFamily; };
+    std::vector<Device> devices;
+    assert(selectAndroidGpu(devices, 0) == -1);
+    Device gpu{{}, true};
+    gpu.physdevProps.apiVersion = VK_API_VERSION_1_1;
+    gpu.physdevProps.deviceType = VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+    devices.push_back(gpu);
+    assert(selectAndroidGpu(devices, 0) == 0);
+    devices[0].hasGraphicsQueueFamily = false;
+    assert(selectAndroidGpu(devices, 0) == -1);
+    devices[0].hasGraphicsQueueFamily = true;
+    devices[0].physdevProps.apiVersion = VK_API_VERSION_1_0;
+    assert(selectAndroidGpu(devices, 0) == -1);
+    devices[0].physdevProps.apiVersion = VK_API_VERSION_1_4;
+    devices[0].physdevProps.deviceType = VK_PHYSICAL_DEVICE_TYPE_CPU;
+    assert(selectAndroidGpu(devices, 0) == -1);
+    devices.push_back(gpu);
+    assert(selectAndroidGpu(devices, 0) == 1);
+    gpu.physdevProps.deviceType = VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
+    devices.push_back(gpu);
+    assert(selectAndroidGpu(devices, 2) == 2);
+    assert(selectAndroidGpu(devices, -1) == 1);
+}
 
 // A borrowed AHB and an owned POSIX descriptor need different disposal.
 struct AHardwareBuffer { int refs = 1; };
@@ -96,6 +123,7 @@ static VkResult extPass(VkDevice, const VkRenderPassCreateInfo2*, const VkAlloca
                         VkRenderPass*) { return VK_ERROR_UNKNOWN; }
 
 int main() {
+    gpuSelectionChecks();
     lifetimeChecks();
     for (auto api : {VK_API_VERSION_1_1, VK_API_VERSION_1_2, VK_API_VERSION_1_3, VK_API_VERSION_1_4}) {
         for (int mask = 0; mask < 32; ++mask) {
@@ -125,6 +153,9 @@ def check(backend, work):
     start = decoder.index("static void configureAndroidDispatch(")
     end = decoder.index("\n}", start) + 2
     (work / "selector.inc").write_text(decoder[start:end])
+    common = (vulkan / "vk_common_operations.cpp").read_text()
+    start = common.index("template <typename Devices>\nstatic int selectAndroidGpu(")
+    (work / "gpu.inc").write_text(common[start:common.index("\n}", start) + 2])
     structs = (vulkan / "vk_decoder_internal_structs.h").read_text()
     blobs = (backend / "host/common/include/gfxstream/host/external_object_manager.h").read_text()
     for source, marker, name in [(structs, "class FenceGeneration {", "generation"),
@@ -136,7 +167,7 @@ def check(backend, work):
     subprocess.run([os.environ.get("CXX", "c++"), "-std=c++17", "-pthread", "-I", vulkan, "-I",
                     backend / "third_party/vulkan/include", work / "test.cpp", "-o", exe], check=True)
     subprocess.run([exe], check=True, timeout=10)
-    print("Vulkan 1.1–1.4: 128 dispatch cases, fence generations and descriptor ownership passed")
+    print("Vulkan 1.1–1.4: GPU selection, 128 dispatch cases, fence generations and descriptor ownership passed")
 
 
 if __name__ == "__main__":

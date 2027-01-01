@@ -101,7 +101,7 @@ flowchart TB
 | --- | --- |
 | Android 工具链 | 按[构建配置](https://github.com/yoro1836/wayondroid/blob/99f64b19a62500f03ee3b82175fe06ebcf54299c/app/build.gradle.kts)准备 JDK 17、SDK 37、CMake 3.22.1 和 NDK。设置 ANDROID_HOME，首次验证时只安装一个 NDK 版本 |
 | 本地依赖 | 准备 Git、Bash、Python 3 和 C/C++ 编译工具。核对[依赖清单](https://github.com/yoro1836/wayondroid/blob/99f64b19a62500f03ee3b82175fe06ebcf54299c/deps/deps.list)，首次构建允许联网拉取依赖 |
-| 图形加速 | 另备 Rust、Cargo、Meson、Ninja 和 pkg-config，安装 Rust 的 `aarch64-linux-android` 目标。按 [GPU 脚本](https://github.com/yoro1836/wayondroid/blob/99f64b19a62500f03ee3b82175fe06ebcf54299c/scripts/gpu/build-gpu.sh)和 [Mesa 脚本](https://github.com/yoro1836/wayondroid/blob/99f64b19a62500f03ee3b82175fe06ebcf54299c/scripts/gpu/build-mesa-gfxstream-android.sh)构建图形组件，单独保留软件与加速测试记录 |
+| 图形加速 | 所有构建使用 Meson 和 Ninja 编译 Gfxstream 后端。桥接库和缓存输入见 [Vulkan GPU 渲染](../README.md#vulkan-gpu-渲染)。 |
 
 ### 原版对照构建
 
@@ -188,7 +188,7 @@ test -z "$(git -C third_party/wayondroid status --porcelain)"
 | --- | --- | --- |
 | R01 导入与创建 | 选取本地文件，核对可信摘要、清单、ABI、页大小和解包空间 | 校验失败返回 IMAGE_INVALID 或 NO_SPACE，清理临时副本，保留原件 |
 | R02 已停止 → 启动中 | 建立独占锁，写入新运行编号，清除旧的就绪标记 | 已运行则返回现有实例。检测到中断记录时，先核对进程是否存活 |
-| R02 启动中 → 运行中 | 本轮开机标记有效，取得首帧，并能响应一次输入 | 超时记录最后阶段，停止本轮进程。GPU 失败时可选软件渲染重试 |
+| R02 启动中 → 运行中 | 本轮开机标记有效，取得首帧，并能响应一次输入 | 超时记录最后阶段，停止本轮进程。GPU 不可用时保留实例数据并提示原因 |
 | R03 安装与持久化 | 通过系统文件选择器导入 APK，在容器内调用系统安装器，用户确认后校验包名 | 用户取消或签名冲突时保留旧应用，删除临时安装包 |
 | R09 停止与删除 | 先停硬件，再停服务和进程。保持实例操作锁，核对删除确认并清理实例私有目录，完成后解锁 | 未完全停止时拒绝删除。删除中断后标记待清理，禁止误报成功 |
 
@@ -552,7 +552,7 @@ git diff --cached --submodule=log -- "$engine_dir"
 | 宿主系统差异 | 逐台记录 Android 构建号、内核版本、页大小、GPU 与可用空间。从原版开始排查。若原版失败，先提交最小复现，不同时修改镜像与引擎 |
 | 容器端服务不匹配 | 从[参考镜像设计](https://github.com/GreyCodeNetwork/VOS/blob/3f6764548d76dfef9a34e5c3d77a00338718b1ed/docs/CUSTOM_ROM.md)提取所需接口。逐项验证服务注册、应用枚举、采样和关闭。优先做单项补丁，必要时再维护配套镜像 |
 | 应用身份共享 | 按应用授权适合可信程序的功能测试。若未来要接纳不可信应用，先单独评审隔离方案、权限边界与攻击面，再决定产品范围 |
-| 性能和发热 | 分开测试空闲、软件渲染、GPU 渲染、单通道和多通道。先定位耗时及内存峰值，再决定是否引入共享缓冲区 |
+| 性能和发热 | 分开测试空闲、GPU 渲染、单通道和多通道。先定位耗时及内存峰值，再决定是否引入共享缓冲区 |
 | 快照恢复 | 暂缓首版交付。只有恢复后应用仍能访问原数据，且所有失败路径都能回滚，才开放入口 |
 
 ### 快照为何需要独立设计
