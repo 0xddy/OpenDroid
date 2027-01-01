@@ -238,13 +238,23 @@ class GuestOverlayProvisioner(
     /**
      * Marks legacy HIDL `android.hardware.drm` (replaced by AIDL clearkey) and
      * `android.hardware.media.omx` (stripped by rootless_prep) as optional in
-     * `compatibility_matrix.3.xml` so `VintfObject.verifyWithoutAvb()` returns 0
-     * on `user/release-keys` builds without showing the system error dialog on boot.
+     * `compatibility_matrix.3.xml`, relaxes strict GKI kernel `<config>` blocks
+     * for the active host kernel major.minor across `compatibility_matrix.3..7.xml`
+     * (so `libvintf` falls through to the minimal `<kernel version="X.Y.0" level="7"/>`
+     * entry without failing on missing vendor-kernel options such as
+     * `CONFIG_SECURITY_PERF_EVENTS_RESTRICT` or unreadable `/proc/config.gz`),
+     * so `VintfObject.verifyWithoutAvb()` returns 0 on `user/release-keys` builds
+     * without showing the system error dialog on boot.
      */
     private fun relaxLegacyCompatMatrixEntries(rootfs: File) {
         val dir = rootfs.resolve("system/etc/vintf")
-        dir.resolve("compatibility_matrix.3.xml").patchIfPresent { xml ->
-            xml.withOptionalLegacyHidlHals()
+        val hostKernel = detectHostKernelMajorMinor()
+        for (level in 3..6) {
+            dir.resolve("compatibility_matrix.$level.xml").patchIfPresent { xml ->
+                var updated = if (level == 3) xml.withOptionalLegacyHidlHals() else xml
+                updated = stripKernelConfigBlocksForHost(updated, hostKernel)
+                updated
+            }
         }
         // Preserve the Android 13 fallback when the guest cannot read the host policy version.
         dir.resolve("compatibility_matrix.device.xml").patchIfPresent { xml ->
@@ -252,7 +262,17 @@ class GuestOverlayProvisioner(
                 "<kernel-sepolicy-version>0</kernel-sepolicy-version>")
         }
         dir.resolve("compatibility_matrix.7.xml").patchIfPresent { xml ->
-            ensureHostKernelInCompatMatrix7(xml, detectHostKernelMajorMinor())
+            ensureHostKernelInCompatMatrix7(
+                stripKernelConfigBlocksForHost(xml, hostKernel),
+                hostKernel,
+            )
+        }
+        // Android 13's Waydroid vendor manifest declares target-level="3" without a
+        // <kernel target-level="..."/> element. On non-GKI host kernels >= 4.19 (e.g.
+        // 4.19.157 on Snapdragon 865), libvintf rejects the missing kernel FCM level
+        // ("Kernel FCM version is not specified") unless explicitly pinned to level 7.
+        rootfs.resolve("vendor/etc/vintf/manifest.xml").patchIfPresent { xml ->
+            ensureKernelTargetLevelInDeviceManifest(xml, targetLevel = 7)
         }
     }
 
@@ -614,6 +634,39 @@ class GuestOverlayProvisioner(
             buf[off + 1] = ((v ushr 8) and 0xFF).toByte()
             buf[off + 2] = ((v ushr 16) and 0xFF).toByte()
             buf[off + 3] = ((v ushr 24) and 0xFF).toByte()
+        }
+
+        /**
+         * Ensures the device VINTF manifest specifies `<kernel target-level="[targetLevel]"/>`
+         * when no `<kernel ...>` element is already declared, so Android 13's `libvintf`
+         * resolves kernel requirements against `compatibility_matrix.[targetLevel].xml` even
+         * on non-GKI 4.19/5.x vendor kernels where `manifest.xml` has `target-level="3"`.
+         */
+        fun ensureKernelTargetLevelInDeviceManifest(xml: String, targetLevel: Int = 7): String {
+            if (Regex("""<kernel\b""").containsMatchIn(xml)) return xml
+            val closeIdx = xml.lastIndexOf("</manifest>")
+            if (closeIdx < 0) return xml
+            val prefix = if (closeIdx > 0 && xml[closeIdx - 1] != '\n') "\n" else ""
+            return xml.substring(0, closeIdx) +
+                "$prefix    <kernel target-level=\"$targetLevel\"/>\n" +
+                xml.substring(closeIdx)
+        }
+
+        /**
+         * Strips `<kernel version="<major>.<minor>...">...</kernel>` requirement blocks
+         * matching [hostKernelVersion]'s major.minor (e.g. `"4.19.0"` -> `"4.19"`) while
+         * leaving unrelated kernel versions and self-closing `<kernel .../>` entries intact.
+         */
+        fun stripKernelConfigBlocksForHost(xml: String, hostKernelVersion: String?): String {
+            if (hostKernelVersion.isNullOrBlank()) return xml
+            val majorMinor = Regex("""^(\d+\.\d+)""").find(hostKernelVersion)?.groupValues?.get(1)
+                ?: return xml
+            val escaped = Regex.escape(majorMinor)
+            val pattern = Regex(
+                """[ \t]*<kernel\b[^>]*\bversion\s*=\s*["']$escaped\.\d+["'][^>]*[^/]>(?:(?!</kernel>).)*?</kernel>\s*\n?""",
+                setOf(RegexOption.DOT_MATCHES_ALL),
+            )
+            return pattern.replace(xml, "")
         }
 
         /**

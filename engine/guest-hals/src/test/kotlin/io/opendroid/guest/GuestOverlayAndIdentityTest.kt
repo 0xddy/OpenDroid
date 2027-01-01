@@ -619,4 +619,70 @@ class GuestOverlayAndIdentityTest {
             instanceDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun stripKernelConfigBlocksForHostRemovesOnlyMatchingHostKernelBlocksIdempotently() {
+        val cm4 = """
+            <compatibility-matrix version="2.0" type="framework" level="4">
+                <kernel version="4.14.105" level="4">
+                    <config><key>CONFIG_KEEP</key><value type="tristate">y</value></config>
+                </kernel>
+                <kernel version="4.19.42" level="4">
+                    <config><key>CONFIG_SECURITY_PERF_EVENTS_RESTRICT</key><value type="tristate">y</value></config>
+                </kernel>
+                <kernel version="4.19.42" level="4">
+                    <conditions><config><key>CONFIG_ARM64</key><value type="tristate">y</value></config></conditions>
+                    <config><key>CONFIG_ARM64_SW_TTBR0_PAN</key><value type="tristate">y</value></config>
+                </kernel>
+            </compatibility-matrix>
+        """.trimIndent() + "\n"
+
+        val stripped = GuestOverlayProvisioner.stripKernelConfigBlocksForHost(cm4, "4.19.0")
+        assertTrue(stripped.contains("""<kernel version="4.14.105" level="4">"""))
+        assertTrue(stripped.contains("CONFIG_KEEP"))
+        assertFalse(stripped.contains("4.19.42"))
+        assertFalse(stripped.contains("CONFIG_SECURITY_PERF_EVENTS_RESTRICT"))
+        assertEquals(stripped, GuestOverlayProvisioner.stripKernelConfigBlocksForHost(stripped, "4.19.0"))
+
+        val cm7 = """
+            <compatibility-matrix version="5.0" type="framework" level="7">
+                <kernel version="5.15.41" level="7">
+                    <config><key>CONFIG_FOO</key><value type="tristate">y</value></config>
+                </kernel>
+            </compatibility-matrix>
+        """.trimIndent() + "\n"
+        val updatedCm7 = GuestOverlayProvisioner.ensureHostKernelInCompatMatrix7(
+            GuestOverlayProvisioner.stripKernelConfigBlocksForHost(cm7, "5.15.0"),
+            "5.15.0",
+        )
+        assertFalse(updatedCm7.contains("5.15.41"))
+        assertTrue(updatedCm7.contains("""<kernel version="5.15.0" level="7"/>"""))
+        // Self-closing entry must be preserved on idempotent re-run.
+        val rerunCm7 = GuestOverlayProvisioner.ensureHostKernelInCompatMatrix7(
+            GuestOverlayProvisioner.stripKernelConfigBlocksForHost(updatedCm7, "5.15.0"),
+            "5.15.0",
+        )
+        assertEquals(updatedCm7, rerunCm7)
+
+        val manifest = """
+            <manifest version="5.0" type="device" target-level="3">
+                <sepolicy><version>33.0</version></sepolicy>
+            </manifest>
+        """.trimIndent() + "\n"
+        val updatedManifest = GuestOverlayProvisioner.ensureKernelTargetLevelInDeviceManifest(manifest, 7)
+        assertTrue(updatedManifest.contains("""<kernel target-level="7"/>"""))
+        assertEquals(
+            updatedManifest,
+            GuestOverlayProvisioner.ensureKernelTargetLevelInDeviceManifest(updatedManifest, 7),
+        )
+        val existingKernelManifest = """
+            <manifest version="5.0" type="device" target-level="3">
+                <kernel target-level="5"/>
+            </manifest>
+        """.trimIndent() + "\n"
+        assertEquals(
+            existingKernelManifest,
+            GuestOverlayProvisioner.ensureKernelTargetLevelInDeviceManifest(existingKernelManifest, 7),
+        )
+    }
 }
