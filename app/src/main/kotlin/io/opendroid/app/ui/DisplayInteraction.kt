@@ -1,7 +1,28 @@
 package io.opendroid.app.ui
 
+import android.content.pm.ActivityInfo
 import android.view.KeyEvent
 import kotlin.math.abs
+
+/**
+ * The guest virtual panel has a fixed natural orientation (typically portrait, e.g. 720×1600),
+ * and Android inside the guest rotates landscape games within that panel itself. Locking the host
+ * Activity to the panel's natural orientation prevents Android from double-rotating and squishing
+ * the SurfaceView when the user turns the phone sideways for a landscape game.
+ */
+internal fun hostOrientationForGuestDisplay(guestWidth: Int, guestHeight: Int): Int =
+    if (guestWidth > 0 && guestHeight > 0 && guestWidth > guestHeight) {
+        ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+    } else {
+        ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+    }
+
+internal fun guestDisplayAspectRatio(guestWidth: Int, guestHeight: Int): Float? =
+    if (guestWidth > 0 && guestHeight > 0) {
+        guestWidth.toFloat() / guestHeight.toFloat()
+    } else {
+        null
+    }
 
 /**
  * Persisted preferences governing fullscreen display & inside-outside interaction.

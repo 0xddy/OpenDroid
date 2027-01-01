@@ -40,6 +40,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -160,8 +161,17 @@ internal fun ContainerDisplayScreen(
         }
     }
 
-    // Enter true edge-to-edge immersive mode and keep screen awake while the VM display is shown.
-    ImmersiveDisplayEffect(keepScreenOn = displayPrefs.keepScreenOn && state.isActive)
+    val guestWidth = state.metadata?.displayWidth ?: 0
+    val guestHeight = state.metadata?.displayHeight ?: 0
+    val guestAspect = guestDisplayAspectRatio(guestWidth, guestHeight)
+    val lockOrientation = hostOrientationForGuestDisplay(guestWidth, guestHeight)
+
+    // Enter true edge-to-edge immersive mode, lock host orientation to the guest virtual panel's
+    // natural orientation so landscape games are not double-rotated, and keep screen awake.
+    ImmersiveDisplayEffect(
+        keepScreenOn = displayPrefs.keepScreenOn && state.isActive,
+        lockOrientation = lockOrientation,
+    )
 
     val requestHwPermissions = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
@@ -348,7 +358,7 @@ internal fun ContainerDisplayScreen(
                     onTouch = { action, index, contacts -> vm.sendTouch(instanceId, action, index, contacts) },
                     onThreeFingerTap = { showControlOverlay = !showControlOverlay },
                     onTwoFingerTopSwipeDown = { vm.expandGuestNotifications(instanceId) },
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = if (guestAspect != null) Modifier.aspectRatio(guestAspect) else Modifier.fillMaxSize(),
                 )
             }
         } else {
@@ -1183,7 +1193,10 @@ private fun BootOrStoppedView(
 }
 
 @Composable
-private fun ImmersiveDisplayEffect(keepScreenOn: Boolean) {
+private fun ImmersiveDisplayEffect(
+    keepScreenOn: Boolean,
+    lockOrientation: Int,
+) {
     val view = LocalView.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
@@ -1192,12 +1205,17 @@ private fun ImmersiveDisplayEffect(keepScreenOn: Boolean) {
         onDispose { view.keepScreenOn = false }
     }
 
-    DisposableEffect(view, lifecycleOwner) {
-        val window = view.context.findActivity()?.window
+    DisposableEffect(view, lifecycleOwner, lockOrientation) {
+        val activity = view.context.findActivity()
+        val window = activity?.window
         val controller = window?.let { WindowCompat.getInsetsController(it, view) }
         val prevCutoutMode = window?.attributes?.layoutInDisplayCutoutMode
+        val prevOrientation = activity?.requestedOrientation
 
         fun applyImmersive() {
+            if (activity != null && activity.requestedOrientation != lockOrientation) {
+                activity.requestedOrientation = lockOrientation
+            }
             window?.let { w ->
                 val attrs = w.attributes
                 attrs.layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -1225,6 +1243,9 @@ private fun ImmersiveDisplayEffect(keepScreenOn: Boolean) {
                 val attrs = window.attributes
                 attrs.layoutInDisplayCutoutMode = prevCutoutMode
                 window.attributes = attrs
+            }
+            if (activity != null && prevOrientation != null) {
+                activity.requestedOrientation = prevOrientation
             }
         }
     }

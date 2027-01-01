@@ -1,9 +1,11 @@
 package io.opendroid.app.ui
 
+import android.content.pm.ActivityInfo
 import android.view.KeyEvent
 import io.opendroid.app.computeRecommendedDisplaySize
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -147,5 +149,18 @@ class DisplayInteractionTest {
         val (wLand, hLand, _) = computeRecommendedDisplaySize(2400, 1080)
         assertEquals(720, wLand)
         assertEquals(1600, hLand)
+    }
+
+    @Test
+    fun hostOrientationLocksToGuestNaturalOrientationAndAspect() {
+        assertEquals(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT, hostOrientationForGuestDisplay(720, 1600))
+        assertEquals(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT, hostOrientationForGuestDisplay(1080, 2400))
+        assertEquals(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT, hostOrientationForGuestDisplay(0, 0))
+        assertEquals(ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE, hostOrientationForGuestDisplay(1600, 720))
+
+        assertEquals(0.45f, guestDisplayAspectRatio(720, 1600)!!, 0.0001f)
+        assertEquals(1600f / 720f, guestDisplayAspectRatio(1600, 720)!!, 0.0001f)
+        assertNull(guestDisplayAspectRatio(0, 1600))
+        assertNull(guestDisplayAspectRatio(720, 0))
     }
 }
