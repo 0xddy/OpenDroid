@@ -27,6 +27,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.launch
 
 class CompositeHardwareBroker(
@@ -49,9 +51,20 @@ class CompositeHardwareBroker(
     val camera = CameraHardwareBroker(permissions, cameraSource, scope)
     val audio = AudioHardwareBroker(permissions, micSource)
 
+    private val changes = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    val metricEvents = changes.asSharedFlow()
+
+    private fun metricsChanged() {
+        changes.tryEmit(Unit)
+    }
+
     private val revocationListeners = CopyOnWriteArrayList<RevocationListener>()
 
     init {
+        location.onMetricsChanged = ::metricsChanged
+        sensors.onMetricsChanged = ::metricsChanged
+        camera.onMetricsChanged = ::metricsChanged
+        audio.onMetricsChanged = ::metricsChanged
         camera.onSessionTerminated = { runId, _, reason ->
             notifyRevoked(runId, BridgeChannel.CAMERA, reason)
         }
@@ -81,14 +94,14 @@ class CompositeHardwareBroker(
         BridgeChannel.MOTION_SENSORS -> sensors.open(request)
         BridgeChannel.CAMERA -> camera.open(request)
         BridgeChannel.AUDIO_INPUT, BridgeChannel.AUDIO_OUTPUT -> audio.open(request)
-    }
+    }.also { metricsChanged() }
 
     override suspend fun close(sessionId: String, reason: StopReason): CloseResult = when {
         sessionId.startsWith("loc-") -> location.close(sessionId, reason)
         sessionId.startsWith("motion-") -> sensors.close(sessionId, reason)
         sessionId.startsWith("cam-") -> camera.close(sessionId, reason)
         else -> audio.close(sessionId, reason)
-    }
+    }.also { metricsChanged() }
 
     override suspend fun revokeChannel(runId: String, channel: BridgeChannel, reason: StopReason) {
         when (channel) {
@@ -122,6 +135,7 @@ class CompositeHardwareBroker(
     }
 
     private fun notifyRevoked(runId: String, channel: BridgeChannel?, reason: StopReason) {
+        metricsChanged()
         for (listener in revocationListeners) {
             runCatching { listener.onRevoked(runId, channel, reason) }
         }

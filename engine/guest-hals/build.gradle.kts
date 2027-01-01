@@ -44,6 +44,7 @@ val buildGuestHals = tasks.register<Exec>("buildGuestHals") {
     val scriptFile = rootProject.file("scripts/build_guest_hals.sh")
     inputs.file(scriptFile)
     inputs.dir(rootProject.file("guest"))
+    inputs.file(rootProject.file("third_party/wayondroid/app/src/main/cpp/utils/completion_port.h"))
     inputs.property("ndkVersion", android.ndkVersion)
     outputs.dir(generatedGuestAssetsDir)
 

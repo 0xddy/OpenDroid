@@ -149,10 +149,13 @@ internal fun InstanceDetailScreen(
         }
     }
 
-    LaunchedEffect(instanceId, state.isActive) {
-        while (state.isActive) {
+    LaunchedEffect(instanceId, state.isActive, selectedTab) {
+        if (!state.isActive || selectedTab != 2) return@LaunchedEffect
+        vm.refreshHardwareMetrics()
+        vm.hardwareMetricEvents.collect {
             vm.refreshHardwareMetrics()
-            delay(1500L)
+            // Coalesce high-rate samples. An idle bridge never wakes this collector.
+            delay(500L)
         }
     }
 

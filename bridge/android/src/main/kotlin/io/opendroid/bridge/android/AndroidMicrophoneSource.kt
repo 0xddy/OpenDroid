@@ -118,8 +118,12 @@ class AndroidMicrophoneSource(private val context: Context) : HostMicrophoneSour
                             runCatching { rec.stop() }
                             runCatching { rec.release() }
                             onError(EngineErrorCode.BUSY, "麦克风采集中断（code=$failedCode）")
+                            return@Thread
                         }
                     }
+                    // stop() unblocks read. Release only once the reader has
+                    // left the driver, without joining under the broker lock.
+                    runCatching { rec.release() }
                 }
             }, "opendroid-mic-monitor").apply {
                 isDaemon = true
@@ -145,8 +149,6 @@ class AndroidMicrophoneSource(private val context: Context) : HostMicrophoneSour
         runCatching { rec?.stop() }
         if (thread != null && thread !== Thread.currentThread()) {
             thread.interrupt()
-            runCatching { thread.join(300L) }
         }
-        runCatching { rec?.release() }
     }
 }

@@ -178,7 +178,10 @@ run {
         inputs.files(script, cache.resolve("gfxstream.tgz"), cache.resolve("wayondroid-a45f80b.apk"))
         inputs.file(cache.resolve("rutabaga_gfx.tgz"))
         inputs.dir(wayondroidSubmoduleDir.resolve("deps/rutabaga-patches/rutabaga_gfx"))
-        inputs.files(fileTree(wayondroidSubmoduleDir.resolve("gpu/kumquat")) { include("src/**", "Cargo.toml", "Cargo.lock") })
+        inputs.file(wayondroidSubmoduleDir.resolve("app/src/main/cpp/utils/completion_port.h"))
+        inputs.files(fileTree(wayondroidSubmoduleDir.resolve("gpu/kumquat")) {
+            include("src/**", "Cargo.toml", "Cargo.lock", "build.rs")
+        })
         inputs.dir(wayondroidSubmoduleDir.resolve("deps/gfxstream-patches/gfxstream"))
         inputs.property("ndkVersion", android.ndkVersion)
         outputs.dir(output)

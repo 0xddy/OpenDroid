@@ -1,5 +1,6 @@
 package io.opendroid.runtime
 
+import io.opendroid.engine.api.CompletionRuntime
 import android.app.ActivityManager
 import android.content.Context
 import android.content.pm.PackageManager
@@ -50,6 +51,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
@@ -63,6 +68,7 @@ interface DisplaySession {
     suspend fun awaitFirstDraw()
     fun attachSurface(surface: Surface)
     fun detachSurface()
+    fun onNextFrame(callback: Runnable): Boolean
     fun pollStats(): DisplayStats
     fun close()
 }
@@ -178,7 +184,8 @@ class OpenDroidRuntime(
     val instancesDir: File = config.instancesDir.apply { mkdirs() }
     val permissions: PermissionPolicyManager = PermissionPolicyManager()
 
-    private val cameraSource = AndroidCamera2Source(appContext)
+    private val completions = CompletionRuntime(scope)
+    private val cameraSource = AndroidCamera2Source(appContext, completions)
     private val batterySource = AndroidBatterySource(appContext)
     private val vibratorSink = AndroidVibratorSink(appContext)
     private val hostProfileReader = HostDeviceProfileReader(appContext)
@@ -200,6 +207,7 @@ class OpenDroidRuntime(
 
     init {
         engine = WayondroidEngine(
+            completions = completions,
             runtimeConfig = WayondroidRuntimeConfig(
                 instancesBaseDir = instancesDir.absolutePath,
                 nativeLibraryDir = appContext.applicationInfo.nativeLibraryDir,
@@ -258,6 +266,7 @@ class OpenDroidRuntime(
         )
 
         healthMonitor = ContainerHealthMonitor(
+            completions = completions,
             context = appContext,
             controller = controller,
             instancesDir = instancesDir,
@@ -269,6 +278,7 @@ class OpenDroidRuntime(
         )
 
         hardwareBridgeServer = HardwareBridgeServer(
+            completions = completions,
             broker = hardwareBroker,
             instancesDir = instancesDir,
             scope = scope,
@@ -276,25 +286,27 @@ class OpenDroidRuntime(
                 rootAuthorizer.authorize(instId, runId, callerUid, cmd)
             },
             batteryProvider = { instId ->
-                val profile = controller.observe(instId).value.environmentProfile
-                if (profile.mirrorHostBattery) {
-                    batterySource.readLiveSnapshot()
-                } else {
-                    val lvl = profile.customBatteryLevel.coerceIn(1, 100)
-                    BatterySnapshot(
-                        acOnline = profile.customBatteryCharging,
-                        usbOnline = false,
-                        wirelessOnline = false,
-                        status = if (profile.customBatteryCharging) 2 else 3,
-                        health = 2,
-                        present = true,
-                        level = lvl,
-                        voltageMv = 3700 + lvl * 5,
-                        temperatureTenthsC = 305,
-                        chargeCounterUah = lvl * 48_000,
-                        currentNowUa = if (profile.customBatteryCharging) 1_200_000 else -220_000,
-                        technology = "Li-poly",
-                    )
+                @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+                controller.observe(instId).map { it.environmentProfile }.distinctUntilChanged().flatMapLatest { profile ->
+                    if (profile.mirrorHostBattery) {
+                        batterySource.snapshots()
+                    } else {
+                        val lvl = profile.customBatteryLevel.coerceIn(1, 100)
+                        flowOf(BatterySnapshot(
+                            acOnline = profile.customBatteryCharging,
+                            usbOnline = false,
+                            wirelessOnline = false,
+                            status = if (profile.customBatteryCharging) 2 else 3,
+                            health = 2,
+                            present = true,
+                            level = lvl,
+                            voltageMv = 3700 + lvl * 5,
+                            temperatureTenthsC = 305,
+                            chargeCounterUah = lvl * 48_000,
+                            currentNowUa = if (profile.customBatteryCharging) 1_200_000 else -220_000,
+                            technology = "Li-poly",
+                        ))
+                    }
                 }
             },
             vibratorHandler = { instId, action, durationMs, amplitude, effectId ->
@@ -661,15 +673,18 @@ class OpenDroidRuntime(
     fun resolveEnvironment(profile: DeviceEnvironmentProfile): ResolvedDeviceEnvironment =
         hostProfileReader.resolveFor(profile)
 
+    val hardwareMetricEvents get() = hardwareBroker.metricEvents
+
     fun hostSensorCount(): Int = hostProfileReader.enumerateHostSensors().size
 
     fun createDisplaySession(): DisplaySession {
-        val binding = WayondroidDisplayBinding()
+        val binding = WayondroidDisplayBinding(completions)
         return object : DisplaySession {
             override suspend fun awaitOpen(bufferPath: String, refreshHz: Int) = binding.awaitOpen(bufferPath, refreshHz)
             override suspend fun awaitFirstDraw() = binding.awaitFirstDraw()
             override fun attachSurface(surface: Surface) = binding.attachSurface(surface)
             override fun detachSurface() = binding.detachSurface()
+            override fun onNextFrame(callback: Runnable) = binding.onNextFrame(callback)
             override fun pollStats(): DisplayStats = binding.pollStats()
             override fun close() = binding.close()
         }

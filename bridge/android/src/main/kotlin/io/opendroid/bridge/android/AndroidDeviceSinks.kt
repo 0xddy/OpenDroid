@@ -1,5 +1,6 @@
 package io.opendroid.bridge.android
 
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -9,17 +10,31 @@ import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import io.opendroid.engine.api.BatterySnapshot
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 /**
  * Host BatteryManager mirror supplying real battery percentage, charging state, voltage,
  * temperature, and technology to guest AIDL IHealth/default HAL.
  */
 class AndroidBatterySource(private val context: Context) {
-    fun readLiveSnapshot(): BatterySnapshot {
-        val intent = runCatching {
-            context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-        }.getOrNull() ?: return BatterySnapshot()
+    fun snapshots(): Flow<BatterySnapshot> = callbackFlow {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                if (intent?.action == Intent.ACTION_BATTERY_CHANGED) trySend(intent)
+            }
+        }
+        // ACTION_BATTERY_CHANGED is a protected sticky system broadcast.
+        // Registration also delivers the current snapshot.
+        context.registerReceiver(receiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        awaitClose { context.unregisterReceiver(receiver) }
+    }.conflate().map(::snapshot).distinctUntilChanged()
 
+    private fun snapshot(intent: Intent): BatterySnapshot {
         val rawLevel = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, 82)
         val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1)
         val pct = ((rawLevel * 100) / scale).coerceIn(1, 100)

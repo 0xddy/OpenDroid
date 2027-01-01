@@ -19,17 +19,27 @@ internal class GuestResponsiveness {
         private set
 
     @Synchronized
-    fun displayChanged(owner: Any, visible: Boolean) {
-        if (!visible && display !== owner) return
+    fun displayChanged(owner: Any, visible: Boolean): Boolean {
+        if (!visible && display !== owner) return false
         display = if (visible) owner else null
         clearInput()
+        return true
     }
 
     @Synchronized
-    fun input(frame: Long, nowMs: Long) {
-        if (display == null || pendingSinceMs != null) return
+    fun currentDisplay(): DisplaySession? = display as? DisplaySession
+
+    @Synchronized
+    fun input(frame: Long, nowMs: Long): Boolean {
+        if (display == null || pendingSinceMs != null) return false
         pendingSinceMs = nowMs
         inputFrame = frame
+        return true
+    }
+
+    @Synchronized
+    fun responded(owner: Any, since: Long) {
+        if (display === owner && pendingSinceMs == since) clearInput()
     }
 
     /** Report one transition per unanswered input, not one incident per poll. */
@@ -59,7 +69,7 @@ internal class GuestResponsiveness {
         probeFailed = false
     }
 
-    // A manual check can overlap the periodic poll. Late replies from a
+    // A manual check can overlap the health heartbeat. Late replies from a
     // paused run must not complete a subsequent probe after resume.
     @Synchronized
     fun beginProbe(): Any? {

@@ -415,7 +415,7 @@ void sensors_worker_loop() {
                 g_st.wake.wait(-1, 400);
                 continue;
             }
-            int s = hw_connect_loopback(desc.port, 5, 3);
+            int s = g_st.wake.connect_loopback(desc.port);
             if (s < 0) {
                 g_st.wake.wait(-1, 400);
                 continue;
@@ -427,13 +427,13 @@ void sensors_worker_loop() {
                 open_msg, sizeof(open_msg),
                 "{\"version\":1,\"type\":\"OPEN\",\"runId\":\"%s\",\"channel\":\"MOTION_SENSORS\",\"requestedRateHz\":%d}\n",
                 desc.run_id, rate_hz);
-            if (n <= 0 || static_cast<size_t>(n) >= sizeof(open_msg) || !hw_write_all(s, open_msg, static_cast<size_t>(n))) {
+            if (n <= 0 || static_cast<size_t>(n) >= sizeof(open_msg) || !g_st.wake.send_request(s, open_msg, static_cast<size_t>(n))) {
                 close(s);
                 g_st.wake.wait(-1, 400);
                 continue;
             }
             char ack[2048];
-            ssize_t an = hw_read_line(s, ack, sizeof(ack));
+            ssize_t an = g_st.wake.read_reply(s, ack, sizeof(ack));
             bool ok = false;
             char sess[128] = {0};
             if (an <= 0 || !hw_json_extract_bool(ack, "ok", &ok) || !ok ||
@@ -479,6 +479,7 @@ void sensors_worker_loop() {
 
         char chunk[2048];
         ssize_t r = recv(fd, chunk, sizeof(chunk), 0);
+        if (r < 0 && (errno == EINTR || errno == EAGAIN)) continue;
         if (r <= 0) {
             close(fd);
             fd = -1;

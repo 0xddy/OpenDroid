@@ -88,6 +88,8 @@ class CameraHardwareBroker(
     private val source: HostCameraSource = NoOpHostCameraSource,
     private val scope: CoroutineScope = CoroutineScope(Dispatchers.IO + SupervisorJob()),
 ) : HardwareBroker {
+    var onMetricsChanged: () -> Unit = {}
+
 
     private data class ActiveCameraSession(
         val sessionId: String,
@@ -374,13 +376,16 @@ class CameraHardwareBroker(
         val current = activeSession
         if (!acceptingFrames || current == null || current.sessionId != sessionId || current.lens.cameraId != expectedCameraId) {
             staleDroppedCount.incrementAndGet()
+            onMetricsChanged()
             return
         }
         previewGeneration.update { it + 1 }
         if (frameFlow.tryEmit(RoutedCameraFrame(runId, sessionId, frame))) {
             deliveredCount.incrementAndGet()
+            onMetricsChanged()
         } else {
             droppedCount.incrementAndGet()
+            onMetricsChanged()
         }
     }
 

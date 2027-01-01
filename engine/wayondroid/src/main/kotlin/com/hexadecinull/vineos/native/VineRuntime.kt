@@ -29,6 +29,8 @@ internal object VineRuntime {
 
     external fun onDisplayFrames(handle: Long, available: Runnable, submitted: Runnable)
 
+    external fun onNextFrame(handle: Long, task: Runnable): Boolean
+
     external fun closeDisplay(handle: Long)
 
     external fun attachSurface(handle: Long, surface: Surface?)

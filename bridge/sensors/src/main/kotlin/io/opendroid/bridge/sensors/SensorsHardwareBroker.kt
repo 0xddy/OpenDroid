@@ -58,6 +58,8 @@ class SensorsHardwareBroker(
     private val source: HostMotionSensorSource = NoOpHostMotionSensorSource,
     private val scope: CoroutineScope = CoroutineScope(Dispatchers.Default + SupervisorJob()),
 ) : HardwareBroker {
+    var onMetricsChanged: () -> Unit = {}
+
 
     private data class ActiveSession(
         val sessionId: String,
@@ -224,15 +226,18 @@ class SensorsHardwareBroker(
     private fun onRawSample(generation: Long, targetQueue: Channel<MotionSample>, sample: MotionSample) {
         if (!acceptingSamples || acquisitionGen.get() != generation || sessions.isEmpty()) {
             staleDroppedCount.incrementAndGet()
+            onMetricsChanged()
             return
         }
         if (queuedApprox.incrementAndGet() > QUEUE_CAPACITY) {
             queuedApprox.decrementAndGet()
             droppedCount.incrementAndGet()
+            onMetricsChanged()
         }
         if (!targetQueue.trySend(sample).isSuccess) {
             queuedApprox.decrementAndGet()
             droppedCount.incrementAndGet()
+            onMetricsChanged()
         }
     }
 
@@ -243,11 +248,13 @@ class SensorsHardwareBroker(
                 queuedApprox.updateAndGet { if (it > 0) it - 1 else 0 }
                 if (!acceptingSamples || acquisitionGen.get() != generation || activeRunId != runId) {
                     staleDroppedCount.incrementAndGet()
+                    onMetricsChanged()
                     continue
                 }
                 val activeList = sessions.values.filter { it.runId == runId }
                 if (activeList.isEmpty()) {
                     staleDroppedCount.incrementAndGet()
+                    onMetricsChanged()
                     continue
                 }
                 val seq = sampleSeq.incrementAndGet()
@@ -257,10 +264,12 @@ class SensorsHardwareBroker(
                         anyEmitted = true
                     } else {
                         droppedCount.incrementAndGet()
+                        onMetricsChanged()
                     }
                 }
                 if (anyEmitted) {
                     deliveredCount.incrementAndGet()
+                    onMetricsChanged()
                 }
             }
         }

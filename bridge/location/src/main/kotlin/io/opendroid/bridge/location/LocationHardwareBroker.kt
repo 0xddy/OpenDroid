@@ -81,6 +81,8 @@ class LocationHardwareBroker(
     private val guestSink: LocationGuestSink = NoOpLocationGuestSink,
     private val scope: CoroutineScope = CoroutineScope(Dispatchers.Default + SupervisorJob()),
 ) : HardwareBroker {
+    var onMetricsChanged: () -> Unit = {}
+
 
     private data class ActiveSession(
         val sessionId: String,
@@ -275,6 +277,7 @@ class LocationHardwareBroker(
     private fun onRawHostLocation(generation: Long, targetQueue: Channel<LocationSample>, sample: LocationSample) {
         if (!acceptingSamples || acquisitionGen.get() != generation || sessions.isEmpty()) {
             staleDroppedCount.incrementAndGet()
+            onMetricsChanged()
             return
         }
         val enforced = if (source.isCoarseOnlyPermission() && !sample.isCoarseOnly) {
@@ -284,6 +287,7 @@ class LocationHardwareBroker(
         }
         if (!targetQueue.trySend(enforced).isSuccess) {
             droppedCount.incrementAndGet()
+            onMetricsChanged()
         }
     }
 
@@ -298,11 +302,13 @@ class LocationHardwareBroker(
             for (sample in localQueue) {
                 if (!acceptingSamples || acquisitionGen.get() != generation || activeRunId != runId) {
                     staleDroppedCount.incrementAndGet()
+                    onMetricsChanged()
                     continue
                 }
                 val activeList = sessions.values.filter { it.runId == runId }
                 if (activeList.isEmpty()) {
                     staleDroppedCount.incrementAndGet()
+                    onMetricsChanged()
                     continue
                 }
                 val sinkResult = runCatching {
@@ -310,12 +316,14 @@ class LocationHardwareBroker(
                 }.getOrElse { Result.failure(it) }
                 if (sinkResult.isFailure) {
                     droppedCount.incrementAndGet()
+                    onMetricsChanged()
                     lastErrorCode = EngineErrorCode.UNKNOWN
                     statusMessage = sinkResult.exceptionOrNull()?.message ?: "向容器注入定位失败"
                     continue
                 }
                 val seq = sampleSeq.incrementAndGet()
                 deliveredCount.incrementAndGet()
+                onMetricsChanged()
                 lastErrorCode = null
                 statusMessage = if (sample.isCoarseOnly) {
                     "定位共享中（仅大致位置，精度约 ${sample.accuracyMeters.toInt()} m）"

@@ -2,7 +2,7 @@
  * Standard Android AIDL IHealth/default v1 HAL service (live host BatteryManager mirror).
  *
  * Replaces Waydroid's static 85%/AC-charging stub with live host battery state (or user custom
- * battery profile) queried over loopback BridgeWireProtocol v1 (TYPE_BATTERY_GET -> TYPE_BATTERY).
+ * battery profile) pushed over loopback BridgeWireProtocol v1 (TYPE_BATTERY_GET -> TYPE_BATTERY).
  */
 #include "../../common/aidl_util.h"
 #include "../../common/bridge_client.h"
@@ -162,23 +162,10 @@ void notify_callbacks(const BatteryData& snapshot) {
     }
 }
 
-bool refresh_from_host(BatteryData& out_snap) {
-    hw_bridge_desc_t desc;
-    if (!hw_read_bridge_descriptor(&desc)) return false;
-    int fd = hw_connect_loopback(desc.port, 3, 2);
-    if (fd < 0) return false;
-
-    char req[256];
-    int n = snprintf(req, sizeof(req), "{\"version\":1,\"type\":\"BATTERY_GET\",\"runId\":\"%s\"}\n", desc.run_id);
-    if (n <= 0 || static_cast<size_t>(n) >= sizeof(req) || !hw_write_all(fd, req, static_cast<size_t>(n))) {
-        close(fd);
-        return false;
-    }
-    char resp[2048];
-    ssize_t rn = hw_read_line(fd, resp, sizeof(resp));
-    close(fd);
-    if (rn <= 0) return false;
-
+bool apply_snapshot(const char* resp, const char* run_id) {
+    char type[32]{}, run[128]{};
+    if (!hw_json_extract_string(resp, "type", type, sizeof(type)) || strcmp(type, "BATTERY") ||
+        !hw_json_extract_string(resp, "runId", run, sizeof(run)) || strcmp(run_id, run)) return false;
     BatteryData next;
     bool bval = false;
     int64_t ival = 0;
@@ -200,18 +187,51 @@ bool refresh_from_host(BatteryData& out_snap) {
         std::lock_guard<std::mutex> lock(g_health.mu);
         g_health.info = next;
     }
-    out_snap = next;
+    notify_callbacks(next);
     return true;
 }
 
+BatteryData snapshot() {
+    std::lock_guard<std::mutex> lock(g_health.mu);
+    return g_health.info;
+}
+
 void health_worker_loop() {
+    auto& wake = g_health.wake;
+    int fd = -1;
+    hw_bridge_desc_t desc{};
     while (g_health.alive.load()) {
-        BatteryData snap;
-        if (refresh_from_host(snap)) {
-            notify_callbacks(snap);
+        if (fd < 0) {
+            if (hw_read_bridge_descriptor(&desc)) fd = wake.connect_loopback(desc.port);
+            if (fd >= 0) {
+                char req[256];
+                int n = snprintf(req, sizeof(req), "{\"version\":1,\"type\":\"BATTERY_GET\","
+                                 "\"runId\":\"%s\",\"params\":{\"subscribe\":\"1\"}}\n", desc.run_id);
+                if (n <= 0 || static_cast<size_t>(n) >= sizeof(req) || !wake.send_request(fd, req, n)) {
+                    close(fd);
+                    fd = -1;
+                }
+            }
+            if (fd < 0) {
+                wake.wait(-1, 1000);
+                continue;
+            }
+        } else {
+            int ready = wake.wait(fd);
+            if (ready == 0) {
+                if (g_health.alive.load()) notify_callbacks(snapshot());
+                continue;
+            }
+            if (ready < 0 && errno == EINTR) continue;
         }
-        g_health.wake.wait(-1, 10000);
+        char response[2048];
+        if (wake.read_reply(fd, response, sizeof(response)) <= 0 || !apply_snapshot(response, desc.run_id)) {
+            close(fd);
+            fd = -1;
+            wake.wait(-1, 1000);
+        }
     }
+    if (fd >= 0) close(fd);
 }
 
 void* health_on_create(void* a) { return a; }
@@ -227,7 +247,6 @@ binder_status_t health_on_transact(AIBinder*, transaction_code_t code, const APa
         case TX_REGISTER_CALLBACK: {
             AIBinder* cb = nullptr;
             if (AParcel_readStrongBinder(in, &cb) == STATUS_OK && cb) {
-                BatteryData snap;
                 {
                     std::lock_guard<std::mutex> lock(g_health.mu);
                     const bool exists = std::find(g_health.callbacks.begin(), g_health.callbacks.end(), cb) != g_health.callbacks.end();
@@ -236,12 +255,8 @@ binder_status_t health_on_transact(AIBinder*, transaction_code_t code, const APa
                     } else {
                         g_health.callbacks.push_back(cb);
                     }
-                    snap = g_health.info;
                 }
-                std::thread([snap]() mutable {
-                    (void)refresh_from_host(snap);
-                    notify_callbacks(snap);
-                }).detach();
+                g_health.wake.notify();
             }
             return hal::aidl::write_ok(out);
         }
@@ -262,12 +277,7 @@ binder_status_t health_on_transact(AIBinder*, transaction_code_t code, const APa
             return hal::aidl::write_ok(out);
         }
         case TX_UPDATE: {
-            BatteryData snap;
-            if (!refresh_from_host(snap)) {
-                std::lock_guard<std::mutex> lock(g_health.mu);
-                snap = g_health.info;
-            }
-            notify_callbacks(snap);
+            g_health.wake.notify();
             return hal::aidl::write_ok(out);
         }
         case TX_GET_CHARGE_COUNTER: {
@@ -301,11 +311,7 @@ binder_status_t health_on_transact(AIBinder*, transaction_code_t code, const APa
             return st == STATUS_OK ? AParcel_writeInt32(out, 0) : st;
         }
         case TX_GET_HEALTH_INFO: {
-            BatteryData snap;
-            if (!refresh_from_host(snap)) {
-                std::lock_guard<std::mutex> lock(g_health.mu);
-                snap = g_health.info;
-            }
+            const auto snap = snapshot();
             binder_status_t st = hal::aidl::write_ok(out);
             return st == STATUS_OK ? write_health_info_parcel(out, snap) : st;
         }

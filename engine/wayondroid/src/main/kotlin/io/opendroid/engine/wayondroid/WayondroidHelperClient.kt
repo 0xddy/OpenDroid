@@ -1,9 +1,9 @@
 package io.opendroid.engine.wayondroid
 
+import io.opendroid.engine.api.CompletionRuntime
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -33,6 +33,7 @@ internal sealed interface HelperConnectionState {
 
 internal class WayondroidHelperClient(
     private val scope: CoroutineScope,
+    private val completions: CompletionRuntime = CompletionRuntime(scope),
     private val spawn: () -> Process,
 ) {
     /**
@@ -42,22 +43,28 @@ internal class WayondroidHelperClient(
     private data class Outbound(val id: String?, var line: String, val moveFor: String?)
 
     private class ConnectionSession(val process: Process) {
-        val pending = ConcurrentHashMap<String, CompletableDeferred<HelperReply>>()
+        val pending = ConcurrentHashMap<String, CompletionRuntime.Request<HelperReply>>()
         private val queue = ArrayDeque<Outbound>()
         val writable = Channel<Unit>(Channel.CONFLATED)
+        val exited = CompletableDeferred<Unit>()
         private var closed = false
         val stderrTail = ArrayDeque<String>()
         var jobs: List<Job> = emptyList()
 
         // Only adjacent moves for the same guest may replace each other.
         // A key, pointer transition or request is always an ordering barrier.
-        fun enqueue(line: String, id: String? = null, moveFor: String? = null): Boolean = synchronized(queue) {
+        fun enqueue(
+            line: String,
+            id: String? = null,
+            moveFor: String? = null,
+            control: Boolean = false,
+        ): Boolean = synchronized(queue) {
             if (closed) return false
             if (moveFor != null && queue.lastOrNull()?.moveFor == moveFor) {
                 queue.last().line = line
                 return true
             }
-            if (queue.size >= MAX_BACKLOG && (id != null || moveFor != null)) return false
+            if (queue.size >= MAX_BACKLOG && !control && (id != null || moveFor != null)) return false
             if (queue.size >= MAX_BACKLOG + CONTROL_RESERVE) {
                 val index = queue.indexOfFirst { it.moveFor != null }
                 if (index < 0) return false
@@ -103,7 +110,6 @@ internal class WayondroidHelperClient(
     }
 
     private val connectLock = Mutex()
-    private val nextId = AtomicLong(1L)
     private val eventFlow = MutableSharedFlow<HelperEvent>(extraBufferCapacity = 256)
     private val stateFlow = MutableStateFlow<HelperConnectionState>(HelperConnectionState.Idle)
 
@@ -126,8 +132,13 @@ internal class WayondroidHelperClient(
         teardownActiveLocked("重新建立连接")
         stateFlow.value = HelperConnectionState.Starting
 
+        var starting: Process? = null
         val proc = try {
-            spawn()
+            withContext(Dispatchers.IO) { spawn().also { starting = it } }
+        } catch (e: CancellationException) {
+            starting?.destroy()
+            stateFlow.value = HelperConnectionState.Idle
+            throw e
         } catch (e: IOException) {
             return@withLock failLocked("无法启动 Wayondroid 免 Root 进程：${e.message}")
         } catch (e: SecurityException) {
@@ -191,9 +202,7 @@ internal class WayondroidHelperClient(
         if (session != null && stateFlow.value is HelperConnectionState.Ready && session.process.isAlive) {
             rawRequest(session, "quit", emptyList(), 8_000L)
         }
-        if (session != null) withContext(Dispatchers.IO) {
-            session.process.waitFor(12, TimeUnit.SECONDS)
-        }
+        if (session != null) withTimeoutOrNull(12_000L) { session.exited.await() }
         connectLock.withLock {
             teardownActiveLocked("免 Root 引擎已关闭")
             stateFlow.value = HelperConnectionState.Idle
@@ -206,23 +215,27 @@ internal class WayondroidHelperClient(
         args: List<String>,
         timeoutMs: Long,
     ): HelperReply {
-        val id = nextId.getAndIncrement().toString()
-        val deferred = CompletableDeferred<HelperReply>()
-        session.pending[id] = deferred
-        var submitted = false
-        try {
-            submitted = session.enqueue(WayondroidHelperProtocol.encodeRequest(id, command, args), id)
-            if (!submitted) return HelperReply(false, "免 Root 引擎连接已关闭或请求队列已满")
-            return withTimeoutOrNull(timeoutMs) { deferred.await() }
-                ?: HelperReply(false, "免 Root 引擎命令超时（$command）", timedOut = true)
-        } finally {
-            if (session.pending.remove(id, deferred) && submitted && command in CANCELLABLE) {
-                session.enqueue(WayondroidHelperProtocol.encodeRequest("-", "cancel", listOf(id)))
+        val lane = if (command in CANCELLABLE) CompletionRuntime.Lane.DATA else CompletionRuntime.Lane.CONTROL
+        return withTimeoutOrNull(timeoutMs) {
+            completions.submit<HelperReply>(lane) { request ->
+                val id = request.id.toString()
+                val line = WayondroidHelperProtocol.encodeRequest(id, command, args)
+                session.pending[id] = request
+                if (!session.enqueue(line, id, control = lane == CompletionRuntime.Lane.CONTROL)) {
+                    session.pending.remove(id, request)
+                    request.complete(HelperReply(false, "免 Root 引擎连接已关闭或请求队列已满"))
+                } else {
+                    request.onCancel {
+                        if (session.pending.remove(id, request) && command in CANCELLABLE) {
+                            session.enqueue(WayondroidHelperProtocol.encodeRequest("-", "cancel", listOf(id)))
+                        }
+                    }
+                }
             }
-        }
+        } ?: HelperReply(false, "免 Root 引擎命令超时（$command）", timedOut = true)
     }
 
-    private fun readLoop(session: ConnectionSession, readyGate: CompletableDeferred<Unit>) {
+    private suspend fun readLoop(session: ConnectionSession, readyGate: CompletableDeferred<Unit>) {
         try {
             session.process.inputStream.bufferedReader().useLines { lines ->
                 for (line in lines) {
@@ -232,7 +245,7 @@ internal class WayondroidHelperClient(
                             if (msg.event.name == "ready") {
                                 readyGate.complete(Unit)
                             } else if (activeSession === session) {
-                                eventFlow.tryEmit(msg.event)
+                                eventFlow.emit(msg.event)
                             }
                         }
                         null -> Unit
@@ -243,11 +256,12 @@ internal class WayondroidHelperClient(
             // Handled as process exit below
         }
 
+        session.exited.complete(Unit)
         val reason = failureText(session)
         readyGate.completeExceptionally(IOException(reason))
         session.finish(reason)
         if (activeSession === session && stateFlow.value is HelperConnectionState.Ready) {
-            eventFlow.tryEmit(HelperEvent("helper_exit", listOf(reason)))
+            eventFlow.emit(HelperEvent("helper_exit", listOf(reason)))
             stateFlow.value = HelperConnectionState.Failed(reason)
         }
     }
@@ -283,10 +297,7 @@ internal class WayondroidHelperClient(
 
     private fun failureText(session: ConnectionSession): String {
         val proc = session.process
-        val exitCode = runCatching {
-            proc.waitFor(1, TimeUnit.SECONDS)
-            if (proc.isAlive) null else proc.exitValue()
-        }.getOrNull()
+        val exitCode = runCatching { proc.exitValue() }.getOrNull()
         val tail = synchronized(session.stderrTail) { session.stderrTail.takeLast(4).joinToString(" ").trim() }
         return when {
             exitCode == 137 -> "免 Root 引擎异常退出（exit=137）" + if (tail.isEmpty()) "" else " $tail"

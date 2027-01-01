@@ -50,6 +50,8 @@ class AudioHardwareBroker(
     private val permissions: PermissionPolicyManager,
     private val micSource: HostMicrophoneSource = NoOpHostMicrophoneSource,
 ) : HardwareBroker {
+    var onMetricsChanged: () -> Unit = {}
+
 
     private data class ActiveMicSession(
         val sessionId: String,
@@ -153,11 +155,13 @@ class AudioHardwareBroker(
                     onSamplesRead = { frames, _ ->
                         if (acceptingAudio && acquisitionGen.get() == gen && sessions.isNotEmpty()) {
                             framesRead.addAndGet(frames.toLong())
+                            onMetricsChanged()
                             if (micSource.isMicrophoneMuted()) {
                                 statusMessage = "麦克风已被系统静音（未采集真实语音）"
                             }
                         } else {
                             staleDropped.incrementAndGet()
+                            onMetricsChanged()
                         }
                     },
                     onError = { code, msg ->

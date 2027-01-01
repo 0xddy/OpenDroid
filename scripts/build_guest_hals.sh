@@ -66,7 +66,7 @@ echo "[guest-hals] SDK=$SDK NDK=$NDK_DIR"
 echo "[guest-hals] Building opendroid-su (R04)..."
 "$BIN/aarch64-linux-android29-clang" \
     -O2 -Wall -Wextra -fPIE -pie -Wl,-z,max-page-size=16384 \
-    -I"$ROOT_DIR/guest/common" \
+    -I"$ROOT_DIR/guest/common" -I"$ROOT_DIR/third_party/wayondroid/app/src/main/cpp/utils" \
     -o "$OUT_DIR/opendroid-su" \
     "$ROOT_DIR/guest/su/opendroid_su.c"
 "$BIN/llvm-strip" "$OUT_DIR/opendroid-su"
@@ -79,7 +79,7 @@ echo "[guest-hals] Building opendroid-su (R04)..."
 echo "[guest-hals] Building android.hardware.sensors-service.multihal (R06 all sensors)..."
 "$BIN/aarch64-linux-android33-clang++" \
     -std=c++17 -O2 -Wall -Wextra -fPIE -pie -static-libstdc++ -Wl,-z,max-page-size=16384 \
-    -I"$ROOT_DIR/guest/common" \
+    -I"$ROOT_DIR/guest/common" -I"$ROOT_DIR/third_party/wayondroid/app/src/main/cpp/utils" \
     -o "$OUT_DIR/android.hardware.sensors-service.multihal" \
     "$ROOT_DIR/guest/hals/sensors/opendroid_sensors.cpp" \
     -lbinder_ndk -ldl -llog -pthread
@@ -89,7 +89,7 @@ echo "[guest-hals] Building android.hardware.sensors-service.multihal (R06 all s
 echo "[guest-hals] Building android.hardware.gnss-service (R05 AIDL GNSS)..."
 "$BIN/aarch64-linux-android33-clang++" \
     -std=c++17 -O2 -Wall -Wextra -fPIE -pie -static-libstdc++ -Wl,-z,max-page-size=16384 \
-    -I"$ROOT_DIR/guest/common" \
+    -I"$ROOT_DIR/guest/common" -I"$ROOT_DIR/third_party/wayondroid/app/src/main/cpp/utils" \
     -o "$OUT_DIR/android.hardware.gnss-service" \
     "$ROOT_DIR/guest/hals/gnss/gnss_hal.cpp" \
     -lbinder_ndk -ldl -llog -pthread
@@ -99,7 +99,7 @@ echo "[guest-hals] Building android.hardware.gnss-service (R05 AIDL GNSS)..."
 echo "[guest-hals] Building android.hardware.health-service (Battery/Health HAL)..."
 "$BIN/aarch64-linux-android33-clang++" \
     -std=c++17 -O2 -Wall -Wextra -fPIE -pie -static-libstdc++ -Wl,-z,max-page-size=16384 \
-    -I"$ROOT_DIR/guest/common" \
+    -I"$ROOT_DIR/guest/common" -I"$ROOT_DIR/third_party/wayondroid/app/src/main/cpp/utils" \
     -o "$OUT_DIR/android.hardware.health-service" \
     "$ROOT_DIR/guest/hals/health/health_hal.cpp" \
     -lbinder_ndk -ldl -llog -pthread
@@ -109,7 +109,7 @@ echo "[guest-hals] Building android.hardware.health-service (Battery/Health HAL)
 echo "[guest-hals] Building android.hardware.vibrator-service (Vibrator HAL)..."
 "$BIN/aarch64-linux-android33-clang++" \
     -std=c++17 -O2 -Wall -Wextra -fPIE -pie -static-libstdc++ -Wl,-z,max-page-size=16384 \
-    -I"$ROOT_DIR/guest/common" \
+    -I"$ROOT_DIR/guest/common" -I"$ROOT_DIR/third_party/wayondroid/app/src/main/cpp/utils" \
     -o "$OUT_DIR/android.hardware.vibrator-service" \
     "$ROOT_DIR/guest/hals/vibrator/vibrator_hal.cpp" \
     -lbinder_ndk -ldl -llog -pthread

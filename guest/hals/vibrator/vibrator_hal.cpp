@@ -5,7 +5,7 @@
  * predefined haptic effects to the host device over loopback BridgeWireProtocol v1.
  */
 #include "../../common/aidl_util.h"
-#include "../../common/bridge_client.h"
+#include "vibrator_queue.h"
 
 #include <android/log.h>
 
@@ -52,28 +52,11 @@ binder_status_t noop_transact(AIBinder*, transaction_code_t, const AParcel*, APa
     return STATUS_UNKNOWN_TRANSACTION;
 }
 
-void send_vibrator_cmd(const char* action, int32_t duration_ms, int32_t amplitude_255, int32_t effect_id) {
-    hw_bridge_desc_t desc;
-    if (!hw_read_bridge_descriptor(&desc)) return;
-    int fd = hw_connect_loopback(desc.port, 2, 2);
-    if (fd < 0) return;
+VibratorQueue* commands;
 
-    char req[512];
-    int n = snprintf(
-        req, sizeof(req),
-        "{\"version\":1,\"type\":\"VIBRATOR\",\"runId\":\"%s\","
-        "\"params\":{\"action\":\"%s\",\"durationMs\":\"%d\",\"amplitude\":\"%d\",\"effect\":\"%d\"}}\n",
-        desc.run_id, action, duration_ms, amplitude_255, effect_id);
-    if (n > 0 && static_cast<size_t>(n) < sizeof(req)) {
-        (void)hw_write_all(fd, req, static_cast<size_t>(n));
-    }
-    close(fd);
-}
-
-void complete_cb_after(AIBinder* cb, int32_t ms) {
-    if (!cb) return;
-    std::thread([cb, ms] {
-        if (ms > 0) usleep(static_cast<useconds_t>(std::min(ms, 10000)) * 1000u);
+bool submit(const char* action, int ms, int amp, int effect, AIBinder* cb) {
+    if (!cb) return commands->submit(action, ms, amp, effect);
+    if (commands->submit(action, ms, amp, effect, [cb] {
         if (g_cb_cls) AIBinder_associateClass(cb, g_cb_cls);
         AParcel* in = nullptr;
         AParcel* out = nullptr;
@@ -82,7 +65,9 @@ void complete_cb_after(AIBinder* cb, int32_t ms) {
             if (out) AParcel_delete(out);
         }
         AIBinder_decStrong(cb);
-    }).detach();
+    })) return true;
+    AIBinder_decStrong(cb);
+    return false;
 }
 
 void* vib_on_create(void* a) { return a; }
@@ -101,7 +86,7 @@ binder_status_t vib_on_transact(AIBinder*, transaction_code_t code, const AParce
             return st == STATUS_OK ? AParcel_writeInt32(out, 1 | 2 | 4) : st;
         }
         case TX_OFF: {
-            std::thread([] { send_vibrator_cmd("off", 0, 0, -1); }).detach();
+            if (!submit("off", 0, 0, -1, nullptr)) return STATUS_WOULD_BLOCK;
             return hal::aidl::write_ok(out);
         }
         case TX_ON: {
@@ -110,8 +95,7 @@ binder_status_t vib_on_transact(AIBinder*, transaction_code_t code, const AParce
             AParcel_readInt32(in, &timeout_ms);
             (void)AParcel_readStrongBinder(in, &cb);
             const int32_t amp = std::max(1, std::min(255, static_cast<int32_t>(g_amplitude.load() * 255.0f)));
-            std::thread([timeout_ms, amp] { send_vibrator_cmd("on", timeout_ms, amp, -1); }).detach();
-            complete_cb_after(cb, timeout_ms);
+            if (!submit("on", timeout_ms, amp, -1, cb)) return STATUS_WOULD_BLOCK;
             return hal::aidl::write_ok(out);
         }
         case TX_PERFORM: {
@@ -123,8 +107,7 @@ binder_status_t vib_on_transact(AIBinder*, transaction_code_t code, const AParce
             (void)AParcel_readStrongBinder(in, &cb);
             const int32_t ms = (effect == 1 /* DOUBLE_CLICK */) ? 45 : (effect == 5 /* HEAVY_CLICK */ ? 35 : 20);
             const int32_t amp = strength >= 2 ? 255 : (strength == 1 ? 180 : 110);
-            std::thread([ms, amp, effect] { send_vibrator_cmd("perform", ms, amp, effect); }).detach();
-            complete_cb_after(cb, ms);
+            if (!submit("perform", ms, amp, effect, cb)) return STATUS_WOULD_BLOCK;
             binder_status_t st = hal::aidl::write_ok(out);
             return st == STATUS_OK ? AParcel_writeInt32(out, ms) : st;
         }
@@ -163,6 +146,8 @@ int main() {
     hal::aidl::start_thread_pool(2);
 
     g_cb_cls = AIBinder_Class_define(kIvibCbDesc, noop_create, noop_destroy, noop_transact);
+    commands = new VibratorQueue();
+    std::thread([] { commands->run(); }).detach();
     AIBinder_Class* cls = AIBinder_Class_define(kIvibDesc, vib_on_create, vib_on_destroy, vib_on_transact);
     if (!cls) return 1;
     AIBinder* binder = AIBinder_new(cls, nullptr);

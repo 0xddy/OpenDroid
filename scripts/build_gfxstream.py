@@ -43,7 +43,10 @@ def build_kumquat(cache, tools, out, work):
     project = work / "gpu/kumquat"
     src = fork / "gpu/kumquat"
     shutil.copytree(src / "src", project / "src")
-    for name in ("Cargo.toml", "Cargo.lock"):
+    header = Path("app/src/main/cpp/utils/completion_port.h")
+    (work / header).parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(fork / header, work / header)
+    for name in ("Cargo.toml", "Cargo.lock", "build.rs"):
         shutil.copyfile(src / name, project / name)
     env = os.environ.copy()
     local = cache / "guest-tools"

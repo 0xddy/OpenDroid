@@ -30,9 +30,9 @@ import io.opendroid.engine.api.CameraLensFacing
 import io.opendroid.engine.api.CameraLensInfo
 import io.opendroid.engine.api.EngineErrorCode
 import java.io.ByteArrayOutputStream
-import java.util.concurrent.CountDownLatch
+import io.opendroid.engine.api.CompletionRuntime
 import java.util.concurrent.Executor
-import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.NonCancellable
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
@@ -46,7 +46,7 @@ import kotlinx.coroutines.withTimeoutOrNull
  * ownership during open/configure, handler-serialized ImageReader teardown, guaranteed Image.close(),
  * and JPEG capture honoring requested quality and rotation orientation.
  */
-class AndroidCamera2Source(private val context: Context) : HostCameraSource {
+class AndroidCamera2Source(private val context: Context, private val completions: CompletionRuntime) : HostCameraSource {
     private data class PendingPhotoRequest(
         val deferred: CompletableDeferred<ByteArray>,
         val quality: Int,
@@ -67,7 +67,7 @@ class AndroidCamera2Source(private val context: Context) : HostCameraSource {
     private var cameraDevice: CameraDevice? = null
     private var captureSession: CameraCaptureSession? = null
     private var imageReader: ImageReader? = null
-    private var closeLatch: CountDownLatch? = null
+    private var closeSignal: CompletableDeferred<Unit>? = null
 
     override fun hasCameraPermission(): Boolean =
         ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
@@ -138,7 +138,7 @@ class AndroidCamera2Source(private val context: Context) : HostCameraSource {
         val ht = HandlerThread("opendroid-camera2").apply { start() }
         val h = Handler(ht.looper)
         val openDeferred = CompletableDeferred<Result<CameraDevice>>()
-        val closedLatch = CountDownLatch(1)
+        val closedSignal = CompletableDeferred<Unit>()
         val attemptAborted = AtomicBoolean(false)
 
         var localDevice: CameraDevice? = null
@@ -186,7 +186,7 @@ class AndroidCamera2Source(private val context: Context) : HostCameraSource {
                         }
 
                         override fun onClosed(camera: CameraDevice) {
-                            closedLatch.countDown()
+                            closedSignal.complete(Unit)
                         }
                     },
                     h,
@@ -295,26 +295,29 @@ class AndroidCamera2Source(private val context: Context) : HostCameraSource {
                 imageReader = reader
                 handlerThread = ht
                 handler = h
-                closeLatch = closedLatch
+                closeSignal = closedSignal
                 committed = true
             }
             Result.success(lens)
         } catch (e: Exception) {
             Result.failure(e)
         } finally {
-            if (!committed) {
+            if (!committed) withContext(NonCancellable) {
                 attemptAborted.set(true)
                 generation.incrementAndGet()
                 pendingCapture.getAndSet(null)?.deferred?.cancel()
                 runCatching { localSession?.stopRepeating() }
                 runCatching { localSession?.close() }
                 runCatching { localDevice?.close() }
-                closeImageReaderSafely(localReader, h, ht, timeoutMs = 500L)
-                latestPreview.set(null)
-                if (localDevice != null && Thread.currentThread() !== ht) {
-                    runCatching { closedLatch.await(1000L, TimeUnit.MILLISECONDS) }
+                try {
+                    closeImageReaderSafely(localReader, h, ht, timeoutMs = 500L)
+                    latestPreview.set(null)
+                    if (localDevice != null && Thread.currentThread() !== ht) {
+                        withTimeoutOrNull(1000L) { completions.awaitSignal(closedSignal) }
+                    }
+                } finally {
+                    runCatching { ht.quitSafely() }
                 }
-                runCatching { ht.quitSafely() }
             }
         }
     }
@@ -336,7 +339,7 @@ class AndroidCamera2Source(private val context: Context) : HostCameraSource {
         return bytes ?: Result.failure(IllegalStateException("拍照等待预览帧超时"))
     }
 
-    override suspend fun closeLens(timeoutMs: Long): Result<Long> = withContext(Dispatchers.IO) {
+    override suspend fun closeLens(timeoutMs: Long): Result<Long> = withContext(Dispatchers.IO + NonCancellable) {
         val startNs = System.nanoTime()
         // Invalidate active capture generation first so queued/in-flight callbacks immediately stop publishing.
         generation.incrementAndGet()
@@ -347,20 +350,20 @@ class AndroidCamera2Source(private val context: Context) : HostCameraSource {
         val rdr: ImageReader?
         val h: Handler?
         val ht: HandlerThread?
-        val latch: CountDownLatch?
+        val signal: CompletableDeferred<Unit>?
         synchronized(lock) {
             dev = cameraDevice
             sess = captureSession
             rdr = imageReader
             h = handler
             ht = handlerThread
-            latch = closeLatch
+            signal = closeSignal
             cameraDevice = null
             captureSession = null
             imageReader = null
             handlerThread = null
             handler = null
-            closeLatch = null
+            closeSignal = null
         }
 
         runCatching { sess?.stopRepeating() }
@@ -368,15 +371,18 @@ class AndroidCamera2Source(private val context: Context) : HostCameraSource {
         runCatching { dev?.close() }
         // Serialize ImageReader listener detachment & close on the camera handler thread so an
         // in-progress onImageAvailable callback finishes accessing Image planes before close().
-        closeImageReaderSafely(rdr, h, ht, timeoutMs = minOf(timeoutMs, 500L))
-        latestPreview.set(null)
+        val closedInTime = try {
+            closeImageReaderSafely(rdr, h, ht, timeoutMs = minOf(timeoutMs, 500L))
+            latestPreview.set(null)
 
-        val closedInTime = if (dev != null && latch != null && Thread.currentThread() !== ht) {
-            runCatching { latch.await(timeoutMs, TimeUnit.MILLISECONDS) }.getOrDefault(false)
-        } else {
-            true
+            if (dev != null && signal != null && Thread.currentThread() !== ht) {
+                withTimeoutOrNull(timeoutMs) { completions.awaitSignal(signal); true } ?: false
+            } else {
+                true
+            }
+        } finally {
+            runCatching { ht?.quitSafely() }
         }
-        runCatching { ht?.quitSafely() }
         val elapsedMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(0L)
         if (closedInTime) {
             Result.success(elapsedMs)
@@ -385,7 +391,7 @@ class AndroidCamera2Source(private val context: Context) : HostCameraSource {
         }
     }
 
-    private fun closeImageReaderSafely(
+    private suspend fun closeImageReaderSafely(
         reader: ImageReader?,
         h: Handler?,
         ht: HandlerThread?,
@@ -393,19 +399,20 @@ class AndroidCamera2Source(private val context: Context) : HostCameraSource {
     ) {
         if (reader == null) return
         if (h != null && ht != null && ht.isAlive && Thread.currentThread() !== ht) {
-            val done = CountDownLatch(1)
+            val done = CompletableDeferred<Unit>()
             val posted = h.post {
                 try {
                     runCatching { reader.setOnImageAvailableListener(null, null) }
                     runCatching { reader.close() }
                 } finally {
-                    done.countDown()
+                    done.complete(Unit)
                 }
             }
             if (posted) {
-                if (runCatching { done.await(timeoutMs, TimeUnit.MILLISECONDS) }.getOrDefault(false)) {
-                    return
-                }
+                // A posted close belongs to the camera handler even after
+                // timeout. Never race it by closing a second time here.
+                withTimeoutOrNull(timeoutMs) { completions.awaitSignal(done) }
+                return
             }
         }
         runCatching { reader.setOnImageAvailableListener(null, null) }

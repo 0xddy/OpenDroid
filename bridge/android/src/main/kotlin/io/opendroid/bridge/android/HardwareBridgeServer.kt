@@ -1,5 +1,6 @@
 package io.opendroid.bridge.android
 
+import io.opendroid.engine.api.CompletionRuntime
 import io.opendroid.engine.api.BatterySnapshot
 import io.opendroid.engine.api.BridgeChannel
 import io.opendroid.engine.api.BridgeDecodeResult
@@ -13,17 +14,12 @@ import io.opendroid.engine.api.OpenRequest
 import io.opendroid.engine.api.OpenResult
 import io.opendroid.engine.api.RunId
 import io.opendroid.engine.api.StopReason
-import java.io.BufferedInputStream
-import java.io.BufferedOutputStream
-import java.io.BufferedWriter
-import java.io.ByteArrayOutputStream
 import java.io.File
-import java.io.InputStream
-import java.io.OutputStream
-import java.io.OutputStreamWriter
 import java.net.InetAddress
-import java.net.ServerSocket
-import java.net.Socket
+import java.net.InetSocketAddress
+import java.net.StandardSocketOptions
+import java.nio.channels.AsynchronousServerSocketChannel
+import java.nio.channels.AsynchronousSocketChannel
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.file.Files
@@ -35,9 +31,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.launch
 
@@ -56,20 +53,24 @@ class HardwareBridgeServer(
     private val broker: CompositeHardwareBroker,
     private val instancesDir: File,
     private val scope: CoroutineScope,
+    private val completions: CompletionRuntime = CompletionRuntime(scope),
     private val rootAuthorizer: (suspend (instanceId: String, runId: String, callerUid: Int, commandPreview: String) -> BridgeRootDecision)? = null,
-    private val batteryProvider: ((instanceId: String) -> BatterySnapshot)? = null,
+    private val batteryProvider: ((instanceId: String) -> Flow<BatterySnapshot>)? = null,
     private val vibratorHandler: ((instanceId: String, action: String, durationMs: Int, amplitude: Int, effectId: Int) -> Unit)? = null,
 ) {
+    private val transport = BridgeTransport(completions)
+    private data class Frame(val kind: Int, val bytes: ByteArray?, val w: Int = 0, val h: Int = 0, val cr: Int = 0)
+
     private class ClientConnection(
-        val socket: Socket,
+        val socket: AsynchronousSocketChannel,
         val runId: String,
         val ownedChannels: ConcurrentHashMap<String, BridgeChannel> = ConcurrentHashMap(),
     )
 
     private val lock = Any()
     private val activeClients = CopyOnWriteArraySet<ClientConnection>()
-    private var serverSocket: ServerSocket? = null
-    private var cameraServerSocket: ServerSocket? = null
+    private var serverSocket: AsynchronousServerSocketChannel? = null
+    private var cameraServerSocket: AsynchronousServerSocketChannel? = null
     private var acceptJob: Job? = null
     private var cameraAcceptJob: Job? = null
     private var descriptorFile: File? = null
@@ -89,14 +90,14 @@ class HardwareBridgeServer(
             stopLocked()
 
             val ipv4Loopback = InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))
-            val socket = runCatching { ServerSocket(0, 16, ipv4Loopback) }.getOrNull() ?: return
-            val camSocket = runCatching { ServerSocket(0, 8, ipv4Loopback) }.getOrNull()
+            val socket = runCatching { transport.listen(ipv4Loopback, 16) }.getOrNull() ?: return
+            val camSocket = runCatching { transport.listen(ipv4Loopback, 8) }.getOrNull()
             if (camSocket == null) {
                 runCatching { socket.close() }
                 return
             }
-            val port = socket.localPort
-            val camPort = camSocket.localPort
+            val port = (socket.localAddress as InetSocketAddress).port
+            val camPort = (camSocket.localAddress as InetSocketAddress).port
 
             // Clean up any legacy descriptor name in /data/local/tmp so zero container fingerprints leak.
             runCatching { File(guestDataDir, "local/tmp/opendroid-hw-bridge.json").delete() }
@@ -121,8 +122,8 @@ class HardwareBridgeServer(
             broker.addRevocationListener(revocationListener)
 
             acceptJob = scope.launch(Dispatchers.IO) {
-                while (!socket.isClosed) {
-                    val client = runCatching { socket.accept() }.getOrNull() ?: break
+                while (socket.isOpen) {
+                    val client = runCatching { transport.accept(socket) }.getOrNull() ?: break
                     val conn = registerAcceptedClient(socket, client, runId, isCameraStream = false) ?: continue
                     val handlerJob = launch(Dispatchers.IO) { handleClient(conn, instanceId, runId) }
                     handlerJob.invokeOnCompletion {
@@ -132,8 +133,8 @@ class HardwareBridgeServer(
                 }
             }
             cameraAcceptJob = scope.launch(Dispatchers.IO) {
-                while (!camSocket.isClosed) {
-                    val client = runCatching { camSocket.accept() }.getOrNull() ?: break
+                while (camSocket.isOpen) {
+                    val client = runCatching { transport.accept(camSocket) }.getOrNull() ?: break
                     val conn = registerAcceptedClient(camSocket, client, runId, isCameraStream = true) ?: continue
                     val handlerJob = launch(Dispatchers.IO) { handleCameraStreamClient(conn, instanceId, runId) }
                     handlerJob.invokeOnCompletion {
@@ -152,17 +153,17 @@ class HardwareBridgeServer(
     }
 
     private fun registerAcceptedClient(
-        expectedServer: ServerSocket,
-        client: Socket,
+        expectedServer: AsynchronousServerSocketChannel,
+        client: AsynchronousSocketChannel,
         runId: String,
         isCameraStream: Boolean,
     ): ClientConnection? = synchronized(lock) {
         val currentServer = if (isCameraStream) cameraServerSocket else serverSocket
-        if (currentServer !== expectedServer || expectedServer.isClosed) {
+        if (currentServer !== expectedServer || !expectedServer.isOpen || activeClients.size >= 48) {
             runCatching { client.close() }
             return null
         }
-        runCatching { client.tcpNoDelay = true }
+        runCatching { client.setOption(StandardSocketOptions.TCP_NODELAY, true) }
         val conn = ClientConnection(client, runId)
         activeClients.add(conn)
         conn
@@ -236,11 +237,11 @@ class HardwareBridgeServer(
 
         try {
             coroutineScope {
-                val input = BufferedInputStream(socket.getInputStream())
-                val writer = BufferedWriter(OutputStreamWriter(socket.getOutputStream(), Charsets.UTF_8))
+                val peer = transport.Peer(socket)
                 launch(Dispatchers.IO) {
                     try {
                         for (first in outbox) {
+                            val batch = StringBuilder()
                             var next: BridgeWireMessage? = first
                             var count = 0
                             while (next != null) {
@@ -251,13 +252,12 @@ class HardwareBridgeServer(
                                     else -> false
                                 }
                                 if (!sample || (ownedSessions.containsKey(msg.sessionId) && broker.isSessionActive(msg.sessionId))) {
-                                    writer.write(BridgeWireProtocol.encode(msg))
-                                    writer.newLine()
+                                    batch.appendLine(BridgeWireProtocol.encode(msg))
                                 }
                                 if (++count == 16) break
                                 next = outbox.tryReceive().getOrNull()
                             }
-                            writer.flush()
+                            if (batch.isNotEmpty()) peer.write(batch.toString().toByteArray())
                         }
                     } finally {
                         runCatching { socket.close() }
@@ -317,9 +317,10 @@ class HardwareBridgeServer(
                     }
                 }
 
+                var batteryJob: Job? = null
                 try {
-                    while (!socket.isClosed) {
-                        val lineResult = readBoundedLine(input, BridgeWireProtocol.MAX_LINE_BYTES) ?: break
+                    while (socket.isOpen) {
+                        val lineResult = peer.readLine(BridgeWireProtocol.MAX_LINE_BYTES) ?: break
                         if (lineResult.isFailure) {
                             sendMessage(
                                 BridgeWireMessage(
@@ -541,16 +542,23 @@ class HardwareBridgeServer(
                                     }
 
                                     BridgeWireProtocol.TYPE_BATTERY_GET -> {
-                                        val snap = batteryProvider?.invoke(instanceId) ?: BatterySnapshot()
-                                        sendMessage(
-                                            BridgeWireMessage(
-                                                version = BridgeWireProtocol.PROTOCOL_VERSION,
-                                                type = BridgeWireProtocol.TYPE_BATTERY,
-                                                runId = runId,
-                                                ok = true,
-                                                battery = snap,
-                                            ),
-                                        )
+                                        val snapshots = batteryProvider?.invoke(instanceId) ?: flowOf(BatterySnapshot())
+                                        fun publish(snap: BatterySnapshot) {
+                                            sendMessage(
+                                                BridgeWireMessage(
+                                                    version = BridgeWireProtocol.PROTOCOL_VERSION,
+                                                    type = BridgeWireProtocol.TYPE_BATTERY,
+                                                    runId = runId,
+                                                    ok = true,
+                                                    battery = snap,
+                                                ),
+                                            )
+                                        }
+                                        if (msg.params["subscribe"] == "1") {
+                                            if (batteryJob == null) batteryJob = launch { snapshots.collect(::publish) }
+                                        } else {
+                                            publish(snapshots.first())
+                                        }
                                     }
 
                                     BridgeWireProtocol.TYPE_VIBRATOR -> {
@@ -589,6 +597,7 @@ class HardwareBridgeServer(
                         }
                     }
                 } finally {
+                    batteryJob?.cancel()
                     locJob.cancel()
                     motionJob.cancel()
                     camJob.cancel()
@@ -616,12 +625,11 @@ class HardwareBridgeServer(
         val socket = conn.socket
         var sessionId: String? = null
         try {
-            val input = BufferedInputStream(socket.getInputStream())
-            val output = BufferedOutputStream(socket.getOutputStream())
-            val openLine = readBoundedLine(input, 1024)?.getOrNull()?.trim() ?: return
+            val peer = transport.Peer(socket)
+            val openLine = peer.readLine(1024)?.getOrNull()?.trim() ?: return
             val parts = openLine.split(' ')
             if (parts.size < 3 || parts[0] != "OPEN" || parts[1] != runId) {
-                writeAsciiLine(output, "ERR STALE_SESSION invalid_open")
+                writeAsciiLine(peer, "ERR STALE_SESSION invalid_open")
                 return
             }
             val cameraId = parts[2]
@@ -639,46 +647,55 @@ class HardwareBridgeServer(
             }
             when (result) {
                 is OpenResult.Rejected -> {
-                    writeAsciiLine(output, "ERR ${result.errorCode.name} ${result.message.replace('\n', ' ')}")
+                    writeAsciiLine(peer, "ERR ${result.errorCode.name} ${result.message.replace('\n', ' ')}")
                     return
                 }
                 is OpenResult.Granted -> {
                     sessionId = result.sessionId
                     conn.ownedChannels[result.sessionId] = BridgeChannel.CAMERA
                     if (!broker.camera.hasActiveSession(result.sessionId)) {
-                        writeAsciiLine(output, "ERR REVOKED revoked_during_open")
+                        writeAsciiLine(peer, "ERR REVOKED revoked_during_open")
                         return
                     }
-                    writeAsciiLine(output, "OK ${result.sessionId}")
+                    writeAsciiLine(peer, "OK ${result.sessionId}")
                 }
             }
 
             val sid = sessionId
             coroutineScope {
-                val writes = Mutex()
+                val preview = Channel<Frame>(Channel.CONFLATED)
+                val replies = Channel<Frame>(2)
                 var stream: Job? = null
-                suspend fun writeFrame(kind: Int, bytes: ByteArray?, w: Int = 0, h: Int = 0, cr: Int = 0) {
-                    writes.withLock {
-                        if (!broker.camera.hasActiveSession(sid)) {
-                            socket.close()
-                            return
+                // Only this coroutine writes to the camera channel. Still
+                // replies have priority at the next complete frame boundary.
+                val writer = launch {
+                    try {
+                        while (socket.isOpen) {
+                            val frame = select<Frame> {
+                                replies.onReceive { it }
+                                preview.onReceive { it }
+                            }
+                            if (!broker.camera.hasActiveSession(sid)) break
+                            val payload = frame.bytes ?: ByteArray(0)
+                            val header = ByteBuffer.allocate(20).order(ByteOrder.LITTLE_ENDIAN)
+                                .putInt(if (payload.isEmpty()) 0 else frame.kind)
+                                .putInt(frame.w).putInt(frame.h).putInt(frame.cr).putInt(payload.size)
+                            peer.write(header.array(), payload)
                         }
-                        val length = bytes?.size ?: 0
-                        writeCameraFrameHeader(output, if (length > 0) kind else 0, w, h, cr, length)
-                        if (bytes != null) output.write(bytes)
-                        output.flush()
+                    } finally {
+                        runCatching { socket.close() }
                     }
                 }
                 try {
-                    while (!socket.isClosed) {
-                        val line = readBoundedLine(input, 512)?.getOrNull()?.trim() ?: break
+                    while (socket.isOpen) {
+                        val line = peer.readLine(512)?.getOrNull()?.trim() ?: break
                         if (line == "CLOSE" || !broker.camera.hasActiveSession(sid)) break
                         when {
                             line == "STREAM" && stream == null -> {
                                 stream = launch(Dispatchers.IO) {
                                     try {
                                         broker.camera.previewFrames(sid).collect { frame ->
-                                            writeFrame(1, frame.nv21Bytes, frame.width, frame.height, if (frame.crFirst) 1 else 0)
+                                            preview.trySend(Frame(1, frame.nv21Bytes, frame.width, frame.height, if (frame.crFirst) 1 else 0))
                                         }
                                     } finally {
                                         runCatching { socket.close() }
@@ -688,20 +705,23 @@ class HardwareBridgeServer(
                             line == "FRAME" && stream == null -> {
                                 // Older clients may still ask for a single image.
                                 val frame = withTimeoutOrNull(225L) { broker.camera.previewFrames(sid).first() }
-                                if (frame == null) writeFrame(0, null)
-                                else writeFrame(1, frame.nv21Bytes, frame.width, frame.height, if (frame.crFirst) 1 else 0)
+                                if (frame == null) replies.send(Frame(0, null))
+                                else replies.send(Frame(1, frame.nv21Bytes, frame.width, frame.height, if (frame.crFirst) 1 else 0))
                             }
                             line.startsWith("STILL") -> {
                                 val parts = line.split(' ')
                                 val quality = parts.getOrNull(1)?.toIntOrNull() ?: 85
                                 val orientation = parts.getOrNull(2)?.toIntOrNull() ?: 0
-                                writeFrame(2, broker.camera.capturePhoto(sid, quality, orientation).getOrNull())
+                                replies.send(Frame(2, broker.camera.capturePhoto(sid, quality, orientation).getOrNull()))
                             }
-                            else -> writeFrame(0, null)
+                            else -> replies.send(Frame(0, null))
                         }
                     }
                 } finally {
                     stream?.cancel()
+                    writer.cancel()
+                    replies.cancel()
+                    preview.cancel()
                     runCatching { socket.close() }
                 }
             }
@@ -717,44 +737,8 @@ class HardwareBridgeServer(
         }
     }
 
-    private fun writeAsciiLine(output: OutputStream, line: String) {
-        output.write((line + "\n").toByteArray(Charsets.UTF_8))
-        output.flush()
-    }
-
-    private fun writeCameraFrameHeader(
-        output: OutputStream,
-        kind: Int,
-        w: Int,
-        h: Int,
-        crFirst: Int,
-        bytes: Int,
-    ) {
-        val hdr = ByteBuffer.allocate(20).order(ByteOrder.LITTLE_ENDIAN)
-            .putInt(kind)
-            .putInt(w)
-            .putInt(h)
-            .putInt(crFirst)
-            .putInt(bytes)
-            .array()
-        output.write(hdr)
-    }
-
-    private fun readBoundedLine(input: InputStream, maxBytes: Int): Result<String>? {
-        val out = ByteArrayOutputStream(256)
-        while (true) {
-            val b = input.read()
-            if (b < 0) {
-                return if (out.size() == 0) null else Result.success(out.toString(Charsets.UTF_8.name()))
-            }
-            if (b == '\n'.code) {
-                return Result.success(out.toString(Charsets.UTF_8.name()).trimEnd('\r'))
-            }
-            if (out.size() >= maxBytes) {
-                return Result.failure(IllegalStateException("控制消息超过 ${maxBytes} B 上限"))
-            }
-            out.write(b)
-        }
+    private suspend fun writeAsciiLine(peer: BridgeTransport.Peer, line: String) {
+        peer.write((line + "\n").toByteArray(Charsets.UTF_8))
     }
 
     companion object {

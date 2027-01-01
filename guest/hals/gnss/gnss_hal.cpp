@@ -279,7 +279,7 @@ void gnss_worker_loop() {
                 g_gnss.wake.wait(-1, 500);
                 continue;
             }
-            int s = hw_connect_loopback(desc.port, 5, 3);
+            int s = g_gnss.wake.connect_loopback(desc.port);
             if (s < 0) {
                 g_gnss.wake.wait(-1, 500);
                 continue;
@@ -289,13 +289,13 @@ void gnss_worker_loop() {
                 req, sizeof(req),
                 "{\"version\":1,\"type\":\"OPEN\",\"runId\":\"%s\",\"channel\":\"LOCATION\"}\n",
                 desc.run_id);
-            if (n <= 0 || static_cast<size_t>(n) >= sizeof(req) || !hw_write_all(s, req, static_cast<size_t>(n))) {
+            if (n <= 0 || static_cast<size_t>(n) >= sizeof(req) || !g_gnss.wake.send_request(s, req, static_cast<size_t>(n))) {
                 close(s);
                 g_gnss.wake.wait(-1, 500);
                 continue;
             }
             char ack[2048];
-            ssize_t an = hw_read_line(s, ack, sizeof(ack));
+            ssize_t an = g_gnss.wake.read_reply(s, ack, sizeof(ack));
             bool ok = false;
             char sid[128] = {0};
             if (an <= 0 || !hw_json_extract_bool(ack, "ok", &ok) || !ok ||
@@ -323,6 +323,7 @@ void gnss_worker_loop() {
 
         char chunk[2048];
         ssize_t r = recv(fd, chunk, sizeof(chunk), 0);
+        if (r < 0 && (errno == EINTR || errno == EAGAIN)) continue;
         if (r <= 0) {
             close(fd);
             fd = -1;
