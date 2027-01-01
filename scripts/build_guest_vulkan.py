@@ -50,6 +50,7 @@ def prepare_mesa(cache, work):
     for patch in sorted((FORK / "deps/mesa-patches/mesa").glob("[0-9]*.patch")):
         subprocess.run(["patch", "-p1", "-i", patch], cwd=mesa, check=True)
     shutil.copyfile(FORK / "gpu/asg_progress.h", mesa / "src/gfxstream/guest/GoldfishAddressSpace/asg_progress.h")
+    shutil.copyfile(FORK / "gpu/fence_status.h", mesa / "src/gfxstream/guest/vulkan_enc/fence_status.h")
     return mesa
 
 

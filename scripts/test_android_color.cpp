@@ -14,12 +14,18 @@ enum {
     AHARDWAREBUFFER_FORMAT_R8_UNORM = 56,
     AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE = 1 << 8,
     AHARDWAREBUFFER_USAGE_GPU_FRAMEBUFFER = 1 << 9,
+    AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY = 1 << 11,
 };
 struct AHardwareBuffer_Desc { uint32_t width, height, layers, format, usage; };
 struct AHardwareBuffer { int refs = 0; };
 static AHardwareBuffer initial, exported;
+static bool rejectOverlay = false;
 static int AHardwareBuffer_allocate(const AHardwareBuffer_Desc* desc, AHardwareBuffer** out) {
     assert(desc->format == AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM);
+    if (rejectOverlay && (desc->usage & AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY)) {
+        *out = nullptr;
+        return -1;
+    }
     *out = &initial;
     ++initial.refs;
     return 0;
@@ -119,4 +125,7 @@ int main() {
     driver.vkGetMemoryAndroidHardwareBufferANDROID = nullptr;
     run(0, ci.format, VK_ERROR_EXTENSION_NOT_PRESENT);
     run(16384, ci.format, VK_SUCCESS);
+    rejectOverlay = true;
+    run(16384, ci.format, VK_SUCCESS);
+    rejectOverlay = false;
 }

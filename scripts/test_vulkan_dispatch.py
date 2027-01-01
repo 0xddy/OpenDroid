@@ -24,6 +24,7 @@ HARNESS = r"""
 #include <unistd.h>
 #include <fcntl.h>
 #include "android_blob.h"
+#include "fence_status_table.h"
 #include "gfxstream/host/process_resources.h"
 #include "cereal/common/goldfish_vk_dispatch.h"
 using gfxstream::host::vk::VulkanDispatch;
@@ -275,6 +276,63 @@ static VkResult corePass(VkDevice, const VkRenderPassCreateInfo2*, const VkAlloc
 static VkResult extPass(VkDevice, const VkRenderPassCreateInfo2*, const VkAllocationCallbacks*,
                         VkRenderPass*) { return VK_ERROR_UNKNOWN; }
 
+static void fenceStatusManagerChecks() {
+    using namespace gfxstream::fence_status;
+    using gfxstream::host::vk::FenceStatusSlotManager;
+    assert(isSetupId(makeSetupId(42)) && setupBlobId(makeSetupId(42)) == 42);
+    assert(!isSetupId(makeSetupId(0)));
+    assert(!isSetupId(UINT64_MAX));
+    assert(!isSetupId(12345));
+
+    Page page{};
+    FenceStatusSlotManager mgr(&page);
+    assert(page.header.magic == kMagic && page.header.version == kVersion &&
+           page.header.capacity == kCapacity && page.header.flags.load() == 0);
+
+    // Unsignaled & signaled slot allocation + monotonic submit/complete.
+    const int32_t s0 = mgr.allocSlot(0x1001, false);
+    const int32_t s1 = mgr.allocSlot(0x1002, true);
+    assert(s0 >= 0 && s1 >= 0 && s0 != s1);
+    assert(page.slots[s0].handle.load() == 0x1001 && page.slots[s0].completed_gen.load() == 0);
+    assert(page.slots[s1].handle.load() == 0x1002 && page.slots[s1].completed_gen.load() == 1);
+
+    const uint64_t g1 = mgr.beginSubmit(s0);
+    assert(g1 == 1);
+    mgr.addPendingFd(s0);
+    const uint64_t g2 = mgr.beginSubmit(s0);
+    assert(g2 == 2);
+    // Out-of-order completion of g2 before g1 must stay at 2 (monotonic).
+    mgr.advanceCompleted(s0, g2);
+    assert(page.slots[s0].completed_gen.load() == 2);
+    mgr.finishPendingFd(s0, g1, false);
+    assert(page.slots[s0].completed_gen.load() == 2);
+
+    // ABA guard: released slot with a pending fd must not be reused until finished.
+    mgr.addPendingFd(s0);
+    mgr.releaseSlot(s0);
+    assert(page.slots[s0].handle.load() == 0);
+    std::vector<int32_t> allocated;
+    for (uint32_t i = 0; i < kCapacity; ++i) {
+        int32_t slot = mgr.allocSlot(0x2000 + i, false);
+        assert(slot != s0);
+        if (slot >= 0) allocated.push_back(slot);
+    }
+    // Capacity - 2 slots available (s1 used + s0 has pending fd).
+    assert(allocated.size() == kCapacity - 2);
+    mgr.finishPendingFd(s0, g2, false);
+    const int32_t reused = mgr.allocSlot(0x9999, false);
+    assert(reused == s0 && page.slots[s0].handle.load() == 0x9999 &&
+           page.slots[s0].completed_gen.load() == 0);
+
+    // Fallback bit preserved across subsequent advances; error sets DeviceLost flag.
+    mgr.markSlotFallback(s1);
+    mgr.advanceCompleted(s1, 5);
+    assert(page.slots[s1].completed_gen.load() == (5 | kGenFallbackBit));
+    mgr.addPendingFd(s1);
+    mgr.finishPendingFd(s1, 6, true);
+    assert((page.header.flags.load() & kFlagDeviceLost) != 0);
+}
+
 int main() {
     startup::check();
     gpuSelectionChecks();
@@ -282,6 +340,7 @@ int main() {
     blobFdChecks();
     sequenceChecks();
     handles::check();
+    fenceStatusManagerChecks();
     for (auto api : {VK_API_VERSION_1_1, VK_API_VERSION_1_2, VK_API_VERSION_1_3, VK_API_VERSION_1_4}) {
         for (int mask = 0; mask < 32; ++mask) {
             const bool render = mask & 1, sync = mask & 2, feature = mask & 4;

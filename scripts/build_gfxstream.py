@@ -30,6 +30,7 @@ def prepare_source(cache, work):
     for patch in sorted(PATCHES.glob("[0-9]*.patch")):
         subprocess.run(["patch", "-p1", "-i", patch], cwd=backend, check=True)
     shutil.copyfile(PATCHES.parents[2] / "gpu/asg_progress.h", backend / "host/asg_progress.h")
+    shutil.copyfile(PATCHES.parents[2] / "gpu/fence_status.h", backend / "host/vulkan/fence_status.h")
     return backend
 
 

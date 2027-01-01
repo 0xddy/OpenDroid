@@ -66,7 +66,8 @@ android {
 
         externalNativeBuild {
             cmake {
-                cppFlags += listOf("-std=c++17", "-Wall", "-Wextra", "-Wpedantic")
+                cFlags += listOf("-O2")
+                cppFlags += listOf("-O2", "-std=c++17", "-Wall", "-Wextra", "-Wpedantic")
                 arguments += listOf(
                     "-DANDROID_STL=c++_static",
                     "-DANDROID_PLATFORM=android-29",
@@ -184,6 +185,7 @@ run {
         })
         inputs.dir(wayondroidSubmoduleDir.resolve("deps/gfxstream-patches/gfxstream"))
         inputs.file(wayondroidSubmoduleDir.resolve("gpu/asg_progress.h"))
+        inputs.file(wayondroidSubmoduleDir.resolve("gpu/fence_status.h"))
         inputs.property("ndkVersion", android.ndkVersion)
         outputs.dir(output)
         doFirst {
@@ -200,6 +202,7 @@ run {
             cache.resolve("libdrm-2.4.123.tar.xz"))
         inputs.dir(wayondroidSubmoduleDir.resolve("deps/mesa-patches"))
         inputs.file(wayondroidSubmoduleDir.resolve("gpu/asg_progress.h"))
+        inputs.file(wayondroidSubmoduleDir.resolve("gpu/fence_status.h"))
         inputs.property("ndkVersion", android.ndkVersion)
         outputs.dir(guestOutput)
         doFirst {

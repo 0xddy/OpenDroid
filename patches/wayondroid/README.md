@@ -5,7 +5,7 @@
 - **上游基线仓库**: `https://github.com/yoro1836/wayondroid`
 - **上游基线提交**: `99f64b19a62500f03ee3b82175fe06ebcf54299c`
 - **子模块路径**: `third_party/wayondroid/`
-- **当前锁定 Fork 提交**: `73940e0b09ade169788f22dc7ffadf1e96e64d7c`（`perf/async-engine`）
+- **当前锁定 Fork 提交**: `3cc8f3ffee110da78b04f1ccac421c11a39de1a2`（`perf/async-engine`）
 
 | 补丁编号 | 涉及文件 | 目的 | Fork 提交号 | 对应上游基线 | 上游 PR | 移除条件 |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -37,6 +37,7 @@
 | P27 | Mesa、宿主 Gfxstream 和 Kumquat 描述符 | 创建时协商 SYNC_FD，移交实际完成信号，按调用者的超时观察就绪状态 | `7cbdd81`、`b1142f9` | `99f64b1` | 待提 | 上游支持 Android 原生同步文件和已触发信号的传输后移除 |
 | P28 | binderd 和接收端 Binder 适配 | 用事务缓冲区地址和交付序号跟踪借用的 FDA 描述符，归还缓冲区时释放 | `8b281b2` | `99f64b1` | 待提 | 上游实现同等的 FD 数组生命周期并通过地址复用测试后移除 |
 | P29 | 客体 Mesa 临时栅栏 | 导入成功后接管同步文件，在重置和替换时释放，修正重置完成状态及多枚导入栅栏的联合等待 | `73940e0` | `99f64b1` | 待提 | 上游具备等效临时栅栏生命周期并通过 Android 16 长测后移除 |
+| P30 | 共享内存 GPU 栅栏状态表、Gfxstream 热路径、tawcroot ioctl BPF 放行、ADPF 与全量 `-O2` | 宿主经 SYNC_FD 与单设备 epoll 零自旋推送栅栏完成状态，客体零 IPC 查态；`submitLegacy` 零堆分配、`DeviceOpTracker` 内部栅栏池化、`COMPOSER_OVERLAY` 优先分配、`tawcroot` 非模拟 `ioctl` cBPF 直接放行、Binder O(1) 线程探测及全量原生 `-O2` 构建 | `3cc8f3f` | `99f64b1` | 待提 | 上游合入等效渲染链路优化并通过真机同步与游戏回归后移除 |
 
 ## 引擎开发与发布
 

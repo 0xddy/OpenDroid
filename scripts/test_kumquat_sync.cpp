@@ -1,9 +1,11 @@
 // Compile with the actual Mesa helper from the patched build inputs.
 #include "VirtGpuKumquatSync.h"
+#include "fence_status.h"
 
 #include <cassert>
 #include <cerrno>
 #include <cstdint>
+#include <cstring>
 #include <fcntl.h>
 #include <mutex>
 #include <optional>
@@ -18,14 +20,24 @@
 // fences. Only the host RPC is simulated, including a failed reset.
 struct VkEncoder {
     VkResult reset = VK_SUCCESS;
+    VkResult statusResult = VK_NOT_READY;
+    int statusRpcCalls = 0;
     VkResult vkResetFences(VkDevice, uint32_t, const VkFence*, bool) { return reset; }
-    VkResult vkGetFenceStatus(VkDevice, VkFence, bool) { return VK_NOT_READY; }
+    VkResult vkGetFenceStatus(VkDevice, VkFence, bool) {
+        ++statusRpcCalls;
+        return statusResult;
+    }
 };
 
 struct ResourceTracker {
     struct FenceInfo {
         bool external = false;
         std::optional<int> syncFd;
+        int32_t statusSlot = -1;
+        uint64_t submitGen = 0;
+        bool inFlight = false;
+        bool signaledOnCreate = false;
+        const gfxstream::fence_status::Page* statusPage = nullptr;
     };
     gfxstream::SyncHelper* mSyncHelper;
     std::recursive_mutex mLock;
@@ -80,9 +92,90 @@ static void checkImports(gfxstream::SyncHelper& sync) {
     assert(close(descriptors[1]) == 0);
 }
 
+static void checkFenceStatusTable(gfxstream::SyncHelper& sync) {
+    gfxstream::fence_status::Page page{};
+    std::memset(&page, 0, sizeof(page));
+    page.header.magic = gfxstream::fence_status::kMagic;
+    page.header.version = gfxstream::fence_status::kVersion;
+    page.header.capacity = gfxstream::fence_status::kCapacity;
+    page.header.flags.store(0, std::memory_order_release);
+
+    VkEncoder host;
+    ResourceTracker tracker{&sync};
+    const VkFence fence = reinterpret_cast<VkFence>(uintptr_t{7});
+    ResourceTracker::FenceInfo info{};
+    info.statusPage = &page;
+    info.statusSlot = 3;
+    info.signaledOnCreate = true;
+    info.submitGen = 1;
+    info.inFlight = false;
+    page.slots[3].handle.store(0xABCD, std::memory_order_release);
+    page.slots[3].completed_gen.store(1, std::memory_order_release);
+    tracker.info_VkFence.emplace(fence, info);
+
+    // 1. Created signaled -> VK_SUCCESS with zero host RPC.
+    assert(tracker.on_vkGetFenceStatus(&host, VK_SUCCESS, nullptr, fence) == VK_SUCCESS);
+    assert(host.statusRpcCalls == 0);
+
+    // 2. Reset -> VK_NOT_READY with zero host RPC.
+    assert(tracker.on_vkResetFences(&host, VK_SUCCESS, nullptr, 1, &fence) == VK_SUCCESS);
+    assert(tracker.on_vkGetFenceStatus(&host, VK_SUCCESS, nullptr, fence) == VK_NOT_READY);
+    assert(host.statusRpcCalls == 0);
+
+    // 3. Simulated submit gen=2 -> VK_NOT_READY until host advances completed_gen to 2.
+    tracker.info_VkFence[fence].submitGen = 2;
+    tracker.info_VkFence[fence].inFlight = true;
+    assert(tracker.on_vkGetFenceStatus(&host, VK_SUCCESS, nullptr, fence) == VK_NOT_READY);
+    assert(host.statusRpcCalls == 0);
+    page.slots[3].completed_gen.store(2, std::memory_order_release);
+    assert(tracker.on_vkGetFenceStatus(&host, VK_SUCCESS, nullptr, fence) == VK_SUCCESS);
+    assert(host.statusRpcCalls == 0);
+
+    // 4. Temporary SYNC_FD import still takes precedence over shared slot.
+    int pipeFds[2];
+    assert(pipe(pipeFds) == 0);
+    VkImportFenceFdInfoKHR imp{VK_STRUCTURE_TYPE_IMPORT_FENCE_FD_INFO_KHR};
+    imp.fence = fence;
+    imp.handleType = VK_EXTERNAL_FENCE_HANDLE_TYPE_SYNC_FD_BIT;
+    imp.flags = VK_FENCE_IMPORT_TEMPORARY_BIT;
+    imp.fd = pipeFds[0];
+    assert(tracker.on_vkImportFenceFdKHR(&host, VK_SUCCESS, nullptr, &imp) == VK_SUCCESS);
+    assert(tracker.on_vkGetFenceStatus(&host, VK_SUCCESS, nullptr, fence) == VK_NOT_READY);
+    assert(write(pipeFds[1], "1", 1) == 1);
+    assert(tracker.on_vkGetFenceStatus(&host, VK_SUCCESS, nullptr, fence) == VK_SUCCESS);
+    assert(tracker.on_vkResetFences(&host, VK_SUCCESS, nullptr, 1, &fence) == VK_SUCCESS);
+    assert(close(pipeFds[1]) == 0);
+    assert(tracker.on_vkGetFenceStatus(&host, VK_SUCCESS, nullptr, fence) == VK_NOT_READY);
+    assert(host.statusRpcCalls == 0);
+
+    // 5. Slot fallback bit forces host RPC.
+    tracker.info_VkFence[fence].submitGen = 3;
+    tracker.info_VkFence[fence].inFlight = true;
+    page.slots[3].completed_gen.store(3 | gfxstream::fence_status::kGenFallbackBit,
+                                      std::memory_order_release);
+    host.statusResult = VK_NOT_READY;
+    assert(tracker.on_vkGetFenceStatus(&host, VK_SUCCESS, nullptr, fence) == VK_NOT_READY);
+    assert(host.statusRpcCalls == 1);
+
+    // 6. kFlagNeedsStaging and kFlagDeviceLost force host RPC.
+    page.slots[3].completed_gen.store(3, std::memory_order_release);
+    page.header.flags.store(gfxstream::fence_status::kFlagNeedsStaging, std::memory_order_release);
+    host.statusResult = VK_SUCCESS;
+    assert(tracker.on_vkGetFenceStatus(&host, VK_SUCCESS, nullptr, fence) == VK_SUCCESS);
+    assert(host.statusRpcCalls == 2);
+
+    page.header.flags.store(gfxstream::fence_status::kFlagDeviceLost, std::memory_order_release);
+    host.statusResult = VK_ERROR_DEVICE_LOST;
+    assert(tracker.on_vkGetFenceStatus(&host, VK_SUCCESS, nullptr, fence) == VK_ERROR_DEVICE_LOST);
+    assert(host.statusRpcCalls == 3);
+
+    tracker.unregister_VkFence(fence);
+}
+
 int main() {
     gfxstream::VirtGpuKumquatSyncHelper sync;
     checkImports(sync);
+    checkFenceStatusTable(sync);
     int fds[2];
     assert(pipe(fds) == 0);
     const int copy = sync.dup(fds[0]);
