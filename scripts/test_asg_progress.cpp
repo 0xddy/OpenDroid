@@ -7,6 +7,7 @@
 #include <cassert>
 #include <initializer_list>
 #include <cstdio>
+#include <cstring>
 #include <sys/mman.h>
 #include <sys/wait.h>
 
@@ -82,7 +83,9 @@ static void testInput() {
     assert(munmap(mem, sizeof(Shared)) == 0);
 }
 
-static void exercise(bool busy) {
+enum class Workload { Slow, Burst, Mixed };
+
+static void exercise(bool busy, Workload workload = Workload::Slow) {
     auto* mem = static_cast<Shared*>(mmap(nullptr, sizeof(Shared), PROT_READ | PROT_WRITE,
                                          MAP_SHARED | MAP_ANONYMOUS, -1, 0));
     assert(mem != MAP_FAILED);
@@ -91,14 +94,15 @@ static void exercise(bool busy) {
         asg_progress::enable(ring->unused0[0]);
         asg_progress::enable(ring->unused1[0]);
     }
-    constexpr uint32_t count = 200;
+    const uint32_t count = workload == Workload::Burst ? 8192 : 200;
     constexpr uint32_t burst = 32768;
     auto child = fork();
     assert(child >= 0);
     if (!child) {
         for (uint32_t i = 0; i < count; ++i) {
             assert(take(mem->requests) == i);
-            usleep(1000);
+            if (workload == Workload::Slow ||
+                (workload == Workload::Mixed && (i / 25) % 2 == 0)) usleep(1000);
             put(mem->replies, ~i);
         }
         usleep(2000); // force producer backpressure
@@ -114,7 +118,9 @@ static void exercise(bool busy) {
     }
     const auto cost = now(CLOCK_THREAD_CPUTIME_ID) - cpu;
     const auto total = now(CLOCK_MONOTONIC) - start;
-    printf("%s,%.3f,%.3f\n", busy ? "yield" : "progress", total / 1e6, cost / 1e6);
+    const char* mode = workload == Workload::Burst ? "burst" :
+                       workload == Workload::Mixed ? "mixed" : busy ? "yield" : "progress";
+    printf("%s,%.3f,%.3f\n", mode, total / 1e6, cost / 1e6);
     for (uint32_t i = 0; i < burst; ++i) put(mem->requests, i);
     usleep(2000);
     for (uint32_t i = 0; i < burst; ++i) assert(take(mem->replies) == ~i);
@@ -131,8 +137,17 @@ static void exercise(bool busy) {
     assert(munmap(mem, sizeof(Shared)) == 0);
 }
 
-int main() {
+int main(int argc, char** argv) {
     alarm(30);
+    if (argc == 2 && !std::strcmp(argv[1], "--sweep")) {
+        // Build this same file against both headers. Each process starts
+        // cold, then alternates between immediate and delayed replies.
+        exercise(false, Workload::Burst);
+        exercise(false, Workload::Mixed);
+        exercise(false, Workload::Slow);
+        return 0;
+    }
+    assert(argc == 1);
     testInput();
     puts("mode,elapsed_ms,receiver_cpu_ms");
     for (int i = 0; i < 6; ++i) {
