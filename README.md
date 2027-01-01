@@ -8,7 +8,8 @@
 - [技术开发文档](docs/OpenDroid-DEV.md)
 - [可复现构建清单](docs/BUILD-MANIFEST.md)
 - [引擎版本与补丁索引](patches/wayondroid/README.md)
-- [引擎异步改造与真机对照测试](docs/ASYNC-ENGINE.md)
+- [统一异步运行时和 Android 13、16 真机对照](docs/COMPLETION-RUNTIME.md)
+- [第一轮异步改造与真机对照测试](docs/ASYNC-ENGINE.md)
 - [设备兼容性与验证状态](docs/COMPATIBILITY.md)
 - [单机型验收记录模板](docs/ACCEPTANCE-TEMPLATE.yaml)
 

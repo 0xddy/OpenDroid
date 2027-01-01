@@ -7,10 +7,10 @@
 | 组件 | 仓库 | 锁定分支 / 提交 | 许可协议 |
 | --- | --- | --- | --- |
 | OpenDroid 主仓库 | `https://github.com/0xddy/OpenDroid` | `perf/async-engine`（参见 `git rev-parse HEAD`） | GNU GPL v3.0 |
-| Wayondroid Fork 子模块（`third_party/wayondroid`） | `https://github.com/0xddy/wayondroid` | `perf/async-engine` @ `9e92ff6daa65c5f1604474a8b245d9d6febf53e8` | GNU GPL v3.0（`tawcroot` 为 MIT） |
+| Wayondroid Fork 子模块（`third_party/wayondroid`） | `https://github.com/0xddy/wayondroid` | `perf/async-engine` @ `40be2a8e2f8d80ac93f75e3843abdde26f3c5050` | GNU GPL v3.0（`tawcroot` 为 MIT） |
 | Wayondroid 上游基线 | `https://github.com/yoro1836/wayondroid` | `99f64b19a62500f03ee3b82175fe06ebcf54299c` | GNU GPL v3.0 |
 
-Fork 补丁明细与上游合入追踪见 [补丁索引](../patches/wayondroid/README.md)。宿主 Gfxstream、Rust Kumquat 和客体 Mesa 的构建输入见 [Vulkan GPU 渲染](../README.md#vulkan-gpu-渲染)。P16 的修改与验证数据见 [引擎异步改造与真机对照测试](ASYNC-ENGINE.md)。
+Fork 补丁明细与上游合入追踪见 [补丁索引](../patches/wayondroid/README.md)。宿主 Gfxstream、Rust Kumquat 和客体 Mesa 的构建输入见 [Vulkan GPU 渲染](../README.md#vulkan-gpu-渲染)。P16 的测量见[第一轮异步改造](ASYNC-ENGINE.md)，P17 至 P19 的分层实现和两版客体数据见[统一异步运行时](COMPLETION-RUNTIME.md)。
 
 ## 2. 锁定工具链版本
 
