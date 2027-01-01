@@ -3,7 +3,6 @@ package io.opendroid.runtime
 import android.os.FileObserver
 import java.io.File
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.delay
 
 // Watch parents before checking children. A first boot can create or
 // replace the whole data subtree while the monitor is being registered.
@@ -50,8 +49,6 @@ internal suspend fun observeArtifacts(instance: File, scan: () -> Unit) {
                 paths.forEach { watch(it, null) }
             }
             scan()
-            // Coalesce bursts of close/rename notifications. No periodic rescans.
-            delay(120L)
         }
     } finally {
         watches.forEach { it.stopWatching() }

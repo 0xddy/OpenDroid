@@ -29,6 +29,8 @@ HARNESS = r"""
 using gfxstream::host::vk::VulkanDispatch;
 #include "selector.inc"
 #include "gpu.inc"
+#include "completion.inc"
+using DeviceOpWaitable = std::shared_ptr<DeviceOpCompletion>;
 #include "generation.inc"
 
 static void sequenceChecks() {
@@ -38,7 +40,8 @@ static void sequenceChecks() {
     auto* done = process->getSequenceNumberPtr();
     std::atomic_bool exiting{false};
     std::atomic_uint reports{0};
-    auto report = [&](uint32_t value) { assert(value == 1); ++reports; };
+    std::promise<void> warned;
+    auto report = [&](uint32_t value) { assert(value == 1); ++reports; warned.set_value(); };
     assert(process->waitForSequence(1, exiting, report));
     done->store(UINT32_MAX);
     assert(process->waitForSequence(0, exiting, report));
@@ -55,10 +58,11 @@ static void sequenceChecks() {
     auto duplicate = wait(1);
     assert(duplicate.wait_for(10ms) == std::future_status::timeout);
     exiting = true;
+    done->notify();
     assert(!duplicate.get());
     exiting = false;
     auto gap = wait(3);
-    for (int i = 0; i < 300 && !reports; ++i) std::this_thread::sleep_for(10ms);
+    assert(warned.get_future().wait_for(3s) == std::future_status::ready);
     assert(reports == 1 && gap.wait_for(20ms) == std::future_status::timeout);
     process->beginTeardown();
     assert(!gap.get() && reports == 1 && *done == 1);
@@ -193,34 +197,54 @@ struct ExternalHandleInfo { int64_t handle; uint32_t streamHandleType; };
 static void lifetimeChecks() {
     using namespace std::chrono_literals;
     FenceGeneration pending;
-    auto never = [](uint64_t) -> VkResult { std::abort(); };
-    assert(pending.wait(0, never) == VK_TIMEOUT);
-    assert(pending.wait(1000000, never) == VK_TIMEOUT);
-    auto worker = std::async(std::launch::async, [&] {
-        return pending.wait(UINT64_MAX, never);
-    });
+    assert(pending.wait(0) == VK_TIMEOUT);
+    assert(pending.wait(1000000) == VK_TIMEOUT);
+    auto worker = std::async(std::launch::async, [&] { return pending.wait(UINT64_MAX); });
     pending.retire();
     pending.submit();
     assert(worker.wait_for(1s) == std::future_status::ready);
     assert(worker.get() == VK_ERROR_DEVICE_LOST);
 
-    FenceGeneration submitted;
-    submitted.submit();
-    assert(submitted.wait(0, [](uint64_t ns) { assert(ns == 0); return VK_SUCCESS; }) == VK_SUCCESS);
-    std::promise<void> waiting;
-    auto started = waiting.get_future();
-    auto blocked = std::async(std::launch::async, [&] {
-        bool first = true;
-        return submitted.wait(UINT64_MAX, [&](uint64_t ns) {
-            if (first) { waiting.set_value(); first = false; }
-            assert(ns <= 2000000);
-            return VK_TIMEOUT;
+    for (bool dispatchFirst : {false, true}) {
+        FenceGeneration generation;
+        int calls = 0;
+        auto op = std::make_shared<DeviceOpCompletion>([&](uint64_t ns) {
+            ++calls;
+            return ns ? VK_SUCCESS : VK_NOT_READY;
         });
+        if (dispatchFirst) generation.submit();
+        else generation.attach(op);
+        assert(generation.wait(0) == VK_TIMEOUT && calls == 0);
+        if (dispatchFirst) generation.attach(op);
+        else generation.submit();
+        assert(generation.wait(0) == VK_TIMEOUT && calls == 1);
+        assert(generation.wait(1000000000) == VK_SUCCESS && calls == 2);
+        assert(generation.wait(0) == VK_SUCCESS && calls == 2);
+        generation.retire();
+        assert(generation.wait(0) == VK_ERROR_DEVICE_LOST);
+    }
+    FenceGeneration submitted;
+    std::promise<void> waiting, finish;
+    auto started = waiting.get_future();
+    auto release = finish.get_future();
+    auto use = std::make_shared<DeviceOpCompletion>([&](uint64_t ns) {
+        assert(ns > 0);
+        waiting.set_value();
+        release.wait();
+        return VK_SUCCESS;
     });
+    submitted.submit(use);
+    auto blocked = std::async(std::launch::async, [&] { return submitted.wait(UINT64_MAX); });
     assert(started.wait_for(1s) == std::future_status::ready);
+    assert(use->wait(0) == VK_TIMEOUT);
     submitted.retire();
+    finish.set_value();
     assert(blocked.wait_for(1s) == std::future_status::ready);
     assert(blocked.get() == VK_ERROR_DEVICE_LOST);
+    assert(use->wait(0) == VK_SUCCESS);
+    auto lost = std::make_shared<DeviceOpCompletion>([](uint64_t) { std::abort(); return VK_SUCCESS; });
+    lost->retire();
+    assert(lost->wait(0) == VK_ERROR_DEVICE_LOST);
 
     int fds[2];
     assert(pipe(fds) == 0);
@@ -297,7 +321,9 @@ def check(backend, work):
     (work / "renderer.inc").write_text(renderer[start:renderer.index("\n}", start) + 2])
     structs = (vulkan / "vk_decoder_internal_structs.h").read_text()
     blobs = (backend / "host/common/include/gfxstream/host/external_object_manager.h").read_text()
-    for source, marker, name in [(structs, "class FenceGeneration {", "generation"),
+    tracker = (vulkan / "device_op_tracker.h").read_text()
+    for source, marker, name in [(tracker, "class DeviceOpCompletion {", "completion"),
+                                 (structs, "class FenceGeneration {", "generation"),
                                  (blobs, "struct BlobDescriptorType {", "blob")]:
         start = source.index(marker)
         (work / f"{name}.inc").write_text(source[start:source.index("\n};", start) + 3])

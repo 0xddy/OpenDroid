@@ -29,14 +29,12 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.zip.GZIPInputStream
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
@@ -46,7 +44,7 @@ import kotlinx.coroutines.launch
  * agent process into the guest:
  * 1. Host filesystem watcher on `rootless/data/{anr,tombstones,system/dropbox}` (zero exec overhead).
  * 2. One-shot native frame callbacks armed only by visible user input.
- * 3. Lightweight periodic guest heartbeat checking `/proc/meminfo`, critical service PID stability
+ * 3. Event-driven guest diagnostics checking `/proc/meminfo`, critical service PID stability
  *    (`system_server`, `surfaceflinger`, 5 AIDL HALs), and crash/OOM/ANR/watchdog logcat lines.
  * 4. Lifecycle boot-hang / unexpected-exit capture and host `onTrimMemory` low-memory awareness.
  */
@@ -69,6 +67,7 @@ class ContainerHealthMonitor(
         val seenFiles = ConcurrentHashMap<String, Pair<Long, Long>>()
         var lastPids: Map<String, Int> = emptyMap()
         val response = GuestResponsiveness()
+        val diagnostics = Channel<Unit>(Channel.CONFLATED)
         val inputs = Channel<Input?>(Channel.CONFLATED)
         var lastHeartbeatLatencyMs: Long? = null
         var guestMemAvailMb: Long? = null
@@ -121,6 +120,7 @@ class ContainerHealthMonitor(
         val watch = runWatchStates[instanceId]?.takeIf { it.runId == runId } ?: return
         if (!watch.response.displayChanged(owner, visible)) return
         watch.inputs.trySend(null)
+        if (visible) watch.diagnostics.trySend(Unit)
         if (!visible) scope.launch(Dispatchers.IO) {
             if (runWatchStates[instanceId] === watch) publishSnapshot(controller.observe(instanceId).value, watch)
         }
@@ -152,6 +152,7 @@ class ContainerHealthMonitor(
             val watch = runWatchStates[state.instanceId] ?: continue
             if (now - watch.lastHostLowMemIncidentMs < HOST_LOW_MEM_COOLDOWN_MS) continue
             watch.lastHostLowMemIncidentMs = now
+            watch.diagnostics.trySend(Unit)
             recordIncident(
                 state.instanceId,
                 ContainerIncident(
@@ -276,7 +277,10 @@ class ContainerHealthMonitor(
         val states = controller.observe(instanceId)
         launch {
             observeArtifacts(File(instancesDir, instanceId)) {
-                if (runWatchStates[instanceId] === watch) scanGuestArtifactDirs(instanceId, watch, false)
+                if (runWatchStates[instanceId] === watch) {
+                    scanGuestArtifactDirs(instanceId, watch, false)
+                    watch.diagnostics.trySend(Unit)
+                }
             }
         }
         launch {
@@ -286,6 +290,7 @@ class ContainerHealthMonitor(
                 if (withTimeoutOrNull(left) { completions.awaitSignal(input.frame) } == null) {
                     if (runWatchStates[instanceId] !== watch) return@collectLatest
                     checkUiFreeze(instanceId, states.value, watch, System.currentTimeMillis())
+                    watch.diagnostics.trySend(Unit)
                     publishSnapshot(states.value, watch)
                     if (watch.response.frozen) completions.awaitSignal(input.frame)
                 }
@@ -296,7 +301,11 @@ class ContainerHealthMonitor(
             }
         }
         launch {
-            delay((watch.runStartedAtMs + BOOT_HANG_THRESHOLD_MS - System.currentTimeMillis()).coerceAtLeast(0))
+            val left = watch.runStartedAtMs + BOOT_HANG_THRESHOLD_MS - System.currentTimeMillis()
+            val finished = withTimeoutOrNull(left) {
+                states.first { it.bootCompleted || !it.isActive || it.activeRunId != watch.runId }
+            }
+            if (finished != null) return@launch
             val now = System.currentTimeMillis()
             val state = states.value
             if (state.isActive && state.activeRunId == watch.runId && !state.bootCompleted) {
@@ -325,11 +334,12 @@ class ContainerHealthMonitor(
         states.map { it.activeRunId == watch.runId && it.bootCompleted && it.status == InstanceStatus.RUNNING }
             .distinctUntilChanged().collectLatest { running ->
                 if (!running) return@collectLatest
-                while (currentCoroutineContext().isActive && runWatchStates[instanceId] === watch) {
+                watch.diagnostics.trySend(Unit)
+                for (event in watch.diagnostics) {
+                    if (runWatchStates[instanceId] !== watch) break
                     runGuestHeartbeat(states.value, watch)
                     if (runWatchStates[instanceId] !== watch) break
                     publishSnapshot(states.value, watch)
-                    delay(12_000L)
                 }
             }
     }

@@ -60,7 +60,7 @@ import io.opendroid.instance.DeviceProfileMode
 import io.opendroid.instance.DeviceProfilePresets
 import io.opendroid.instance.InstanceStatus
 import java.io.File
-import kotlinx.coroutines.delay
+import androidx.compose.runtime.withFrameNanos
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -153,9 +153,8 @@ internal fun InstanceDetailScreen(
         if (!state.isActive || selectedTab != 2) return@LaunchedEffect
         vm.refreshHardwareMetrics()
         vm.hardwareMetricEvents.collect {
-            vm.refreshHardwareMetrics()
-            // Coalesce high-rate samples. An idle bridge never wakes this collector.
-            delay(500L)
+            // Publish the latest counters on the next UI frame.
+            withFrameNanos { vm.refreshHardwareMetrics() }
         }
     }
 

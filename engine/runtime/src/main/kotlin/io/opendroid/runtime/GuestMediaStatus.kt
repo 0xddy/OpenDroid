@@ -6,7 +6,6 @@ import android.system.OsConstants
 import android.util.Log
 import io.opendroid.instance.InstanceController
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.delay
 
 /** Observations from one boot. A working Vulkan driver alone does not imply interop. */
 data class GuestMediaStatus(
@@ -60,8 +59,8 @@ internal suspend fun InstanceController.readMediaStatus(instanceId: String, runI
         /vendor/bin/system_heap_probe
         dumpsys SurfaceFlinger | grep -m1 '^[[:space:]]*GLES:'
     """.trimIndent()
-    suspend fun query(): String = try {
-        execInGuest(instanceId, listOf("/system/bin/sh", "-c", check), timeoutMs = 4_000L).output
+    suspend fun query(command: String): String = try {
+        execInGuest(instanceId, listOf("/system/bin/sh", "-c", command), timeoutMs = 4_000L).output
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
@@ -69,11 +68,12 @@ internal suspend fun InstanceController.readMediaStatus(instanceId: String, runI
         ""
     }
     val buffer = supportsGpuDataBuffer()
-    var status = parseMediaStatus(instanceId, runId, query(), buffer)
+    var status = parseMediaStatus(instanceId, runId, query(check), buffer)
     if (status.renderer == null) {
-        // A slow first dumpsys can race service registration on a fresh system.
-        delay(400)
-        status = parseMediaStatus(instanceId, runId, query(), buffer)
+        // Ask the service manager for registration, bounded by the same
+        // guest command deadline. A missing renderer still fails closed.
+        val registered = "/system/bin/cmd -w SurfaceFlinger help >/dev/null 2>&1"
+        status = parseMediaStatus(instanceId, runId, query("$registered\n$check"), buffer)
     }
     Log.i("GuestMedia", "systemHeap=${status.systemHeap} gpuDataBuffer=$buffer renderer=${status.renderer}")
     return status
