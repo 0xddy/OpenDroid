@@ -24,11 +24,47 @@ HARNESS = r"""
 #include <unistd.h>
 #include <fcntl.h>
 #include "android_blob.h"
+#include "gfxstream/host/process_resources.h"
 #include "cereal/common/goldfish_vk_dispatch.h"
 using gfxstream::host::vk::VulkanDispatch;
 #include "selector.inc"
 #include "gpu.inc"
 #include "generation.inc"
+
+static void sequenceChecks() {
+    using namespace std::chrono_literals;
+    using gfxstream::host::ProcessResources;
+    auto process = ProcessResources::create();
+    auto* done = process->getSequenceNumberPtr();
+    std::atomic_bool exiting{false};
+    std::atomic_uint reports{0};
+    auto report = [&](uint32_t value) { assert(value == 1); ++reports; };
+    assert(process->waitForSequence(1, exiting, report));
+    done->store(UINT32_MAX);
+    assert(process->waitForSequence(0, exiting, report));
+    done->store(0);
+    auto wait = [&](uint32_t seq) {
+        return std::async(std::launch::async, [&, seq] {
+            return process->waitForSequence(seq, exiting, report);
+        });
+    };
+    auto pending = wait(2);
+    assert(pending.wait_for(10ms) == std::future_status::timeout);
+    done->store(1);
+    assert(pending.get());
+    auto duplicate = wait(1);
+    assert(duplicate.wait_for(10ms) == std::future_status::timeout);
+    exiting = true;
+    assert(!duplicate.get());
+    exiting = false;
+    auto gap = wait(3);
+    for (int i = 0; i < 300 && !reports; ++i) std::this_thread::sleep_for(10ms);
+    assert(reports == 1 && gap.wait_for(20ms) == std::future_status::timeout);
+    process->beginTeardown();
+    assert(!gap.get() && reports == 1 && *done == 1);
+    auto other = ProcessResources::create();
+    assert(other->waitForSequence(1, exiting, report));
+}
 
 static void blobFdChecks() {
     using gfxstream::host::vk::duplicateBlobFd;
@@ -220,6 +256,7 @@ int main() {
     gpuSelectionChecks();
     lifetimeChecks();
     blobFdChecks();
+    sequenceChecks();
     handles::check();
     for (auto api : {VK_API_VERSION_1_1, VK_API_VERSION_1_2, VK_API_VERSION_1_3, VK_API_VERSION_1_4}) {
         for (int mask = 0; mask < 32; ++mask) {
@@ -265,11 +302,18 @@ def check(backend, work):
         start = source.index(marker)
         (work / f"{name}.inc").write_text(source[start:source.index("\n};", start) + 3])
     (work / "test.cpp").write_text(HARNESS)
-    exe = work / "test"
-    subprocess.run([os.environ.get("CXX", "c++"), "-std=c++17", "-pthread", "-I", vulkan, "-I",
-                    backend / "third_party/vulkan/include", work / "test.cpp", "-o", exe], check=True)
-    subprocess.run([exe], check=True, timeout=10)
-    print("Vulkan 1.1–1.4: startup, GPU selection, 128 dispatch cases, fences, BLOB fds and handle reuse passed")
+    # test_android_color.cpp supplies a ref-counted fake gralloc on desktop.
+    (work / "android").mkdir()
+    (work / "android/hardware_buffer.h").touch()
+    for source in (work / "test.cpp", Path(__file__).with_name("test_android_color.cpp")):
+        exe = work / source.stem
+        subprocess.run([os.environ.get("CXX", "c++"), "-std=c++17", "-pthread", "-I", vulkan,
+                        "-I", backend / "host/common/include", "-I", backend / "common/base/include",
+                        "-I", backend / "third_party/vulkan/include", "-I", work,
+                        source, "-o", exe], check=True)
+        subprocess.run([exe], check=True, timeout=10)
+    print("Vulkan 1.1–1.4: startup, GPU selection, 128 dispatch cases, fences, BLOB fds, "
+          "handle reuse, sequence waits and AHB import/export passed")
 
 
 if __name__ == "__main__":
