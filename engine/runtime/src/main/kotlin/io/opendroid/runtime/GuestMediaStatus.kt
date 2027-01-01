@@ -14,14 +14,25 @@ data class GuestMediaStatus(
     val renderer: String?,
     val systemHeap: Boolean?,
     val gpuDataBuffer: Boolean?,
+    val eglDriver: String? = null,
+    val vulkanDriver: String? = null,
+    val sfBridgeLoaded: Boolean? = null,
 ) {
     val graphicsError: String?
-        get() = when {
-            renderer.isNullOrBlank() -> "无法确认系统渲染器，已中止启动。请检查镜像的图形组件。"
-            !renderer.contains("Gfxstream", ignoreCase = true) ||
-                listOf("SwiftShader", "llvmpipe", "lavapipe").any { renderer.contains(it, ignoreCase = true) } ->
-                "系统未使用 Vulkan GPU 加速。请检查宿主驱动和镜像的图形组件。"
-            else -> null
+        get() {
+            if (renderer.isNullOrBlank()) {
+                return "无法确认系统渲染器，已中止启动。请检查镜像的图形组件。"
+            }
+            val softwareRenderers = listOf("SwiftShader", "llvmpipe", "lavapipe", "softpipe")
+            if (softwareRenderers.any { renderer.contains(it, ignoreCase = true) }) {
+                return "系统未使用硬件 GPU 加速。请检查宿主驱动和镜像的图形组件。"
+            }
+            val viaGfxstreamVulkan = renderer.contains("Gfxstream", ignoreCase = true)
+            val viaGfxstreamGles = eglDriver == "emulation" && vulkanDriver == "gfxstream" && sfBridgeLoaded == true
+            if (!viaGfxstreamVulkan && !viaGfxstreamGles) {
+                return "系统未使用 Vulkan/GLES GPU 加速。请检查宿主驱动和镜像的图形组件。"
+            }
+            return null
         }
 }
 
@@ -51,12 +62,29 @@ internal fun parseMediaStatus(id: String, run: String, output: String, gpuBuffer
         "system_heap=0" -> false
         else -> null
     }
-    return GuestMediaStatus(id, run, renderer, heap, gpuBuffer)
+    val eglDriver = lines.firstOrNull { it.startsWith("egl=") }
+        ?.removePrefix("egl=")?.trim()?.takeIf { it.isNotEmpty() }
+    val vulkanDriver = lines.firstOrNull { it.startsWith("vulkan=") }
+        ?.removePrefix("vulkan=")?.trim()?.takeIf { it.isNotEmpty() }
+    val sfBridgeLoaded = when (lines.firstOrNull { it.startsWith("sf_bridge=") }) {
+        "sf_bridge=1" -> true
+        "sf_bridge=0" -> false
+        else -> null
+    }
+    return GuestMediaStatus(id, run, renderer, heap, gpuBuffer, eglDriver, vulkanDriver, sfBridgeLoaded)
 }
 
 internal suspend fun InstanceController.readMediaStatus(instanceId: String, runId: String): GuestMediaStatus {
     val check = """
         /vendor/bin/system_heap_probe
+        echo "egl=$(getprop ro.hardware.egl)"
+        echo "vulkan=$(getprop ro.hardware.vulkan)"
+        sf_pid=$(pidof -s surfaceflinger 2>/dev/null)
+        if [ -n "${'$'}sf_pid" ] && grep -qE 'libEGL_emulation\.so|vulkan\.gfxstream\.so' "/proc/${'$'}sf_pid/maps" 2>/dev/null; then
+            echo "sf_bridge=1"
+        else
+            echo "sf_bridge=0"
+        fi
         dumpsys SurfaceFlinger | grep -m1 '^[[:space:]]*GLES:'
     """.trimIndent()
     suspend fun query(command: String): String = try {
@@ -75,6 +103,10 @@ internal suspend fun InstanceController.readMediaStatus(instanceId: String, runI
         val registered = "/system/bin/cmd -w SurfaceFlinger help >/dev/null 2>&1"
         status = parseMediaStatus(instanceId, runId, query("$registered\n$check"), buffer)
     }
-    Log.i("GuestMedia", "systemHeap=${status.systemHeap} gpuDataBuffer=$buffer renderer=${status.renderer}")
+    Log.i(
+        "GuestMedia",
+        "systemHeap=${status.systemHeap} gpuDataBuffer=$buffer egl=${status.eglDriver} " +
+            "vulkan=${status.vulkanDriver} sfBridge=${status.sfBridgeLoaded} renderer=${status.renderer}",
+    )
     return status
 }

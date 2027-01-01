@@ -85,6 +85,9 @@ REQUIRED_LIBS=(
   "lib/arm64-v8a/libvine_kumquat.so"
   "lib/arm64-v8a/libgfxstream_backend.so"
   "lib/arm64-v8a/libvine_vk_gfxstream.so"
+  "lib/arm64-v8a/libvine_egl_gfxstream.so"
+  "lib/arm64-v8a/libvine_glesv1_gfxstream.so"
+  "lib/arm64-v8a/libvine_glesv2_gfxstream.so"
   "lib/arm64-v8a/libc++_shared.so"
   "lib/arm64-v8a/libvine_vold_shim.so"
 )

@@ -479,6 +479,20 @@ def check(backend, work):
             raise RuntimeError(f"ASG input reintroduced active waiting via {retry}")
     if "changed.wait_for(" in sequence or "use.wait_for(" in decoder:
         raise RuntimeError("Vulkan ordering and operation completion must use notifications")
+    # Host GLES + zero-copy Android AHB + native sync export invariants.
+    cb = (backend / "host/color_buffer.cpp").read_text()
+    frontend = (backend / "host/virtio_gpu_frontend.cpp").read_text()
+    egl_api = (backend / "host/gl/glestranslator/egl/egl_os_api_egl.cpp").read_text()
+    anb_ops = (vulkan / "vk_android_native_buffer_operations.cpp").read_text()
+    if "ensureColorBufferGl()" not in cb or "AHardwareBuffer" not in cb:
+        raise RuntimeError("ColorBuffer must lazily import Android AHB zero-copy into ColorBufferGl")
+    if "takeEmulatedEglFenceSyncFd" not in frontend or "AcquireSync(syncId)" not in frontend:
+        raise RuntimeError("VirtioGpuFrontend must export native GLES sync_fd via AcquireSync")
+    if "eglExportNativeFenceFDANDROID" not in (backend / "host/gl/emulated_egl_fence_sync.cpp").read_text() or \
+            "exportNativeFenceSyncFD" not in egl_api:
+        raise RuntimeError("Host GLES translator must export Android native sync_file fences")
+    if "ExternalMemory::Mode::AndroidAHB" not in decoder or "ExternalMemory::Mode::AndroidAHB" not in anb_ops:
+        raise RuntimeError("Android AHB Vulkan fast paths must stay active when gfxstream-gles is enabled")
     for source, marker, name in [(tracker, "class DeviceOpCompletion {", "completion"),
                                  (structs, "class FenceGeneration {", "generation"),
                                  (blobs, "struct BlobDescriptorType {", "blob")]:

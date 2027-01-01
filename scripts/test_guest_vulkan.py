@@ -6,7 +6,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from build_guest_vulkan import prepare_mesa
+from build_guest_vulkan import prepare_gfxstream_guest, prepare_mesa
 
 
 def function(source, signature):
@@ -61,6 +61,43 @@ def check(guest, work):
     print("Kumquat descriptor readiness and ownership passed")
 
 
+def check_guest_gles(gfx, work):
+    egl = (gfx / "guest/egl/egl.cpp").read_text()
+    host_conn = (gfx / "guest/OpenglSystemCommon/HostConnection.cpp").read_text()
+    proc_pipe = (gfx / "guest/OpenglSystemCommon/ProcessPipe.cpp").read_text()
+    if "kShareableOut" not in egl or "syncHelper->wait(acquireFenceFd, -1)" not in egl:
+        raise RuntimeError("Guest EGL must export shareable sync_fd and wait on dequeued acquireFenceFd")
+    if "kCapsetGfxStreamGles" not in host_conn or "static_cast<uint64_t>(-1)" not in proc_pipe:
+        raise RuntimeError("Guest GLES HostConnection/ProcessPipe kumquat wiring missing")
+    test_pb = work / "test_program_binary.cpp"
+    test_pb.write_text(
+        '#include <cassert>\n'
+        '#include "ProgramBinary.pb.h"\n'
+        'int main() {\n'
+        '  gfxstream::guest::gles2::ProgramBinaryInfo in;\n'
+        '  in.mutable_guest_program_info()->add_external_sampler_uniform_indices(3);\n'
+        '  in.mutable_guest_program_info()->add_external_sampler_uniform_indices(7);\n'
+        '  in.mutable_host_program_info()->set_binary_format(0x9250);\n'
+        '  in.mutable_host_program_info()->set_binary(std::string("\\x01\\x00\\xfe\\xff", 4));\n'
+        '  std::string bytes;\n'
+        '  assert(in.SerializeToString(&bytes));\n'
+        '  gfxstream::guest::gles2::ProgramBinaryInfo out;\n'
+        '  assert(out.ParseFromString(bytes));\n'
+        '  assert(out.guest_program_info().external_sampler_uniform_indices().size() == 2);\n'
+        '  assert(out.guest_program_info().external_sampler_uniform_indices()[0] == 3);\n'
+        '  assert(out.guest_program_info().external_sampler_uniform_indices()[1] == 7);\n'
+        '  assert(out.host_program_info().binary_format() == 0x9250);\n'
+        '  assert(out.host_program_info().binary().size() == 4);\n'
+        '  assert(!out.ParseFromString("bad"));\n'
+        '}\n'
+    )
+    exe = work / "test_program_binary"
+    subprocess.run([os.environ.get("CXX", "c++"), "-std=c++17",
+                    "-I", gfx / "guest/GLESv2_enc", test_pb, "-o", exe], check=True)
+    subprocess.run([exe], check=True, timeout=10)
+    print("Guest GLES kumquat sync, ASG wiring and ProgramBinary serializer passed")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cache", type=Path, required=True)
@@ -68,3 +105,4 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
         check(prepare_mesa(args.cache.resolve(), work) / "src/gfxstream/guest", work)
+        check_guest_gles(prepare_gfxstream_guest(args.cache.resolve(), work), work)

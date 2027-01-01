@@ -198,9 +198,11 @@ run {
         val script = rootProject.file("scripts/build_guest_vulkan.py")
         inputs.files(script, rootProject.file("scripts/build_gfxstream.py"),
             wayondroidSubmoduleDir.resolve("scripts/gpu/build-mesa-gfxstream-android.sh"),
+            wayondroidSubmoduleDir.resolve("scripts/gpu/build-guest-gles-android.sh"),
             cache.resolve("gfxstream.tgz"), cache.resolve("mesa-25.3.6.tar.xz"),
             cache.resolve("libdrm-2.4.123.tar.xz"))
         inputs.dir(wayondroidSubmoduleDir.resolve("deps/mesa-patches"))
+        inputs.dir(wayondroidSubmoduleDir.resolve("deps/gfxstream-patches/guest-gles"))
         inputs.file(wayondroidSubmoduleDir.resolve("gpu/asg_progress.h"))
         inputs.file(wayondroidSubmoduleDir.resolve("gpu/fence_status.h"))
         inputs.property("ndkVersion", android.ndkVersion)

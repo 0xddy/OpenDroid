@@ -192,6 +192,7 @@ object WayondroidHostProbe {
 
     private val gpuBinaries = listOf(
         "libvine_kumquat.so", "libgfxstream_backend.so", "libvine_vk_gfxstream.so",
+        "libvine_egl_gfxstream.so", "libvine_glesv1_gfxstream.so", "libvine_glesv2_gfxstream.so",
         "libc++_shared.so", "libvine_gralloc.so",
     )
 

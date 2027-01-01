@@ -54,10 +54,19 @@ def prepare_mesa(cache, work):
     return mesa
 
 
-def build(cache, ndk, out, work):
-    mesa = prepare_mesa(cache, work)
+def prepare_gfxstream_guest(cache, work):
     gfx = work / "gfxstream"
     unpack(checked(cache / "gfxstream.tgz", SOURCE), gfx)
+    patch_dir = FORK / "deps/gfxstream-patches/guest-gles"
+    if patch_dir.is_dir():
+        for patch in sorted(patch_dir.glob("[0-9]*.patch")):
+            subprocess.run(["patch", "-p1", "-i", patch], cwd=gfx, check=True)
+    return gfx
+
+
+def build(cache, ndk, out, work):
+    mesa = prepare_mesa(cache, work)
+    gfx = prepare_gfxstream_guest(cache, work)
     drm = checked(cache / "libdrm-2.4.123.tar.xz", DRM)
     packages = mesa / "subprojects/packagecache"
     packages.mkdir(exist_ok=True)
@@ -76,6 +85,9 @@ def build(cache, ndk, out, work):
     verify_encoder(obj / "build/src/gfxstream/guest/vulkan_enc/VkEncoder.cpp")
     out.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(obj / "vulkan.gfxstream.so", out / "libvine_vk_gfxstream.so")
+    shutil.copyfile(obj / "libEGL_emulation.so", out / "libvine_egl_gfxstream.so")
+    shutil.copyfile(obj / "libGLESv1_CM_emulation.so", out / "libvine_glesv1_gfxstream.so")
+    shutil.copyfile(obj / "libGLESv2_emulation.so", out / "libvine_glesv2_gfxstream.so")
 
 
 if __name__ == "__main__":

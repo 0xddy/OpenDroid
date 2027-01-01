@@ -36,4 +36,34 @@ class GuestMediaStatusTest {
         val result = parseMediaStatus("vm", "boot", "GLES: ANGLE (Vulkan, Virtio-GPU GFXStream (GPU))", false)
         assertNull(result.graphicsError)
     }
+
+    @Test
+    fun acceptsDirectGfxstreamGlesPassthroughWhenBridgeLoaded() {
+        val ok = parseMediaStatus(
+            "vm",
+            "boot",
+            "system_heap=1\negl=emulation\nvulkan=gfxstream\nsf_bridge=1\nGLES: Qualcomm, Adreno (TM) 650, OpenGL ES 3.1\n",
+            true,
+        )
+        assertNull(ok.graphicsError)
+        assertEquals("emulation", ok.eglDriver)
+        assertEquals("gfxstream", ok.vulkanDriver)
+        assertEquals(true, ok.sfBridgeLoaded)
+
+        val unverified = parseMediaStatus(
+            "vm",
+            "boot",
+            "system_heap=1\negl=emulation\nvulkan=gfxstream\nsf_bridge=0\nGLES: Qualcomm, Adreno (TM) 650, OpenGL ES 3.1\n",
+            true,
+        )
+        assertNotNull(unverified.graphicsError)
+
+        val software = parseMediaStatus(
+            "vm",
+            "boot",
+            "system_heap=1\negl=emulation\nvulkan=gfxstream\nsf_bridge=1\nGLES: Google Inc., SwiftShader, OpenGL ES 3.1\n",
+            true,
+        )
+        assertNotNull(software.graphicsError)
+    }
 }
