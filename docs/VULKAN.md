@@ -60,6 +60,12 @@
 
 Fork 的 [Mesa 补丁 06](../third_party/wayondroid/deps/mesa-patches/mesa/06-publish-before-tracker-cleanup.patch) 将已经编码完的单向指令提前到资源回调和注销句柄前发出。同步调用仍通过读回复发送请求，命令缓冲仍按原规则批量提交。宿主继续按序执行。构建时 [检查生成的 C++](../scripts/build_guest_vulkan.py)，覆盖当前 27 个单向释放调用和 2 个读回复的释放调用。见[双页实测](COMPATIBILITY.md#r14-systemui-与后台长测)。
 
+## 短生命周期绘制线程
+
+Probe 每次绘制都创建新的工作线程并释放 EGL 对象。第一轮长测仍发现 GPU 服务的线程数随测试次数增长。Mesa 的连接管理器创建 `IOStream` 时持有初始引用，编码器又持有一份引用。线程退出时连接管理器没有释放初始引用。此外，旧代码直接删除连接的编码器，即使队列或命令缓冲区仍在使用它。切换到新编码器后，如果旧编码器恰好销毁，还会清空刚保存的新指针。
+
+[补丁 07](../third_party/wayondroid/deps/mesa-patches/mesa/07-release-thread-streams.patch) 在销毁连接之后归还初始引用，连接只归还自己持有的编码器引用。队列和命令缓冲区切换时始终保留新指针。[离线测试](../scripts/test_guest_vulkan.py) 取打补丁后的析构、计数和切换代码，在无 GPU 的环境下验证重复建连、线程退出、同一编码器重复使用和跨线程移交。真机和 AVD 的线程、描述符及驻留内存趋势分开记录。
+
 ## 复测
 
 在仓库根目录执行。完整函数清单包含对应的核心版本、扩展名、别名、设备候选和调用文件行号。离线测试编译补丁中的实际分派函数，组合四个版本、两种扩展状态、功能开关和核心及扩展指针有无共 128 种情况，断言渲染通道创建和队列提交的选择。覆盖范围限于入口选择。
@@ -67,6 +73,7 @@ Fork 的 [Mesa 补丁 06](../third_party/wayondroid/deps/mesa-patches/mesa/06-pu
 ```bash
 cache="$HOME/AndroidDev/addons-cache/gpu"
 python3 -B scripts/test_vulkan_dispatch.py --cache "$cache"
+python3 -B scripts/test_guest_vulkan.py --cache "$cache"
 adb -s "$ANDROID_SERIAL" shell cmd gpu vkjson > /tmp/opendroid-vk.json
 python3 -B scripts/audit_vulkan.py --cache "$cache" \
     --vkjson /tmp/opendroid-vk.json --out /tmp/opendroid-vulkan.tsv
