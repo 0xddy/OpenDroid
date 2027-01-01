@@ -16,6 +16,7 @@ echo "=== [2/5] Running native APEX, dual-page ROM and all 13 module unit test s
 ANDROID_HOME="$SDK_DIR" python3 third_party/wayondroid/app/src/main/cpp/tests/native/test_apex.py
 bash -n tools/rom-builder/build.sh
 python3 -B scripts/test_vulkan_dispatch.py --cache "${OPENDROID_ADDONS_CACHE:-$HOME/AndroidDev/addons-cache}/gpu"
+python3 -B scripts/test_guest_vulkan.py --cache "${OPENDROID_ADDONS_CACHE:-$HOME/AndroidDev/addons-cache}/gpu"
 python3 -B scripts/test_prepare_r14_host.py -b
 python3 -B scripts/test_prepare_bundled_addons.py -b
 ANDROID_HOME="$SDK_DIR" python3 -B tools/rom-builder/test_package.py -b

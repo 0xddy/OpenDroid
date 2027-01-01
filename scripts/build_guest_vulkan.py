@@ -39,17 +39,23 @@ def verify_encoder(path):
     print(f"Verified publication before tracker cleanup for {len(checked_calls)} Vulkan commands")
 
 
-def build(cache, ndk, out, work):
+def unpack(archive, target):
+    target.mkdir()
+    subprocess.run(["tar", "-xf", archive, "--strip-components=1"], cwd=target, check=True)
+
+
+def prepare_mesa(cache, work):
     mesa = work / "mesa"
-    gfx = work / "gfxstream"
-    for target, archive in (
-        (mesa, checked(cache / "mesa-25.3.6.tar.xz", MESA)),
-        (gfx, checked(cache / "gfxstream.tgz", SOURCE)),
-    ):
-        target.mkdir()
-        subprocess.run(["tar", "-xf", archive, "--strip-components=1"], cwd=target, check=True)
+    unpack(checked(cache / "mesa-25.3.6.tar.xz", MESA), mesa)
     for patch in sorted((FORK / "deps/mesa-patches/mesa").glob("[0-9]*.patch")):
         subprocess.run(["patch", "-p1", "-i", patch], cwd=mesa, check=True)
+    return mesa
+
+
+def build(cache, ndk, out, work):
+    mesa = prepare_mesa(cache, work)
+    gfx = work / "gfxstream"
+    unpack(checked(cache / "gfxstream.tgz", SOURCE), gfx)
     drm = checked(cache / "libdrm-2.4.123.tar.xz", DRM)
     packages = mesa / "subprojects/packagecache"
     packages.mkdir(exist_ok=True)

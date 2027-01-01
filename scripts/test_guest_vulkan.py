@@ -1,0 +1,45 @@
+#!/usr/bin/env python3
+"""Exercise the patched Mesa connection destructors and encoder handoff on CPU."""
+import argparse
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+from build_guest_vulkan import prepare_mesa
+
+
+def function(source, signature):
+    start = source.index(signature)
+    return source[start:source.index("\n}", start) + 2]
+
+
+def check(guest, work):
+    enc = guest / "vulkan_enc"
+    manager = (guest / "connection-manager/GfxStreamConnectionManager.cpp").read_text()
+    connection = (enc / "GfxStreamVulkanConnection.cpp").read_text()
+    tracker = (enc / "ResourceTracker.cpp").read_text()
+    impl = (enc / "VkEncoder.cpp.inl").read_text()
+    code = [
+        impl[impl.index("void VkEncoder::incRef()"):impl.index("std::string VkEncoder::getPacketContents")],
+        function(connection, "GfxStreamVulkanConnection::~GfxStreamVulkanConnection()"),
+        function(manager, "GfxStreamConnectionManager::~GfxStreamConnectionManager()"),
+        function(tracker, "uint32_t ResourceTracker::syncEncodersForCommandBuffer("),
+        function(tracker, "uint32_t ResourceTracker::syncEncodersForQueue("),
+    ]
+    (work / "lifetime.inc").write_text("\n".join(code))
+    exe = work / "lifetime"
+    subprocess.run([os.environ.get("CXX", "c++"), "-std=c++17", "-I", work,
+                    "-I", guest / "iostream/include",
+                    Path(__file__).with_suffix(".cpp"), "-o", exe], check=True)
+    subprocess.run([exe], check=True, timeout=10)
+    print("Mesa stream release and encoder handoff passed")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--cache", type=Path, required=True)
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory() as tmp:
+        work = Path(tmp)
+        check(prepare_mesa(args.cache.resolve(), work) / "src/gfxstream/guest", work)
