@@ -67,6 +67,13 @@ struct HealthState {
     std::vector<AIBinder*> callbacks;
     std::atomic<bool> alive{true};
     WorkerWake wake;
+    std::atomic<bool> snapshot_requested{false};
+
+    void request_snapshot() {
+        snapshot_requested.store(true);
+        wake.notify();
+    }
+
     std::thread worker;
 };
 
@@ -201,6 +208,10 @@ void health_worker_loop() {
     int fd = -1;
     hw_bridge_desc_t desc{};
     while (g_health.alive.load()) {
+        // Android's BatteryService waits for an initial callback during
+        // boot. The host publishes its descriptor only after boot completes.
+        // A wake consumed by a reconnect timer must still deliver this request.
+        if (g_health.snapshot_requested.exchange(false)) notify_callbacks(snapshot());
         if (fd < 0) {
             if (hw_read_bridge_descriptor(&desc)) fd = wake.connect_loopback(desc.port);
             if (fd >= 0) {
@@ -218,10 +229,7 @@ void health_worker_loop() {
             }
         } else {
             int ready = wake.wait(fd);
-            if (ready == 0) {
-                if (g_health.alive.load()) notify_callbacks(snapshot());
-                continue;
-            }
+            if (ready == 0) continue;
             if (ready < 0 && errno == EINTR) continue;
         }
         char response[2048];
@@ -256,7 +264,7 @@ binder_status_t health_on_transact(AIBinder*, transaction_code_t code, const APa
                         g_health.callbacks.push_back(cb);
                     }
                 }
-                g_health.wake.notify();
+                g_health.request_snapshot();
             }
             return hal::aidl::write_ok(out);
         }
@@ -277,7 +285,7 @@ binder_status_t health_on_transact(AIBinder*, transaction_code_t code, const APa
             return hal::aidl::write_ok(out);
         }
         case TX_UPDATE: {
-            g_health.wake.notify();
+            g_health.request_snapshot();
             return hal::aidl::write_ok(out);
         }
         case TX_GET_CHARGE_COUNTER: {
