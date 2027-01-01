@@ -26,8 +26,10 @@ HARNESS = r"""
 #include "android_blob.h"
 #include "fence_status_table.h"
 #include "gfxstream/host/process_resources.h"
+#include "gfxstream/containers/HybridEntityManager.h"
 #include "cereal/common/goldfish_vk_dispatch.h"
 using gfxstream::host::vk::VulkanDispatch;
+#include "rwmutex.inc"
 #include "selector.inc"
 #include "gpu.inc"
 #include "completion.inc"
@@ -348,6 +350,76 @@ static void fenceStatusManagerChecks() {
     assert((static_cast<uint32_t>(bh1) & kAsyncBufferIndexBit) != 0);
 }
 
+static void lockAndShardChecks() {
+    // Verify DecoderRwMutex allows concurrent readers and exclusive writers.
+    DecoderRwMutex rw;
+    std::atomic<int> activeReaders{0};
+    std::atomic<int> maxConcurrentReaders{0};
+    std::atomic<int> sharedValue{0};
+    std::vector<std::thread> threads;
+    for (int t = 0; t < 4; ++t) {
+        threads.emplace_back([&] {
+            for (int i = 0; i < 400; ++i) {
+                DecoderReadLock rd(rw);
+                int cur = activeReaders.fetch_add(1, std::memory_order_acq_rel) + 1;
+                int prev = maxConcurrentReaders.load(std::memory_order_relaxed);
+                while (cur > prev && !maxConcurrentReaders.compare_exchange_weak(prev, cur)) {}
+                volatile int v = sharedValue.load(std::memory_order_relaxed);
+                (void)v;
+                activeReaders.fetch_sub(1, std::memory_order_acq_rel);
+            }
+        });
+    }
+    threads.emplace_back([&] {
+        for (int i = 0; i < 200; ++i) {
+            DecoderWriteLock wr(rw);
+            assert(activeReaders.load(std::memory_order_acquire) == 0);
+            sharedValue.fetch_add(1, std::memory_order_relaxed);
+        }
+    });
+    for (auto& th : threads) th.join();
+    assert(sharedValue.load() == 200);
+    assert(maxConcurrentReaders.load() >= 1);
+
+    // Verify sharded HybridEntityManager handles concurrent addFixedNoBump + get_const + remove.
+    gfxstream::base::HybridEntityManager<64, uint64_t, uint64_t> store;
+    const uint64_t hLow = store.add(111, 1);
+    assert(store.get_const(hLow) && *store.get_const(hLow) == 111);
+    // Reject low index in addFixedNoBump.
+    assert(!store.addFixedNoBump(10, 999));
+    // Populate across all 16 shards using high-range handles (same pattern as async VkBuffers).
+    std::vector<uint64_t> highHandles;
+    for (uint32_t i = 0; i < 256; ++i) {
+        const uint64_t h = (1ULL << 48) | (1ULL << 32) | (0x10000000u + i);
+        assert(store.addFixedNoBump(h, 1000 + i));
+        assert(!store.addFixedNoBump(h, 2000 + i));
+        highHandles.push_back(h);
+    }
+    std::atomic<bool> stop{false};
+    std::vector<std::thread> readers;
+    for (int t = 0; t < 4; ++t) {
+        readers.emplace_back([&, t] {
+            while (!stop.load(std::memory_order_relaxed)) {
+                for (size_t i = t; i < 128; i += 4) {
+                    const uint64_t* p = store.get_const(highHandles[i]);
+                    assert(p && *p == 1000 + i);
+                }
+            }
+        });
+    }
+    // Concurrently add/remove in the upper half while readers read the lower half.
+    for (int round = 0; round < 20; ++round) {
+        for (size_t i = 128; i < 256; ++i) store.remove(highHandles[i]);
+        for (size_t i = 128; i < 256; ++i) {
+            assert(store.addFixedNoBump(highHandles[i], 1000 + i));
+        }
+    }
+    stop.store(true, std::memory_order_relaxed);
+    for (auto& th : readers) th.join();
+    store.clear();
+    assert(store.get_const(highHandles[0]) == nullptr);
+}
+
 int main() {
     startup::check();
     gpuSelectionChecks();
@@ -356,6 +428,7 @@ int main() {
     sequenceChecks();
     handles::check();
     fenceStatusManagerChecks();
+    lockAndShardChecks();
     for (auto api : {VK_API_VERSION_1_1, VK_API_VERSION_1_2, VK_API_VERSION_1_3, VK_API_VERSION_1_4}) {
         for (int mask = 0; mask < 32; ++mask) {
             const bool render = mask & 1, sync = mask & 2, feature = mask & 4;
@@ -384,6 +457,9 @@ def check(backend, work):
     handles = (vulkan / "vulkan_boxed_handles.cpp").read_text()
     (work / "box.inc").write_text(handles[handles.index("void BoxedHandleManager::update("):
                                           handles.index("void BoxedHandleManager::removeDelayed(")])
+    start = decoder.index("class CAPABILITY(\"mutex\") DecoderRwMutex {")
+    end = decoder.index("\nclass VkDecoderGlobalState::Impl {", start)
+    (work / "rwmutex.inc").write_text(decoder[start:end])
     start = decoder.index("static void configureAndroidDispatch(")
     end = decoder.index("\n}", start) + 2
     (work / "selector.inc").write_text(decoder[start:end])
