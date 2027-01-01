@@ -16,6 +16,12 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChangedBy
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.mapNotNull
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -95,8 +101,21 @@ class CameraHardwareBroker(
     private val droppedCount = AtomicLong(0L)
     private val staleDroppedCount = AtomicLong(0L)
 
-    @Volatile
-    private var activeSession: ActiveCameraSession? = null
+    private val session = MutableStateFlow<ActiveCameraSession?>(null)
+    private var activeSession: ActiveCameraSession?
+        get() = session.value
+        set(value) { session.value = value }
+    private val previewGeneration = MutableStateFlow(0L)
+
+    suspend fun awaitRelease() {
+        session.first { it == null }
+    }
+
+    // Conflate notifications, not image data. Slow receivers see only the
+    // newest buffer, with ownership rechecked after every suspension.
+    fun previewFrames(sessionId: String): Flow<CameraPreviewBuffer> =
+        previewGeneration.mapNotNull { latestPreviewBuffer(sessionId) }
+            .distinctUntilChangedBy { it.sequence }
 
     @Volatile
     private var acceptingFrames: Boolean = false
@@ -357,6 +376,7 @@ class CameraHardwareBroker(
             staleDroppedCount.incrementAndGet()
             return
         }
+        previewGeneration.update { it + 1 }
         if (frameFlow.tryEmit(RoutedCameraFrame(runId, sessionId, frame))) {
             deliveredCount.incrementAndGet()
         } else {

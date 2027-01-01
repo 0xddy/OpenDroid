@@ -43,9 +43,10 @@
 | [Gfxstream](https://codeload.github.com/google/gfxstream/tar.gz/7f77a8faf1d67311deec9d9a1e5301223c06a039) | `gfxstream.tgz` | 宿主后端和客体 gralloc 头文件 |
 | [Mesa 25.3.6](https://archive.mesa3d.org/mesa-25.3.6.tar.xz) | `mesa-25.3.6.tar.xz` | 客体 HAL、Vulkan 编码器和 Kumquat FFI |
 | [libdrm 2.4.123](https://dri.freedesktop.org/libdrm/libdrm-2.4.123.tar.xz) | `libdrm-2.4.123.tar.xz` | Mesa 子项目 |
-| [Wayondroid 调试包](https://github.com/yoro1836/wayondroid/releases/download/dev/wayondroid-debug.apk) | `wayondroid-a45f80b.apk` | 仅提取 `libvine_kumquat.so` 和 `libc++_shared.so` |
+| [rutabaga_gfx](https://codeload.github.com/magma-gpu/rutabaga_gfx/tar.gz/2f0c6a55fd36e61b22a1b3679f69d4273c056602) | `rutabaga_gfx.tgz` | 与 Fork 的 Rust 源码一起编译 `libvine_kumquat.so` |
+| [Wayondroid 调试包](https://github.com/yoro1836/wayondroid/releases/download/dev/wayondroid-debug.apk) | `wayondroid-a45f80b.apk` | 仅提取 `libc++_shared.so` |
 
-编译机需要 Python 3、Git、patch、pkg-config 和带 Cargo 的 Rust 工具链。首次构建会按 Fork 的 `deps/mesa-patches/Cargo.lock` 下载依赖。缓存齐备后可用 `CARGO_NET_OFFLINE=true` 离线编译客体驱动。
+编译机需要 Python 3、Git、patch、pkg-config 和带 Cargo 的 Rust 工具链。首次构建会按 Fork 的 `deps/mesa-patches/Cargo.lock` 和 `gpu/kumquat/Cargo.lock` 下载依赖。缓存齐备后可用 `CARGO_NET_OFFLINE=true` 离线编译客体驱动。
 
 ```bash
 git submodule sync --recursive

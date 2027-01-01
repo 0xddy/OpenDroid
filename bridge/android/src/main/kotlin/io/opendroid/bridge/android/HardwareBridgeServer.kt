@@ -34,7 +34,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.launch
 
 /**
@@ -158,6 +162,7 @@ class HardwareBridgeServer(
             runCatching { client.close() }
             return null
         }
+        runCatching { client.tcpNoDelay = true }
         val conn = ClientConnection(client, runId)
         activeClients.add(conn)
         conn
@@ -223,23 +228,41 @@ class HardwareBridgeServer(
     private suspend fun handleClient(conn: ClientConnection, instanceId: String, runId: String) {
         val socket = conn.socket
         val ownedSessions = conn.ownedChannels
-        val writeLock = Any()
-        var writer: BufferedWriter? = null
-
+        val outbox = Channel<BridgeWireMessage>(64)
         fun sendMessage(msg: BridgeWireMessage) {
-            synchronized(writeLock) {
-                runCatching {
-                    writer?.write(BridgeWireProtocol.encode(msg))
-                    writer?.newLine()
-                    writer?.flush()
-                }
-            }
+            // Isolate a stalled peer. Never silently discard a control reply.
+            if (outbox.trySend(msg).isFailure) runCatching { socket.close() }
         }
 
         try {
             coroutineScope {
                 val input = BufferedInputStream(socket.getInputStream())
-                writer = BufferedWriter(OutputStreamWriter(socket.getOutputStream(), Charsets.UTF_8))
+                val writer = BufferedWriter(OutputStreamWriter(socket.getOutputStream(), Charsets.UTF_8))
+                launch(Dispatchers.IO) {
+                    try {
+                        for (first in outbox) {
+                            var next: BridgeWireMessage? = first
+                            var count = 0
+                            while (next != null) {
+                                val msg = next
+                                val sample = when (msg.type) {
+                                    BridgeWireProtocol.TYPE_LOCATION, BridgeWireProtocol.TYPE_MOTION,
+                                    BridgeWireProtocol.TYPE_CAMERA_FRAME -> true
+                                    else -> false
+                                }
+                                if (!sample || (ownedSessions.containsKey(msg.sessionId) && broker.isSessionActive(msg.sessionId))) {
+                                    writer.write(BridgeWireProtocol.encode(msg))
+                                    writer.newLine()
+                                }
+                                if (++count == 16) break
+                                next = outbox.tryReceive().getOrNull()
+                            }
+                            writer.flush()
+                        }
+                    } finally {
+                        runCatching { socket.close() }
+                    }
+                }
 
                 // Child coroutines scoped strictly to this client handler lifecycle
                 val locJob = launch(Dispatchers.IO) {
@@ -569,6 +592,7 @@ class HardwareBridgeServer(
                     locJob.cancel()
                     motionJob.cancel()
                     camJob.cancel()
+                    outbox.close()
                 }
             }
         } catch (_: Exception) {
@@ -610,7 +634,7 @@ class HardwareBridgeServer(
             var result = broker.open(req)
             // Handle brief async close-before-reopen overlap when Camera2 switches BACK <-> FRONT.
             if (result is OpenResult.Rejected && result.errorCode == EngineErrorCode.BUSY) {
-                delay(120L)
+                withTimeoutOrNull(120L) { broker.camera.awaitRelease() }
                 result = broker.open(req)
             }
             when (result) {
@@ -630,60 +654,55 @@ class HardwareBridgeServer(
             }
 
             val sid = sessionId
-            while (!socket.isClosed) {
-                val cmdLine = readBoundedLine(input, 512)?.getOrNull()?.trim() ?: break
-                if (cmdLine == "CLOSE") break
-                if (!broker.camera.hasActiveSession(sid)) {
-                    writeCameraFrameHeader(output, kind = 0, w = 0, h = 0, crFirst = 0, bytes = 0)
-                    output.flush()
-                    break
+            coroutineScope {
+                val writes = Mutex()
+                var stream: Job? = null
+                suspend fun writeFrame(kind: Int, bytes: ByteArray?, w: Int = 0, h: Int = 0, cr: Int = 0) {
+                    writes.withLock {
+                        if (!broker.camera.hasActiveSession(sid)) {
+                            socket.close()
+                            return
+                        }
+                        val length = bytes?.size ?: 0
+                        writeCameraFrameHeader(output, if (length > 0) kind else 0, w, h, cr, length)
+                        if (bytes != null) output.write(bytes)
+                        output.flush()
+                    }
                 }
-                when {
-                    cmdLine == "FRAME" -> {
-                        var buf = broker.camera.latestPreviewBuffer(sid)
-                        if (buf == null) {
-                            // Brief warmup wait on first preview frame after Camera2 open.
-                            repeat(15) {
-                                if (buf != null || !broker.camera.hasActiveSession(sid)) return@repeat
-                                delay(15L)
-                                buf = broker.camera.latestPreviewBuffer(sid)
+                try {
+                    while (!socket.isClosed) {
+                        val line = readBoundedLine(input, 512)?.getOrNull()?.trim() ?: break
+                        if (line == "CLOSE" || !broker.camera.hasActiveSession(sid)) break
+                        when {
+                            line == "STREAM" && stream == null -> {
+                                stream = launch(Dispatchers.IO) {
+                                    try {
+                                        broker.camera.previewFrames(sid).collect { frame ->
+                                            writeFrame(1, frame.nv21Bytes, frame.width, frame.height, if (frame.crFirst) 1 else 0)
+                                        }
+                                    } finally {
+                                        runCatching { socket.close() }
+                                    }
+                                }
                             }
+                            line == "FRAME" && stream == null -> {
+                                // Older clients may still ask for a single image.
+                                val frame = withTimeoutOrNull(225L) { broker.camera.previewFrames(sid).first() }
+                                if (frame == null) writeFrame(0, null)
+                                else writeFrame(1, frame.nv21Bytes, frame.width, frame.height, if (frame.crFirst) 1 else 0)
+                            }
+                            line.startsWith("STILL") -> {
+                                val parts = line.split(' ')
+                                val quality = parts.getOrNull(1)?.toIntOrNull() ?: 85
+                                val orientation = parts.getOrNull(2)?.toIntOrNull() ?: 0
+                                writeFrame(2, broker.camera.capturePhoto(sid, quality, orientation).getOrNull())
+                            }
+                            else -> writeFrame(0, null)
                         }
-                        val frame = buf
-                        if (frame != null && broker.camera.hasActiveSession(sid)) {
-                            writeCameraFrameHeader(
-                                output,
-                                kind = 1,
-                                w = frame.width,
-                                h = frame.height,
-                                crFirst = if (frame.crFirst) 1 else 0,
-                                bytes = frame.nv21Bytes.size,
-                            )
-                            output.write(frame.nv21Bytes)
-                        } else {
-                            writeCameraFrameHeader(output, kind = 0, w = 0, h = 0, crFirst = 0, bytes = 0)
-                        }
-                        output.flush()
                     }
-
-                    cmdLine.startsWith("STILL") -> {
-                        val stillParts = cmdLine.split(' ')
-                        val quality = stillParts.getOrNull(1)?.toIntOrNull() ?: 85
-                        val orientation = stillParts.getOrNull(2)?.toIntOrNull() ?: 0
-                        val photo = broker.camera.capturePhoto(sid, quality, orientation).getOrNull()
-                        if (photo != null && photo.isNotEmpty() && broker.camera.hasActiveSession(sid)) {
-                            writeCameraFrameHeader(output, kind = 2, w = 0, h = 0, crFirst = 0, bytes = photo.size)
-                            output.write(photo)
-                        } else {
-                            writeCameraFrameHeader(output, kind = 0, w = 0, h = 0, crFirst = 0, bytes = 0)
-                        }
-                        output.flush()
-                    }
-
-                    else -> {
-                        writeCameraFrameHeader(output, kind = 0, w = 0, h = 0, crFirst = 0, bytes = 0)
-                        output.flush()
-                    }
+                } finally {
+                    stream?.cancel()
+                    runCatching { socket.close() }
                 }
             }
         } catch (_: Exception) {

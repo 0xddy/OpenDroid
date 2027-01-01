@@ -59,7 +59,8 @@ import kotlinx.coroutines.launch
  * never import engine-specific classes directly.
  */
 interface DisplaySession {
-    fun open(bufferPath: String, refreshHz: Int): Boolean
+    suspend fun awaitOpen(bufferPath: String, refreshHz: Int): Boolean
+    suspend fun awaitFirstDraw()
     fun attachSurface(surface: Surface)
     fun detachSurface()
     fun pollStats(): DisplayStats
@@ -207,7 +208,7 @@ class OpenDroidRuntime(
             scope = scope,
             verifyGuestGraphics = { id, run ->
                 val status = controller.readMediaStatus(id.value, run.value)
-                currentMediaStatus.value = status
+                if (controller.observe(id.value).value.activeRunId == run.value) currentMediaStatus.value = status
                 status.graphicsError
             },
             beforeStartOverlay = { id, instanceDir ->
@@ -665,7 +666,8 @@ class OpenDroidRuntime(
     fun createDisplaySession(): DisplaySession {
         val binding = WayondroidDisplayBinding()
         return object : DisplaySession {
-            override fun open(bufferPath: String, refreshHz: Int): Boolean = binding.open(bufferPath, refreshHz)
+            override suspend fun awaitOpen(bufferPath: String, refreshHz: Int) = binding.awaitOpen(bufferPath, refreshHz)
+            override suspend fun awaitFirstDraw() = binding.awaitFirstDraw()
             override fun attachSurface(surface: Surface) = binding.attachSurface(surface)
             override fun detachSurface() = binding.detachSurface()
             override fun pollStats(): DisplayStats = binding.pollStats()

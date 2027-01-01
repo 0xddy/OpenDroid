@@ -39,6 +39,12 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -66,6 +72,7 @@ class DefaultInstanceController(
     private val admissionLock = Mutex()
     private val allStatesLock = Any()
     private val startingInstances = mutableSetOf<String>()
+    private val startJobs = ConcurrentHashMap<String, Job>()
     private val importInProgress = AtomicBoolean(false)
     private val hostInForeground = AtomicBoolean(true)
     private val locks = ConcurrentHashMap<String, Mutex>()
@@ -466,7 +473,7 @@ class DefaultInstanceController(
         }
     }
 
-    private suspend fun handleStart(cmd: InstanceCommand.Start): OperationReceipt {
+    private suspend fun handleStart(cmd: InstanceCommand.Start): OperationReceipt = coroutineScope {
         // Single-instance admission guard (dev preview runs at most one active or unconfirmed container at a time).
         val conflictId = admissionLock.withLock {
             val active = states.entries.firstOrNull { (id, flow) ->
@@ -481,7 +488,7 @@ class DefaultInstanceController(
             conflict
         }
         if (conflictId != null) {
-            return OperationReceipt(
+            return@coroutineScope OperationReceipt(
                 operationId = cmd.operationId,
                 accepted = false,
                 message = "已有其他实例（$conflictId）正在运行或停止中，首版仅支持单实例运行",
@@ -490,13 +497,13 @@ class DefaultInstanceController(
         }
 
         try {
-            return lockFor(cmd.instanceId).withLock {
+            val (updatedMeta, runId, start) = lockFor(cmd.instanceId).withLock {
                 val current = stateFlowFor(cmd.instanceId).value
                 if (current.isActive) {
-                    return@withLock OperationReceipt(cmd.operationId, accepted = true, message = "容器已在运行或启动中")
+                    return@coroutineScope OperationReceipt(cmd.operationId, accepted = true, message = "容器已在运行或启动中")
                 }
                 if (current.status == InstanceStatus.STOPPING || current.activeRunId != null) {
-                    return@withLock OperationReceipt(
+                    return@coroutineScope OperationReceipt(
                         cmd.operationId,
                         accepted = false,
                         message = "容器上次启动或停止尚未确认退出，请先点击停止再重试",
@@ -519,7 +526,7 @@ class DefaultInstanceController(
                             stageMessage = msg,
                         )
                     }
-                    return@withLock OperationReceipt(
+                    return@coroutineScope OperationReceipt(
                         cmd.operationId,
                         accepted = false,
                         message = msg,
@@ -528,7 +535,7 @@ class DefaultInstanceController(
                 }
                 if (meta.pendingCleanup) {
                     val msg = "实例已被标记待清理，拒绝重新启动以免下次启动被自动清除"
-                    return@withLock OperationReceipt(
+                    return@coroutineScope OperationReceipt(
                         cmd.operationId,
                         accepted = false,
                         message = msg,
@@ -555,7 +562,7 @@ class DefaultInstanceController(
                             metadata = meta,
                         )
                     }
-                    return@withLock OperationReceipt(
+                    return@coroutineScope OperationReceipt(
                         cmd.operationId,
                         accepted = false,
                         message = incompatibleReason,
@@ -587,7 +594,7 @@ class DefaultInstanceController(
                             stageMessage = "无法写入实例元数据",
                         )
                     }
-                    return@withLock OperationReceipt(
+                    return@coroutineScope OperationReceipt(
                         cmd.operationId,
                         accepted = false,
                         message = msg,
@@ -639,11 +646,35 @@ class DefaultInstanceController(
                     )
                 }
 
+                // Register before releasing the state lock. Stop can now
+                // cancel preparation without racing a later native start.
+                val job = async(start = CoroutineStart.LAZY) {
+                    runCatching {
+                        engine.initialize()
+                        engine.create(updatedMeta.toEngineConfig(instanceDir))
+                        ensureEventCollector(id)
+                        engine.start(id, runId)
+                    }
+                }
+                startJobs[cmd.instanceId] = job
+                Triple(updatedMeta, runId, job)
+            }
+            val result = try {
+                start.await()
+            } catch (e: CancellationException) {
+                currentCoroutineContext().ensureActive()
+                return@coroutineScope OperationReceipt(cmd.operationId, accepted = false, message = "启动已取消")
+            } finally {
+                startJobs.remove(cmd.instanceId, start)
+            }
+            lockFor(cmd.instanceId).withLock {
+                val instanceDir = resolveInstanceDir(cmd.instanceId)
+                val current = stateFlowFor(cmd.instanceId).value
+                if (result.isFailure && current.activeRunId != runId.value) {
+                    return@withLock OperationReceipt(cmd.operationId, false, current.stageMessage, current.errorCode)
+                }
                 try {
-                    engine.initialize()
-                    engine.create(updatedMeta.toEngineConfig(instanceDir))
-                    ensureEventCollector(id)
-                    engine.start(id, runId)
+                    result.getOrThrow()
                     OperationReceipt(cmd.operationId, accepted = true, message = "已提交启动请求")
                 } catch (e: EngineStartIndeterminateException) {
                     // Start reply timed out after dispatch: helper may still be booting.
@@ -691,7 +722,7 @@ class DefaultInstanceController(
                 }
             }
         } finally {
-            admissionLock.withLock { startingInstances.remove(cmd.instanceId) }
+            withContext(NonCancellable) { admissionLock.withLock { startingInstances.remove(cmd.instanceId) } }
         }
     }
 
@@ -716,6 +747,9 @@ class DefaultInstanceController(
                 )
             }
 
+            // The preparation job never needs this controller lock. Wait
+            // for its last filesystem write before releasing the instance.
+            startJobs.remove(cmd.instanceId)?.cancelAndJoin()
             permissions.setHardwarePausedForBackground(id, false)
             if (runIdStr != null) {
                 hardwareBroker.revokeAll(runIdStr, StopReason.INSTANCE_STOPPING)

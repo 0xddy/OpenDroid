@@ -1,6 +1,7 @@
 package io.opendroid.engine.wayondroid
 
 import android.os.Build
+import android.os.FileObserver
 import android.view.Surface
 import com.hexadecinull.vineos.native.VineRuntime
 import io.opendroid.engine.api.ApkInstallResult
@@ -22,7 +23,10 @@ import io.opendroid.engine.api.TouchAction
 import io.opendroid.engine.api.TouchContact
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
@@ -47,6 +51,42 @@ class WayondroidDisplayBinding {
     private val lock = Any()
     private var handle: Long = 0L
     private var attachedSurface: Surface? = null
+    private var available = CompletableDeferred<Unit>()
+    private var submitted = CompletableDeferred<Unit>()
+
+    // Arm each parent watch before checking the child. The display server
+    // publishes a fully initialized file with rename(), including on restart.
+    @Suppress("DEPRECATION")
+    private suspend fun awaitFile(file: File) {
+        if (file.exists()) return
+        val parent = file.parentFile ?: return
+        if (!parent.exists()) awaitFile(parent)
+        val ready = CompletableDeferred<Unit>()
+        val observer = object : FileObserver(parent.path, CREATE or MOVED_TO) {
+            override fun onEvent(event: Int, path: String?) {
+                if (path == file.name) ready.complete(Unit)
+            }
+        }
+        observer.startWatching()
+        try {
+            if (!file.exists()) ready.await()
+        } finally {
+            observer.stopWatching()
+        }
+    }
+
+    suspend fun awaitOpen(path: String, refreshHz: Int): Boolean {
+        awaitFile(File(path))
+        if (!open(path, refreshHz)) return false
+        val frame = synchronized(lock) { available }
+        frame.await()
+        return true
+    }
+
+    suspend fun awaitFirstDraw() {
+        val frame = synchronized(lock) { submitted }
+        frame.await()
+    }
 
     val isNativeLoaded: Boolean
         get() = VineRuntime.isLoaded
@@ -58,10 +98,16 @@ class WayondroidDisplayBinding {
             val opened = VineRuntime.openDisplay(vinefbPath)
             if (opened == 0L) return false
             handle = opened
+            val ready = CompletableDeferred<Unit>().also { available = it }
+            val drawn = CompletableDeferred<Unit>().also { submitted = it }
+            VineRuntime.onDisplayFrames(opened, { ready.complete(Unit) }, { drawn.complete(Unit) })
             VineRuntime.setDisplayFrameRate(opened, refreshHz)
             attachedSurface?.let { surface ->
                 VineRuntime.attachSurface(opened, surface)
-                VineRuntime.startRendering(opened)
+            }
+            if (!VineRuntime.startRendering(opened)) {
+                close()
+                return false
             }
             return true
         }
@@ -110,6 +156,8 @@ class WayondroidDisplayBinding {
                 VineRuntime.detachSurface(current)
                 VineRuntime.closeDisplay(current)
                 handle = 0L
+                available.cancel()
+                submitted.cancel()
             }
         }
     }
@@ -167,6 +215,7 @@ class WayondroidEngine(
         val runId: RunId,
         var nativeSawStart: Boolean = false,
         var graphicsVerified: Boolean = false,
+        var verification: Job? = null,
     )
 
     private val configs = ConcurrentHashMap<String, InstanceConfig>()
@@ -253,7 +302,7 @@ class WayondroidEngine(
             val instanceDir = File(cfg.instanceDirPath)
             val extractRes = withContext(Dispatchers.IO) { WayondroidRootfsPrep.ensureExtracted(instanceDir) }
             if (extractRes.isFailure) {
-                activeRuns.remove(id.value)
+                removeRun(id.value)
                 val err = extractRes.exceptionOrNull()?.message ?: "预解包根文件系统失败"
                 emitEvent(
                     EngineEvent(
@@ -271,7 +320,7 @@ class WayondroidEngine(
                     withContext(Dispatchers.IO) { beforeStartOverlay.invoke(id, instanceDir) }
                 } catch (e: Exception) {
                     // Nothing has been dispatched to the helper yet.
-                    activeRuns.remove(id.value)
+                    removeRun(id.value)
                     throw e
                 }
             }
@@ -296,7 +345,7 @@ class WayondroidEngine(
                     // Retain activeRuns so late state events remain routed and stop() reconciles cleanly.
                     throw EngineStartIndeterminateException(err)
                 }
-                activeRuns.remove(id.value)
+                removeRun(id.value)
                 emitEvent(
                     EngineEvent(
                         instanceId = id,
@@ -349,7 +398,7 @@ class WayondroidEngine(
     override suspend fun stop(id: InstanceId, runId: RunId) {
         lockFor(id.value).withLock {
             stopHelperLocked(id)
-            val finishedRun = activeRuns.remove(id.value)?.runId ?: runId
+            val finishedRun = removeRun(id.value)?.runId ?: runId
             emitEvent(
                 EngineEvent(
                     instanceId = id,
@@ -364,7 +413,7 @@ class WayondroidEngine(
     override suspend fun destroy(id: InstanceId) {
         lockFor(id.value).withLock {
             configs.remove(id.value)
-            activeRuns.remove(id.value)
+            removeRun(id.value)
         }
     }
 
@@ -384,13 +433,9 @@ class WayondroidEngine(
 
     override suspend fun pressKey(id: InstanceId, keyCode: Int) {
         if (!helperClient.isReady) return
-        val ping = helperClient.request("agent", id.value, "1500", "ping", timeoutMs = 3_000L)
-        if (ping.ok) {
-            helperClient.send("agent_send", id.value, WayondroidHelperProtocol.keyLine(keyCode, down = true))
-            helperClient.send("agent_send", id.value, WayondroidHelperProtocol.keyLine(keyCode, down = false))
-        } else {
-            helperClient.request("exec", id.value, "5000", "input", "keyevent", keyCode.toString(), timeoutMs = 8_000L)
-        }
+        // The helper routes unsupported evdev keys to guest input itself.
+        sendKey(id, keyCode, true)
+        sendKey(id, keyCode, false)
     }
 
     override fun sendKey(id: InstanceId, keyCode: Int, down: Boolean) {
@@ -572,35 +617,38 @@ class WayondroidEngine(
 
                         "running" -> {
                             active.nativeSawStart = true
-                            // The helper also reports running on resume. Verify once per boot,
-                            // before the controller can publish READY or start guest add-ons.
-                            if (!active.graphicsVerified) {
-                                val error = verifyGuestGraphics(id, active.runId)
-                                if (error != null) {
-                                    rejectGraphicsLocked(id, active.runId, error)
-                                    return@withLock
+                            if (active.graphicsVerified) {
+                                publishBoot(id, active)
+                            } else if (active.verification == null) {
+                                // Guest I/O must not hold an instance mutex or block the
+                                // helper event collector. Publish only for this exact run.
+                                active.verification = scope.launch {
+                                    val error = try {
+                                        verifyGuestGraphics(id, active.runId)
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (e: Exception) {
+                                        "GPU 验证失败 ${e.message}"
+                                    }
+                                    lockFor(instanceIdStr).withLock verify@{
+                                        if (activeRuns[instanceIdStr] !== active) return@verify
+                                        active.verification = null
+                                        if (error != null) {
+                                            rejectGraphicsLocked(id, active.runId, error)
+                                        } else {
+                                            active.graphicsVerified = true
+                                            publishBoot(id, active)
+                                        }
+                                    }
                                 }
-                                active.graphicsVerified = true
                             }
-                            emitEvent(
-                                EngineEvent(
-                                    instanceId = id,
-                                    runId = active.runId,
-                                    stage = EngineStage.BOOT_COMPLETED,
-                                    bootCompleted = true,
-                                    message = "Android 系统服务已就绪，等待桌面首帧渲染…",
-                                ),
-                            )
                         }
 
-                        "paused" -> emitEvent(
-                            EngineEvent(
-                                instanceId = id,
-                                runId = active.runId,
-                                stage = EngineStage.PAUSED,
-                                message = "容器已暂停",
-                            ),
-                        )
+                        "paused" -> {
+                            active.verification?.cancel()
+                            active.verification = null
+                            emitEvent(EngineEvent(id, active.runId, EngineStage.PAUSED, message = "容器已暂停"))
+                        }
 
                         "stopped" -> {
                             // Guard against delayed stopped event from a previous run arriving after a new run started.
@@ -613,7 +661,7 @@ class WayondroidEngine(
                                     }
                                 }
                             }
-                            activeRuns.remove(instanceIdStr)
+                            removeRun(instanceIdStr)
                             emitEvent(
                                 EngineEvent(
                                     instanceId = id,
@@ -625,7 +673,7 @@ class WayondroidEngine(
                         }
 
                         "error" -> {
-                            activeRuns.remove(instanceIdStr)
+                            removeRun(instanceIdStr)
                             val errorCode = if (errDetail.contains("did not finish booting", ignoreCase = true)) {
                                 EngineErrorCode.BOOT_TIMEOUT
                             } else {
@@ -654,7 +702,7 @@ class WayondroidEngine(
                 val snapshot = activeRuns.keys.toList()
                 for (instanceIdStr in snapshot) {
                     lockFor(instanceIdStr).withLock {
-                        val active = activeRuns.remove(instanceIdStr) ?: return@withLock
+                        val active = removeRun(instanceIdStr) ?: return@withLock
                         emitEvent(
                             EngineEvent(
                                 instanceId = InstanceId(instanceIdStr),
@@ -670,6 +718,21 @@ class WayondroidEngine(
         }
     }
 
+    private fun publishBoot(id: InstanceId, run: ActiveRun) {
+        emitEvent(
+            EngineEvent(
+                instanceId = id,
+                runId = run.runId,
+                stage = EngineStage.BOOT_COMPLETED,
+                bootCompleted = true,
+                message = "Android 系统服务已就绪，等待桌面首帧渲染…",
+            ),
+        )
+    }
+
+    private fun removeRun(key: String): ActiveRun? =
+        activeRuns.remove(key)?.also { it.verification?.cancel() }
+
     private fun lockFor(instanceId: String): Mutex =
         instanceLocks.computeIfAbsent(instanceId) { Mutex() }
 
@@ -684,7 +747,7 @@ class WayondroidEngine(
             emitEvent(EngineEvent(id, runId, EngineStage.BOOTING, message = "$error ${e.message}，请手动停止实例。"))
             return
         }
-        activeRuns.remove(id.value)
+        removeRun(id.value)
         emitEvent(EngineEvent(id, runId, EngineStage.FAILED, message = error, errorCode = EngineErrorCode.START_FAILED))
     }
 

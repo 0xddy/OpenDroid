@@ -12,6 +12,8 @@ import io.opendroid.engine.api.RunId
 import io.opendroid.engine.api.StopReason
 import io.opendroid.permission.HardwareSharePolicy
 import io.opendroid.permission.PermissionPolicyManager
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -125,7 +127,12 @@ class CameraHardwareBrokerTest {
         assertEquals("1", granted.negotiatedParams["cameraId"])
         assertEquals("FRONT", granted.negotiatedParams["facing"])
 
+        val delivered = async { broker.previewFrames(granted.sessionId).first() }
+        kotlinx.coroutines.yield()
+        assertFalse(delivered.isCompleted)
         source.previewBuf = CameraPreviewBuffer(640, 480, true, ByteArray(16), 1L)
+        source.onFrameCb!!.invoke(CameraFrameSummary("1", CameraLensFacing.FRONT, 640, 480, 1, 16, 1))
+        assertEquals(1L, delivered.await().sequence)
         assertNotNull(broker.latestPreviewBuffer(granted.sessionId))
         assertNull(broker.latestPreviewBuffer("other-session"))
 

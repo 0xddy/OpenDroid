@@ -203,18 +203,20 @@ static inline ssize_t hw_read_line(int fd, char *buf, size_t cap) {
     if (!buf || cap < 2) return -1;
     size_t n = 0;
     while (n + 1 < cap) {
-        char c = 0;
-        ssize_t r = recv(fd, &c, 1, 0);
-        if (r < 0) {
-            if (errno == EINTR) continue;
-            return -1;
-        }
-        if (r == 0) {
-            if (n == 0) return 0;
+        // Consume only this line. The next record can already be a binary frame.
+        ssize_t r = recv(fd, buf + n, cap - 1 - n, MSG_PEEK);
+        if (r < 0 && errno == EINTR) continue;
+        if (r < 0) return -1;
+        if (r == 0) break;
+        char* end = (char*)memchr(buf + n, '\n', (size_t)r);
+        size_t count = end ? (size_t)(end - buf - n) + 1 : (size_t)r;
+        if (!hw_read_exact(fd, buf + n, count)) return -1;
+        n += count;
+        if (end) {
+            --n;
+            if (n && buf[n-1] == '\r') --n;
             break;
         }
-        if (c == '\n') break;
-        if (c != '\r') buf[n++] = c;
     }
     buf[n] = '\0';
     return (ssize_t)n;

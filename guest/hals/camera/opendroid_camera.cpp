@@ -19,6 +19,7 @@
 #include <system/camera_metadata.h>
 
 #include <algorithm>
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <cstdio>
@@ -389,78 +390,132 @@ struct WireFrameHeader {
     uint32_t bytes;
 };
 
+// One subscription per open camera. The receiver owns socket reads and
+// overwrites a single preview slot. JPEG replies have a separate slot and
+// cannot be overwritten by incoming previews.
 class HostCameraLink {
+    struct Packet {
+        WireFrameHeader header{};
+        std::vector<uint8_t> data;
+        bool ready = false;
+    };
+    const std::string camera_id_;
+    std::mutex mu_;
+    std::condition_variable cv_;
+    std::thread receiver_;
     int fd_ = -1;
-    std::string camera_id_;
+    bool ended_ = false, stopped_ = false;
+    Packet preview_, photo_;
     int64_t next_reconnect_ns_ = 0;
 
-public:
-    std::vector<uint8_t> payload;
+    void receive(int fd) {
+        std::vector<uint8_t> data;
+        for (;;) {
+            WireFrameHeader h{};
+            if (!hw_read_exact(fd, &h, sizeof h) || h.kind > 2 || h.bytes > kMaxPayloadBytes) break;
+            if (h.kind == 1 && (!h.w || !h.h || h.w > 16384 || h.h > 16384 ||
+                    h.bytes < uint64_t(h.w) * h.h * 3 / 2)) break;
+            data.resize(h.bytes);
+            if (h.bytes && !hw_read_exact(fd, data.data(), data.size())) break;
+            {
+                std::lock_guard<std::mutex> lock(mu_);
+                if (ended_ || stopped_) break;
+                auto& slot = h.kind == 1 ? preview_ : photo_;
+                slot.header = h;
+                slot.data.swap(data);
+                slot.ready = true;
+            }
+            cv_.notify_all();
+        }
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            ended_ = true;
+            preview_.ready = photo_.ready = false;
+        }
+        cv_.notify_all();
+    }
 
-    explicit HostCameraLink(std::string camera_id) : camera_id_(std::move(camera_id)) {}
-    ~HostCameraLink() { disconnect(); }
-
+    // Only the capture worker opens or closes an fd. Binder may interrupt
+    // a pending read using shutdown(), never close a potentially reused fd.
     bool connect_if_needed() {
-        if (fd_ >= 0) return true;
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            if (stopped_) return false;
+            if (fd_ >= 0 && !ended_) return true;
+        }
+        disconnect();
         const int64_t now = now_mono_ns();
         if (now < next_reconnect_ns_) return false;
-        next_reconnect_ns_ = now + 500000000LL; // 500 ms backoff when denied/paused
-
+        next_reconnect_ns_ = now + 500000000LL;
         hw_bridge_desc_t desc;
         if (!hw_read_bridge_descriptor(&desc) || desc.camera_port <= 0) return false;
-        int s = hw_connect_loopback(desc.camera_port, 5, 3);
-        if (s < 0) return false;
-
+        int fd = hw_connect_loopback(desc.camera_port, 5, 3);
+        if (fd < 0) return false;
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            if (stopped_) { close(fd); return false; }
+            fd_ = fd;
+            ended_ = false;
+        }
         std::string cmd = "OPEN " + std::string(desc.run_id) + " " + camera_id_ + "\n";
-        if (!hw_write_all(s, cmd.data(), cmd.size())) {
-            close(s);
-            return false;
-        }
         char line[256];
-        ssize_t n = hw_read_line(s, line, sizeof(line));
-        if (n <= 0 || strncmp(line, "OK", 2) != 0) {
-            LOGW("Host rejected camera %s: %s", camera_id_.c_str(), n > 0 ? line : "eof");
-            close(s);
+        if (!hw_write_all(fd, cmd.data(), cmd.size()) || hw_read_line(fd, line, sizeof line) <= 0 ||
+            strncmp(line, "OK ", 3) != 0 || !hw_write_all(fd, "STREAM\n", 7)) {
+            disconnect();
             return false;
         }
-        fd_ = s;
-        LOGI("Opened host camera stream for lens %s", camera_id_.c_str());
+        receiver_ = std::thread([this, fd] { receive(fd); });
         return true;
     }
 
-    void disconnect() {
-        if (fd_ >= 0) {
-            const char* bye = "CLOSE\n";
-            (void)hw_write_all(fd_, bye, 6);
-            close(fd_);
-            fd_ = -1;
+public:
+    std::vector<uint8_t> payload;
+    explicit HostCameraLink(std::string camera_id) : camera_id_(std::move(camera_id)) {}
+    ~HostCameraLink() { disconnect(); }
+
+    void interrupt(bool stop) {
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            stopped_ |= stop;
+            ended_ = true;
+            if (fd_ >= 0) shutdown(fd_, SHUT_RDWR);
         }
+        cv_.notify_all();
     }
 
-    WireFrameHeader request(const std::string& line) {
-        WireFrameHeader empty = {0, 0, 0, 0, 0};
-        if (!connect_if_needed()) return empty;
-        std::string wire = line + "\n";
-        if (!hw_write_all(fd_, wire.data(), wire.size())) {
-            disconnect();
-            return empty;
+    void disconnect() {
+        interrupt(false);
+        if (receiver_.joinable()) receiver_.join();
+        std::lock_guard<std::mutex> lock(mu_);
+        if (fd_ >= 0) close(fd_);
+        fd_ = -1;
+        preview_.ready = photo_.ready = false;
+    }
+
+    WireFrameHeader request(const std::string& still = {}) {
+        if (!connect_if_needed()) return {};
+        if (!still.empty()) {
+            const auto wire = still + "\n";
+            if (!hw_write_all(fd_, wire.data(), wire.size())) {
+                disconnect();
+                return {};
+            }
         }
-        WireFrameHeader hdr = {};
-        if (!hw_read_exact(fd_, &hdr, sizeof(hdr))) {
-            disconnect();
-            return empty;
+        auto& slot = still.empty() ? preview_ : photo_;
+        std::unique_lock<std::mutex> lock(mu_);
+        const auto limit = std::chrono::milliseconds(still.empty() ? 500 : 5000);
+        if (!cv_.wait_for(lock, limit, [&] { return ended_ || slot.ready; })) {
+            // A late JPEG must never satisfy a subsequent request.
+            if (!still.empty()) {
+                lock.unlock();
+                disconnect();
+            }
+            return {};
         }
-        if (hdr.bytes > kMaxPayloadBytes) {
-            disconnect();
-            return empty;
-        }
-        payload.resize(hdr.bytes);
-        if (hdr.bytes > 0 && !hw_read_exact(fd_, payload.data(), hdr.bytes)) {
-            disconnect();
-            payload.clear();
-            return empty;
-        }
-        return hdr;
+        if (ended_) return {};
+        payload.swap(slot.data);
+        slot.ready = false;
+        return slot.header;
     }
 };
 
@@ -579,9 +634,7 @@ class CameraSession : public BnCameraDeviceSession {
 
 public:
     CameraSession(const CameraSpec& spec, std::shared_ptr<ICameraDeviceCallback> cb)
-        : spec_(spec), cb_(std::move(cb)), link_(spec.id) {
-        (void)link_.connect_if_needed();
-    }
+        : spec_(spec), cb_(std::move(cb)), link_(spec.id) {}
 
     ~CameraSession() override { stop(); }
 
@@ -597,6 +650,7 @@ public:
             flushing_ = true;
         }
         cv_.notify_all();
+        link_.interrupt(true);
         if (worker_.joinable()) worker_.join();
         for (auto& kv : buffers_) AHardwareBuffer_release(kv.second);
         buffers_.clear();
@@ -675,6 +729,7 @@ public:
             flushing_ = true;
         }
         cv_.notify_all();
+        link_.interrupt(false);
         wait_idle();
         std::lock_guard<std::mutex> l(mu_);
         if (!closed_) flushing_ = false;
@@ -877,7 +932,7 @@ private:
         std::vector<uint8_t> yuv_bytes;
         FrameView fv;
         if (need_preview || !need_blob) {
-            WireFrameHeader hdr = link_.request("FRAME");
+            WireFrameHeader hdr = link_.request();
             if (hdr.kind == 1 && hdr.w > 0 && hdr.h > 0 &&
                 hdr.bytes >= uint32_t(hdr.w * hdr.h * 3 / 2)) {
                 yuv_bytes.swap(link_.payload);
@@ -885,7 +940,10 @@ private:
                       int(hdr.w), int(hdr.h), int(hdr.cr_first)};
             } else {
                 const int64_t rest = 33000000LL - (now_mono_ns() - t0);
-                if (rest > 0) usleep(useconds_t(rest / 1000));
+                if (rest > 0) {
+                    std::unique_lock<std::mutex> lock(mu_);
+                    cv_.wait_for(lock, std::chrono::nanoseconds(rest), [&] { return flushing_ || closed_; });
+                }
             }
         }
 

@@ -415,6 +415,56 @@ class DefaultInstanceControllerTest {
     }
 
     @Test
+    fun stopCancelsPreparationBeforeCallingEngineStop() = runTest(StandardTestDispatcher()) {
+        val root = Files.createTempDirectory("opendroid-test-race").toFile()
+        try {
+            val entered = CompletableDeferred<Unit>()
+            val cancelled = CompletableDeferred<Unit>()
+            val engine = FakeEngine().apply {
+                onStartHook = { _, _, _ ->
+                    entered.complete(Unit)
+                    try {
+                        kotlinx.coroutines.awaitCancellation()
+                    } finally {
+                        cancelled.complete(Unit)
+                    }
+                }
+            }
+            val controller = DefaultInstanceController(
+                engine = engine,
+                imageManager = DefaultImageManager(),
+                permissions = PermissionPolicyManager(),
+                hardwareBroker = RecordingHardwareBroker(),
+                instancesRootDir = root,
+                hostEnvironmentProvider = { HostImageEnvironment(setOf("arm64-v8a"), 4096, 10L * 1024 * 1024 * 1024) },
+                scope = backgroundScope,
+            )
+            writeSeedMetadata(
+                root,
+                InstanceMetadata(
+                    instanceId = "inst-race",
+                    name = "竞态实例",
+                    imageSha256 = "abc",
+                    imageDisplayName = "OpenDroid13",
+                    androidVersion = "13",
+                    apiLevel = 33,
+                    createdAtMs = 1000L,
+                ),
+            )
+            controller.loadExistingInstances()
+            val starting = async { controller.submit(InstanceCommand.Start("start", "inst-race")) }
+            entered.await()
+            val stopped = controller.submit(InstanceCommand.Stop("stop", "inst-race"))
+            assertTrue(stopped.accepted)
+            assertTrue(cancelled.isCompleted)
+            assertFalse(starting.await().accepted)
+            assertNull(controller.observe("inst-race").value.activeRunId)
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
     fun concurrentReadyEventAndStopCannotRevertToRunning() = runTest(StandardTestDispatcher()) {
         val root = Files.createTempDirectory("opendroid-test-race").toFile()
         try {

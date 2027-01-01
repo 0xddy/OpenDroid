@@ -7,6 +7,7 @@
  */
 #include "../../common/aidl_util.h"
 #include "../../common/bridge_client.h"
+#include "../../common/worker_wake.h"
 
 #include <android/log.h>
 
@@ -69,6 +70,7 @@ struct GnssState {
     std::atomic<int> interval_ms{1000};
     std::atomic<int> recurrence{0}; // 0=PERIODIC, 1=SINGLE
     std::atomic<bool> alive{true};
+    WorkerWake wake;
     std::thread worker;
 };
 
@@ -267,19 +269,19 @@ void gnss_worker_loop() {
                 rx_buf.clear();
             }
             last_emit_mono_ms = 0;
-            usleep(100000);
+            g_gnss.wake.wait();
             continue;
         }
 
         if (fd < 0) {
             hw_bridge_desc_t desc;
             if (!hw_read_bridge_descriptor(&desc)) {
-                usleep(500000);
+                g_gnss.wake.wait(-1, 500);
                 continue;
             }
             int s = hw_connect_loopback(desc.port, 5, 3);
             if (s < 0) {
-                usleep(500000);
+                g_gnss.wake.wait(-1, 500);
                 continue;
             }
             char req[512];
@@ -289,7 +291,7 @@ void gnss_worker_loop() {
                 desc.run_id);
             if (n <= 0 || static_cast<size_t>(n) >= sizeof(req) || !hw_write_all(s, req, static_cast<size_t>(n))) {
                 close(s);
-                usleep(500000);
+                g_gnss.wake.wait(-1, 500);
                 continue;
             }
             char ack[2048];
@@ -299,7 +301,7 @@ void gnss_worker_loop() {
             if (an <= 0 || !hw_json_extract_bool(ack, "ok", &ok) || !ok ||
                 !hw_json_extract_string(ack, "sessionId", sid, sizeof(sid)) || sid[0] == '\0') {
                 close(s);
-                usleep(700000);
+                g_gnss.wake.wait(-1, 700);
                 continue;
             }
             fd = s;
@@ -309,8 +311,7 @@ void gnss_worker_loop() {
             ALOGI("Opened host LOCATION session=%s", session_id.c_str());
         }
 
-        struct pollfd pfd = { .fd = fd, .events = POLLIN, .revents = 0 };
-        int pr = poll(&pfd, 1, 200);
+        int pr = g_gnss.wake.wait(fd);
         if (pr < 0) {
             if (errno == EINTR) continue;
             send_close(fd, run_id, session_id);
@@ -328,7 +329,7 @@ void gnss_worker_loop() {
             run_id.clear();
             session_id.clear();
             rx_buf.clear();
-            usleep(400000);
+            g_gnss.wake.wait(-1, 400);
             continue;
         }
         rx_buf.append(chunk, static_cast<size_t>(r));
@@ -406,6 +407,7 @@ binder_status_t gnss_on_transact(AIBinder*, transaction_code_t code, const AParc
         }
         case TX_CLOSE: {
             g_gnss.running = false;
+            g_gnss.wake.notify();
             emit_status(4); // STATUS_ENGINE_OFF
             std::lock_guard<std::mutex> lock(g_gnss.cb_mu);
             if (g_gnss.callback) {
@@ -416,11 +418,13 @@ binder_status_t gnss_on_transact(AIBinder*, transaction_code_t code, const AParc
         }
         case TX_START: {
             g_gnss.running = true;
+            g_gnss.wake.notify();
             std::thread([] { emit_status(1); /* STATUS_SESSION_BEGIN */ }).detach();
             return hal::aidl::write_ok(out);
         }
         case TX_STOP: {
             g_gnss.running = false;
+            g_gnss.wake.notify();
             std::thread([] { emit_status(2); /* STATUS_SESSION_END */ }).detach();
             return hal::aidl::write_ok(out);
         }
@@ -482,6 +486,7 @@ int main() {
     g_gnss.worker = std::thread(gnss_worker_loop);
     hal::aidl::join_thread_pool();
     g_gnss.alive = false;
+    g_gnss.wake.notify();
     if (g_gnss.worker.joinable()) g_gnss.worker.join();
     return 0;
 }

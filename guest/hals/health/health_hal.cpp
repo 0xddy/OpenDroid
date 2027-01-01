@@ -6,6 +6,7 @@
  */
 #include "../../common/aidl_util.h"
 #include "../../common/bridge_client.h"
+#include "../../common/worker_wake.h"
 
 #include <android/log.h>
 
@@ -65,6 +66,7 @@ struct HealthState {
     BatteryData info;
     std::vector<AIBinder*> callbacks;
     std::atomic<bool> alive{true};
+    WorkerWake wake;
     std::thread worker;
 };
 
@@ -208,7 +210,7 @@ void health_worker_loop() {
         if (refresh_from_host(snap)) {
             notify_callbacks(snap);
         }
-        for (int i = 0; i < 50 && g_health.alive.load(); ++i) usleep(200000); // 10s
+        g_health.wake.wait(-1, 10000);
     }
 }
 
@@ -330,6 +332,7 @@ int main() {
     g_health.worker = std::thread(health_worker_loop);
     hal::aidl::join_thread_pool();
     g_health.alive = false;
+    g_health.wake.notify();
     if (g_health.worker.joinable()) g_health.worker.join();
     return 0;
 }

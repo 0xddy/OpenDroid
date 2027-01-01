@@ -72,7 +72,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -141,7 +140,7 @@ internal fun ContainerDisplayScreen(
     val displaySession = remember(instanceId) { vm.createDisplaySession() }
     val rawDebugLog by vm.rawDebugLogText.collectAsStateWithLifecycle()
 
-    var guestFrames by remember(instanceId) { mutableLongStateOf(0L) }
+    var displayRun by remember(instanceId) { mutableStateOf<String?>(null) }
     var showOverlayDiag by remember(instanceId) { mutableStateOf(false) }
     var dismissedIncidentId by remember(instanceId) { mutableStateOf<String?>(null) }
     var showControlOverlay by remember(instanceId) { mutableStateOf(false) }
@@ -150,7 +149,7 @@ internal fun ContainerDisplayScreen(
     var leaving by remember(instanceId) { mutableStateOf(false) }
     var pendingPermissionChannel by remember(instanceId) { mutableStateOf<BridgeChannel?>(null) }
 
-    val showGuestSurface = state.isActive && guestFrames > 0L
+    val showGuestSurface = state.isActive && displayRun != null && displayRun == state.activeRunId
 
     var attached by remember(displaySession) { mutableStateOf(false) }
     val runId = state.activeRunId
@@ -286,51 +285,19 @@ internal fun ContainerDisplayScreen(
         }
     }
 
-    DisposableEffect(instanceId) {
-        onDispose { displaySession.close() }
-    }
-
-    LaunchedEffect(instanceId) {
-        var opened = false
-        var openedRunId: String? = null
-        var firstFrameMarked = false
-        try {
-            while (true) {
-                val s = currentState
-                val active = s.isActive
-                val runId = s.activeRunId
-                if (active && runId != null) {
-                    if (opened && openedRunId != runId) {
-                        displaySession.close()
-                        opened = false
-                        openedRunId = null
-                        firstFrameMarked = false
-                        guestFrames = 0L
-                    }
-                    val fbPath = vm.controller.displayBufferPath(instanceId)
-                    if (!opened && !fbPath.isNullOrBlank()) {
-                        opened = displaySession.open(fbPath, s.metadata?.refreshHz ?: 60)
-                        if (opened) openedRunId = runId
-                    }
-                    if (opened) {
-                        val stats = displaySession.pollStats()
-                        guestFrames = stats.guestFrames
-                        if (stats.framesDrawn > 0L && !firstFrameMarked) {
-                            firstFrameMarked = true
-                            vm.markFirstFrame(instanceId, runId)
-                        }
-                    }
-                } else if (opened || guestFrames != 0L) {
-                    displaySession.close()
-                    opened = false
-                    openedRunId = null
-                    firstFrameMarked = false
-                    guestFrames = 0L
-                }
-                delay(if (opened) 250L else 350L)
-            }
-        } finally {
+    val fbPath = if (state.isActive) vm.controller.displayBufferPath(instanceId) else null
+    DisposableEffect(displaySession, runId, fbPath) {
+        onDispose {
+            displayRun = null
             displaySession.close()
+        }
+    }
+    LaunchedEffect(displaySession, runId, fbPath) {
+        if (runId == null || fbPath.isNullOrBlank()) return@LaunchedEffect
+        if (displaySession.awaitOpen(fbPath, state.metadata?.refreshHz ?: 60)) {
+            displayRun = runId
+            displaySession.awaitFirstDraw()
+            vm.markFirstFrame(instanceId, runId)
         }
     }
 

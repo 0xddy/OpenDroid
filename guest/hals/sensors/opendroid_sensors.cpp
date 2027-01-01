@@ -8,6 +8,7 @@
  */
 #include "../../common/aidl_util.h"
 #include "../../common/bridge_client.h"
+#include "../../common/worker_wake.h"
 
 #include <android/log.h>
 
@@ -103,6 +104,7 @@ struct SensorsState {
     std::atomic<int> requested_rate_hz{50};
     std::atomic<bool> rate_dirty{false};
     std::atomic<bool> alive{true};
+    WorkerWake wake;
     std::thread worker;
 };
 
@@ -403,23 +405,23 @@ void sensors_worker_loop() {
                 rx_buf.clear();
                 has_ts_offset = false;
             }
-            usleep(50000);
+            g_st.wake.wait();
             continue;
         }
 
         if (fd < 0) {
             hw_bridge_desc_t desc;
             if (!hw_read_bridge_descriptor(&desc)) {
-                usleep(400000);
+                g_st.wake.wait(-1, 400);
                 continue;
             }
             int s = hw_connect_loopback(desc.port, 5, 3);
             if (s < 0) {
-                usleep(400000);
+                g_st.wake.wait(-1, 400);
                 continue;
             }
-            const int rate_hz = std::max(5, std::min(50, g_st.requested_rate_hz.load()));
             g_st.rate_dirty = false;
+            const int rate_hz = std::max(5, std::min(50, g_st.requested_rate_hz.load()));
             char open_msg[512];
             int n = snprintf(
                 open_msg, sizeof(open_msg),
@@ -427,7 +429,7 @@ void sensors_worker_loop() {
                 desc.run_id, rate_hz);
             if (n <= 0 || static_cast<size_t>(n) >= sizeof(open_msg) || !hw_write_all(s, open_msg, static_cast<size_t>(n))) {
                 close(s);
-                usleep(400000);
+                g_st.wake.wait(-1, 400);
                 continue;
             }
             char ack[2048];
@@ -437,7 +439,7 @@ void sensors_worker_loop() {
             if (an <= 0 || !hw_json_extract_bool(ack, "ok", &ok) || !ok ||
                 !hw_json_extract_string(ack, "sessionId", sess, sizeof(sess)) || sess[0] == '\0') {
                 close(s);
-                usleep(500000);
+                g_st.wake.wait(-1, 500);
                 continue;
             }
             fd = s;
@@ -455,8 +457,13 @@ void sensors_worker_loop() {
             continue;
         }
 
-        struct pollfd pfd = { .fd = fd, .events = POLLIN, .revents = 0 };
-        int pr = poll(&pfd, 1, 100);
+        int retry = -1;
+        {
+            std::lock_guard<std::mutex> lock(g_st.fmq_mu);
+            // FMQ space has no pollable fd. Only arm a retry for a pending flush.
+            if (!g_st.pending_flushes.empty()) retry = 100;
+        }
+        int pr = g_st.wake.wait(fd, retry);
         if (pr < 0) {
             if (errno == EINTR) continue;
             send_close_and_close_fd(fd, active_run_id, active_session_id);
@@ -478,7 +485,7 @@ void sensors_worker_loop() {
             active_run_id.clear();
             active_session_id.clear();
             rx_buf.clear();
-            usleep(300000);
+            g_st.wake.wait(-1, 300);
             continue;
         }
         rx_buf.append(chunk, static_cast<size_t>(r));
@@ -617,6 +624,7 @@ binder_status_t sensors_on_transact(AIBinder*, transaction_code_t code, const AP
                 g_st.callback = cb;
             }
             g_st.rate_dirty = true;
+            g_st.wake.notify();
             return hal::aidl::write_ok(out);
         }
         case TX_ACTIVATE: {
@@ -628,6 +636,7 @@ binder_status_t sensors_on_transact(AIBinder*, transaction_code_t code, const AP
             if (enabled) g_st.active_handles.insert(handle);
             else g_st.active_handles.erase(handle);
             recompute_fastest_rate_locked();
+            g_st.wake.notify();
             return hal::aidl::write_ok(out);
         }
         case TX_BATCH: {
@@ -640,6 +649,7 @@ binder_status_t sensors_on_transact(AIBinder*, transaction_code_t code, const AP
                 std::lock_guard<std::mutex> lock(g_st.active_mu);
                 g_st.handle_rates_hz[handle] = hz;
                 recompute_fastest_rate_locked();
+                g_st.wake.notify();
             }
             return hal::aidl::write_ok(out);
         }
@@ -654,6 +664,7 @@ binder_status_t sensors_on_transact(AIBinder*, transaction_code_t code, const AP
             if (!push_event_locked(guest_boottime_ns(), handle, 0, 0, 0, 0, 0, 0, 0, 3, 1)) {
                 if (g_st.pending_flushes.size() < 64) {
                     g_st.pending_flushes.push_back(handle);
+                    g_st.wake.notify();
                 }
             }
             return hal::aidl::write_ok(out);
@@ -691,6 +702,7 @@ int main() {
     g_st.worker = std::thread(sensors_worker_loop);
     hal::aidl::join_thread_pool();
     g_st.alive = false;
+    g_st.wake.notify();
     if (g_st.worker.joinable()) g_st.worker.join();
     return 0;
 }

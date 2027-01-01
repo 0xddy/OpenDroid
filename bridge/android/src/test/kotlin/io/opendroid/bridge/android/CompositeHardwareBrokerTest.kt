@@ -13,7 +13,15 @@ import io.opendroid.engine.api.OpenRequest
 import io.opendroid.engine.api.OpenResult
 import io.opendroid.engine.api.RunId
 import io.opendroid.engine.api.StopReason
+import io.opendroid.bridge.camera.CameraPreviewBuffer
+import io.opendroid.bridge.camera.HostCameraSource
+import io.opendroid.engine.api.CameraFrameSummary
+import io.opendroid.engine.api.CameraLensFacing
+import io.opendroid.engine.api.CameraLensInfo
 import io.opendroid.permission.HardwareSharePolicy
+import java.io.DataInputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import io.opendroid.permission.PermissionPolicyManager
 import java.io.BufferedReader
 import java.io.File
@@ -177,6 +185,81 @@ class CompositeHardwareBrokerTest {
         } finally {
             ioScope.cancel()
             rootDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun cameraSubscriptionDeliversSeparatePreviewAndStillRecordsAndClosesOnRevoke() = runBlocking {
+        val dir = Files.createTempDirectory("od-stream").toFile()
+        val io = CoroutineScope(Dispatchers.IO + SupervisorJob())
+        val id = InstanceId("od-stream")
+        val run = "run-stream"
+        val perms = PermissionPolicyManager()
+        perms.updateHardwareSharePolicy(id, HardwareSharePolicy(camera = true))
+        val source = object : HostCameraSource {
+            val lens = CameraLensInfo("0", CameraLensFacing.BACK, 2, 2, 90)
+            @Volatile var frame: CameraPreviewBuffer? = null
+            @Volatile var callback: ((CameraFrameSummary) -> Unit)? = null
+            override fun hasCameraPermission() = true
+            override fun enumerateLenses() = listOf(lens)
+            override suspend fun openLens(
+                cameraId: String,
+                onFrame: (CameraFrameSummary) -> Unit,
+                onError: (EngineErrorCode, String) -> Unit,
+            ): Result<CameraLensInfo> {
+                callback = onFrame
+                return Result.success(lens)
+            }
+            override fun latestPreviewBuffer() = frame
+            override suspend fun capturePhoto(quality: Int, orientationDeg: Int) = Result.success(byteArrayOf(42))
+            override suspend fun closeLens(timeoutMs: Long) = Result.success(1L)
+            fun emit(seq: Long) {
+                frame = CameraPreviewBuffer(2, 2, true, ByteArray(6) { seq.toByte() }, seq)
+                callback!!(CameraFrameSummary("0", lens.facing, 2, 2, seq, 6, seq))
+            }
+        }
+        val broker = CompositeHardwareBroker(perms, cameraSource = source, scope = io)
+        val server = HardwareBridgeServer(broker = broker, instancesDir = dir, scope = io)
+        try {
+            File(dir, "${id.value}/rootless/data").mkdirs()
+            server.startForRun(id.value, run)
+            val desc = File(dir, "${id.value}/${HardwareBridgeServer.DESCRIPTOR_RELATIVE_PATH}")
+            val port = Json.parseToJsonElement(desc.readText()).jsonObject["cameraPort"]!!.jsonPrimitive.content.toInt()
+            Socket("127.0.0.1", port).use { client ->
+                client.soTimeout = 3000
+                val input = DataInputStream(client.getInputStream())
+                val output = client.getOutputStream()
+                fun send(line: String) = output.write("$line\n".toByteArray())
+                fun expect(kind: Int, bytes: Int, value: Int) {
+                    val header = ByteBuffer.wrap(ByteArray(20).also(input::readFully)).order(ByteOrder.LITTLE_ENDIAN)
+                    assertEquals(kind, header.int)
+                    assertEquals(bytes, header.getInt(16))
+                    val data = ByteArray(bytes).also(input::readFully)
+                    assertTrue(data.all { it.toInt() == value })
+                }
+                send("OPEN $run 0")
+                val ack = buildString {
+                    while (true) {
+                        val c = input.readUnsignedByte()
+                        if (c == 10) break
+                        append(c.toChar())
+                    }
+                }
+                assertTrue(ack.startsWith("OK "))
+                send("STREAM")
+                source.emit(1)
+                expect(1, 6, 1)
+                send("STILL 85 0")
+                expect(2, 1, 42)
+                source.emit(2)
+                expect(1, 6, 2)
+                broker.revokeAll(run, StopReason.BACKGROUNDED)
+                assertEquals(-1, input.read())
+            }
+        } finally {
+            server.stop()
+            io.cancel()
+            dir.deleteRecursively()
         }
     }
 }

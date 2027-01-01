@@ -12,7 +12,8 @@ import zipfile
 PATCHES = Path(__file__).resolve().parents[1] / "third_party/wayondroid/deps/gfxstream-patches/gfxstream"
 SOURCE = "58829c6233f8df2c7301de3de674ee26ca7e60493decfc963d213cf9fcc171c2"
 BRIDGE = "785ad82a1b135e7b85419c17b5098337a1f339847d8a837749d03474bda7207e"
-LIBS = ("libc++_shared.so", "libvine_kumquat.so")
+RUTABAGA = "b71a9a598437fe5108b11023cc26db4fa865ed48bc42839688cc54641f7b3daa"
+LIBS = ("libc++_shared.so",)
 
 
 def checked(path, digest):
@@ -29,6 +30,35 @@ def prepare_source(cache, work):
     for patch in sorted(PATCHES.glob("[0-9]*.patch")):
         subprocess.run(["patch", "-p1", "-i", patch], cwd=backend, check=True)
     return backend
+
+
+def build_kumquat(cache, tools, out, work):
+    fork = PATCHES.parents[2]
+    dep = work / "deps/rutabaga_gfx"
+    dep.mkdir(parents=True)
+    archive = checked(cache / "rutabaga_gfx.tgz", RUTABAGA)
+    subprocess.run(["tar", "-xzf", archive, "--strip-components=1"], cwd=dep, check=True)
+    for patch in sorted((fork / "deps/rutabaga-patches/rutabaga_gfx").glob("[0-9]*.patch")):
+        subprocess.run(["git", "apply", patch], cwd=dep, check=True)
+    project = work / "gpu/kumquat"
+    src = fork / "gpu/kumquat"
+    shutil.copytree(src / "src", project / "src")
+    for name in ("Cargo.toml", "Cargo.lock"):
+        shutil.copyfile(src / name, project / name)
+    env = os.environ.copy()
+    local = cache / "guest-tools"
+    if (local / "cargo/bin/cargo").exists():
+        env.update(CARGO_HOME=str(local / "cargo"), RUSTUP_HOME=str(local / "rustup"))
+        env["PATH"] = str(local / "cargo/bin") + os.pathsep + env["PATH"]
+    cc = str(tools / "aarch64-linux-android28-clang")
+    env.update(GFXSTREAM_PATH=str(out), CARGO_TARGET_DIR=str(work / "target"),
+               CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=cc, CC_aarch64_linux_android=cc,
+               CXX_aarch64_linux_android=cc + "++", AR_aarch64_linux_android=str(tools / "llvm-ar"),
+               RUSTFLAGS="-C link-arg=-Wl,-rpath,$ORIGIN -C link-arg=-Wl,-z,max-page-size=16384 --cfg gfxstream_unstable")
+    subprocess.run(["cargo", "build", "--locked", "--release", "--target", "aarch64-linux-android"],
+                   env=env, cwd=project, check=True)
+    subprocess.run([tools / "llvm-strip", "-o", out / "libvine_kumquat.so",
+                    work / "target/aarch64-linux-android/release/vine_kumquat"], check=True)
 
 
 def build(cache, ndk, out, work):
@@ -68,6 +98,7 @@ endian = 'little'
     (out / "libvine_vk_gfxstream.so").unlink(missing_ok=True)
     name = "libgfxstream_backend.so"
     subprocess.run([tools / "llvm-strip", "--strip-unneeded", "-o", out / name, obj / "host" / name], check=True)
+    build_kumquat(cache, tools, out, work)
     with zipfile.ZipFile(bridge) as apk:
         for lib in LIBS:
             (out / lib).write_bytes(apk.read("lib/arm64-v8a/" + lib))

@@ -27,6 +27,8 @@ internal object VineRuntime {
 
     external fun openDisplay(vinefbPath: String): Long
 
+    external fun onDisplayFrames(handle: Long, available: Runnable, submitted: Runnable)
+
     external fun closeDisplay(handle: Long)
 
     external fun attachSurface(handle: Long, surface: Surface?)
