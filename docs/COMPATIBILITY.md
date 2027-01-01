@@ -252,4 +252,20 @@ OpenDroid `d9adab1`，Wayondroid `cfb2862`。完整 Debug APK 的 SHA-256 为 `9
 
 升级前两个旧实例分别使用 llvmpipe 和 SwiftShader，均记录了 `SOFTWARE`。升级时未重建实例。另用仅提供 SwiftShader 的 4 KB AVD 验证失败路径，后端拒绝 CPU 设备并退出，界面提示 GPU 启动失败。恢复宿主硬件加速后，同一实例可启动并通过 Probe。
 
-OPPO 上可以分配 GPU 数据缓冲区，客体未检测到可读的 DMA-BUF 系统堆。视频解码单独验证，以上结果不代表硬件视频解码、16 KB 真机或全部外部镜像已通过测试。
+该轮旧版构建在 OPPO 上可以分配 GPU 数据缓冲区，客体未检测到可读的 DMA-BUF 系统堆。视频解码单独验证，以上结果不代表硬件视频解码、16 KB 真机或全部外部镜像已通过测试。
+
+### R14 DMA-BUF 系统堆
+
+OpenDroid `8b4edfb`，Wayondroid `efb7486`。完整 Debug APK 的 SHA-256 为 `006c7ae6c56e6a1eaa11cf6dd0526070a7ec856d5314f6568ce3be34365c2789`。本机 `images/R14-dma-buf/` 包含完整安装包、Probe、校验值和 `DMA-BUF-verified.txt`。
+
+OPPO PDHM00 的 `4.19.157-perf+` 内核没有 `/dev/dma_heap/system`，应用可以通过 `/dev/ion` 上的系统堆分配 DMA-BUF。引擎优先实测原生系统堆，失败时按类型查询 ION 系统堆，不依赖机型、堆名或固定编号。只有通过分配、映射和 CPU 同步读写后才向客体提供 `/dev/dma_heap/system`。兼容路径只转换系统堆分配请求，返回内核分配的 DMA-BUF 文件描述符。两种接口都不可用时保留原有回退路径。接口依据见 [Android 的 DMA-BUF 与 ION 文档](https://source.android.com/docs/core/architecture/kernel/dma-buf-heaps) 和 [Android 4.19 内核的 ION 接口定义](https://android.googlesource.com/platform/system/memory/libion/+/master/original-kernel-headers/linux/ion_4.19.h)。
+
+启动时，客体 `/vendor/bin/system_heap_probe` 分配一页缓冲区，检查 `FD_CLOEXEC`、同步写入、解除映射、重新映射和同步读回。三组测试另用客体 `libdmabufheap` 交替申请一页、8193 字节及 1 MiB 的缓冲区。各组循环前后的文件描述符数量一致。每组均从 Probe 解码进程的日志核对了 `Using DMA-BUF heap named: system`。
+
+| 宿主 | 客体 | 宿主分配接口 | 分配及读回 | H.264 解码 | GLES 像素读回 |
+| --- | --- | --- | --- | --- | --- |
+| OPPO PDHM00，Android 13，4 KB | Android 16 纯净临时实例 | ION | 256/256 | `c2.ffmpeg.h264.decoder` 12/12 | Adreno 650，Vulkan 1.1.128，12/12 |
+| 4 KB AVD | Android 13 | DMA-BUF Heap | 256/256 | `c2.android.avc.decoder` 12/12 | Gfxstream，12/12 |
+| 16 KB AVD | Android 16 | DMA-BUF Heap | 256/256 | `c2.ffmpeg.h264.decoder` 12/12 | Gfxstream，12/12 |
+
+OPPO 已删除临时实例并恢复原有 Android 16 实例。原实例启动完成，记录到 `systemHeap=true`、`gpuDataBuffer=true` 和 Adreno 650，未向原实例安装 Probe。宿主子进程设置与测试前一致。两台 AVD 使用原生系统堆，独立的 GPU 数据缓冲区探测仍返回 `false`。本轮未验证 16 KB 真机、硬件视频解码或长时间播放。
