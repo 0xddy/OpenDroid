@@ -27,7 +27,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
@@ -45,7 +44,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
@@ -79,8 +77,6 @@ internal fun InstanceDetailScreen(
     val sanitizedReport by vm.sanitizedReportText.collectAsStateWithLifecycle()
     val rawDebugLog by vm.rawDebugLogText.collectAsStateWithLifecycle()
     val localApks by vm.localApks.collectAsStateWithLifecycle()
-    val localGapps by vm.localGapps.collectAsStateWithLifecycle()
-    val builtInGapps by vm.builtInGapps.collectAsStateWithLifecycle()
     val builtInApps by vm.builtInApps.collectAsStateWithLifecycle()
     val romDownload by vm.romDownload.collectAsStateWithLifecycle()
     val isInstallingApk by vm.isInstallingApk.collectAsStateWithLifecycle()
@@ -95,7 +91,6 @@ internal fun InstanceDetailScreen(
     var showSanitizedDialog by remember { mutableStateOf(false) }
     var showRawLogDialog by remember { mutableStateOf(false) }
     var showEnvEditor by remember { mutableStateOf(false) }
-    var showGappsPicker by remember { mutableStateOf(false) }
     var showPresetPicker by remember { mutableStateOf(false) }
     var pendingPermissionChannel by remember { mutableStateOf<BridgeChannel?>(null) }
 
@@ -138,19 +133,6 @@ internal fun InstanceDetailScreen(
     val pickApk = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) vm.installApkFromUri(instanceId, uri)
     }
-    val pickGappsZip = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) {
-            vm.importGappsZipFromUri(uri) { importedFile ->
-                vm.updateSystemAddons(
-                    instanceId,
-                    state.systemAddons.copy(
-                        googleServicesEnabled = true,
-                        gappsArchivePath = importedFile.absolutePath,
-                    ),
-                )
-            }
-        }
-    }
     val exportReport = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
         if (uri != null) vm.exportSanitizedReport(uri)
     }
@@ -184,73 +166,6 @@ internal fun InstanceDetailScreen(
                 vm.updateEnvironmentProfile(instanceId, updated)
             },
         )
-    }
-
-    if (showGappsPicker) {
-        val apiLevel = state.metadata?.apiLevel
-        val bundledGms = apiLevel?.let { vm.bundledAddons.gappsFor(it) }
-        val extraLocalPackages = localGapps.filter { it.summary.valid && it.summary.apiLevel == apiLevel }
-        ExpressiveBottomSheet(
-            title = "GApps 扩展包",
-            onDismiss = { showGappsPicker = false },
-        ) {
-            ExpressiveTileGroup {
-                if (bundledGms != null) {
-                    tile {
-                        val selected = state.systemAddons.gappsArchivePath == bundledGms.assetUri ||
-                            (state.systemAddons.googleServicesEnabled && state.systemAddons.gappsArchivePath.isBlank() && !hasGmsInRootfs)
-                        ExpressiveSelectRow(
-                            icon = OpenDroidIcons.GooglePlay,
-                            title = bundledGms.title,
-                            subtitle = "Play 商店 · Play 服务 · GSF",
-                            selected = selected,
-                            onClick = {
-                                showGappsPicker = false
-                                vm.updateSystemAddons(
-                                    instanceId,
-                                    state.systemAddons.copy(
-                                        googleServicesEnabled = true,
-                                        gappsArchivePath = bundledGms.assetUri,
-                                    ),
-                                )
-                            },
-                        )
-                    }
-                }
-                for (entry in extraLocalPackages) {
-                    tile {
-                        val selected = state.systemAddons.gappsArchivePath == entry.file.absolutePath
-                        ExpressiveSelectRow(
-                            icon = OpenDroidIcons.PackageZip,
-                            title = entry.file.name,
-                            subtitle = "${entry.file.length().formatBytes()} · ${entry.summary.apkCount} APK",
-                            selected = selected,
-                            onClick = {
-                                showGappsPicker = false
-                                vm.updateSystemAddons(
-                                    instanceId,
-                                    state.systemAddons.copy(
-                                        googleServicesEnabled = true,
-                                        gappsArchivePath = entry.file.absolutePath,
-                                    ),
-                                )
-                            },
-                        )
-                    }
-                }
-                tile {
-                    ExpressiveActionRow(
-                        icon = OpenDroidIcons.LocalFile,
-                        title = "从本地导入其他 ZIP",
-                        subtitle = if (apiLevel != null) "需匹配 API $apiLevel ARM64" else "",
-                        onClick = {
-                            showGappsPicker = false
-                            pickGappsZip.launch(arrayOf("application/zip", "*/*"))
-                        },
-                    )
-                }
-            }
-        }
     }
 
     if (showPresetPicker) {
@@ -491,10 +406,6 @@ internal fun InstanceDetailScreen(
                         state = state,
                         resolvedEnv = resolvedEnv,
                         hasGmsInRootfs = hasGmsInRootfs,
-                        gappsDownload = romDownload?.takeIf {
-                            builtInGapps.any { entry -> entry.spec.id == it.romId && entry.spec.apiLevel == state.metadata?.apiLevel }
-                        },
-                        onShowGappsPicker = { showGappsPicker = true },
                         onShowEnvEditor = { showEnvEditor = true },
                         onRegisterGoogle = {
                             vm.copyGsfIdForRegistration(instanceId) { url ->
@@ -566,8 +477,6 @@ private fun SystemAndEnvTab(
     state: io.opendroid.instance.InstanceState,
     resolvedEnv: io.opendroid.instance.ResolvedDeviceEnvironment,
     hasGmsInRootfs: Boolean,
-    gappsDownload: RomDownloadProgress?,
-    onShowGappsPicker: () -> Unit,
     onShowEnvEditor: () -> Unit,
     onRegisterGoogle: () -> Unit,
     onStop: () -> Unit,
@@ -578,11 +487,9 @@ private fun SystemAndEnvTab(
     val addons = state.systemAddons
     val apiLevel = state.metadata?.apiLevel
     val bundledGms = apiLevel?.let { vm.bundledAddons.gappsFor(it) }
-    val gappsLabel = when {
-        addons.gappsArchivePath.startsWith("asset://") -> "Google Play 核心包"
-        addons.gappsArchivePath.isNotBlank() -> File(addons.gappsArchivePath).name
-        else -> null
-    }
+    val localGapps by vm.localGapps.collectAsStateWithLifecycle()
+    val hasLocalGms = localGapps.any { it.summary.valid && it.summary.apiLevel == apiLevel }
+    val gmsAvailable = hasGmsInRootfs || bundledGms != null || hasLocalGms || addons.gappsArchivePath.isNotBlank()
 
     val media by vm.mediaStatus.collectAsStateWithLifecycle()
     media?.takeIf { state.bootCompleted && it.instanceId == instanceId && it.runId == state.activeRunId }?.let {
@@ -635,54 +542,6 @@ private fun SystemAndEnvTab(
         }
     }
 
-    if (gappsDownload != null) {
-        Surface(
-            shape = RoundedCornerShape(24.dp),
-            color = MaterialTheme.colorScheme.surfaceContainer,
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Column(
-                modifier = Modifier.padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("下载内置 Google 服务包", style = MaterialTheme.typography.titleSmall)
-                    TextButton(onClick = { vm.cancelRomDownload() }) {
-                        Text("取消", color = semantics.danger)
-                    }
-                }
-                LinearProgressIndicator(
-                    progress = { gappsDownload.fraction.coerceIn(0.02f, 1f) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(5.dp)
-                        .clip(RoundedCornerShape(50)),
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(
-                        "${gappsDownload.downloadedBytes.formatBytes()} / ${gappsDownload.totalBytes.formatBytes()}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    if (gappsDownload.bytesPerSecond > 0L) {
-                        Text(
-                            "${gappsDownload.bytesPerSecond.formatBytes()}/s",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-            }
-        }
-    }
-
     ExpressiveSectionHeader("系统")
     ExpressiveTileGroup {
         tile {
@@ -711,16 +570,12 @@ private fun SystemAndEnvTab(
             )
         }
         tile {
-            val gmsSub = when {
-                hasGmsInRootfs || bundledGms != null || addons.gappsArchivePath.isNotBlank() -> "Google 核心三件套"
-                else -> "请导入匹配版本的 GApps 压缩包"
-            }
             ExpressiveToggleRow(
                 icon = OpenDroidIcons.GooglePlay,
                 title = "Google 服务",
-                subtitle = gmsSub,
+                subtitle = if (gmsAvailable) "Play 商店、Play 服务和服务框架" else "请在「资源」页导入匹配版本的 Google 服务包",
                 checked = addons.googleServicesEnabled,
-                enabled = state.status != InstanceStatus.INCOMPATIBLE && (hasGmsInRootfs || bundledGms != null || addons.gappsArchivePath.isNotBlank()),
+                enabled = state.status != InstanceStatus.INCOMPATIBLE && (gmsAvailable || addons.googleServicesEnabled),
                 onCheckedChange = { enabled ->
                     if (enabled) {
                         vm.enableGoogleServicesSmart(instanceId)
@@ -728,14 +583,6 @@ private fun SystemAndEnvTab(
                         vm.updateSystemAddons(instanceId, addons.copy(googleServicesEnabled = false))
                     }
                 },
-            )
-        }
-        tile {
-            ExpressiveActionRow(
-                icon = OpenDroidIcons.PackageZip,
-                title = "GApps 扩展包",
-                subtitle = gappsLabel ?: if (hasGmsInRootfs) "镜像自带 GMS" else if (bundledGms != null) "默认核心包 · 支持替换本地 ZIP" else "导入本地 ZIP",
-                onClick = onShowGappsPicker,
             )
         }
         if (addons.googleServicesEnabled) {

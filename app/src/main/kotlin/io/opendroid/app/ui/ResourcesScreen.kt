@@ -271,7 +271,7 @@ internal fun ResourcesScreen(
                         ExpressiveActionRow(
                             icon = OpenDroidIcons.PackageZip,
                             title = "导入自定义 GApps ZIP",
-                            subtitle = "按需覆盖默认 Google 服务包",
+                            subtitle = "用于没有内置 Google 服务包的系统版本",
                             enabled = !isImportingAddon,
                             onClick = { pickGapps.launch(arrayOf("application/zip", "*/*")) },
                         )

@@ -152,11 +152,6 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
     )
     val builtInRoms: StateFlow<List<BuiltInRomStatus>> = _builtInRoms.asStateFlow()
 
-    private val _builtInGapps = MutableStateFlow<List<BuiltInRomStatus>>(
-        BuiltInRomCatalog.builtInGappsPackages.map { BuiltInRomStatus(it, null) },
-    )
-    val builtInGapps: StateFlow<List<BuiltInRomStatus>> = _builtInGapps.asStateFlow()
-
     private val _builtInApps = MutableStateFlow<List<BuiltInRomStatus>>(
         BuiltInRomCatalog.builtInPresetApps.map { BuiltInRomStatus(it, null) },
     )
@@ -238,12 +233,6 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
                 BuiltInRomStatus(
                     spec = spec,
                     cachedFile = BuiltInRomCatalog.findCachedFile(spec, listOfNotNull(app.vromsDir, downloadsDir)),
-                )
-            }
-            _builtInGapps.value = BuiltInRomCatalog.builtInGappsPackages.map { spec ->
-                BuiltInRomStatus(
-                    spec = spec,
-                    cachedFile = BuiltInRomCatalog.findCachedAddonFile(spec, listOfNotNull(app.gappsDir, downloadsDir)),
                 )
             }
             _builtInApps.value = BuiltInRomCatalog.builtInPresetApps.map { spec ->
@@ -475,53 +464,6 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
         return null
     }
 
-    fun downloadBuiltInGapps(
-        specId: String,
-        onReady: (File) -> Unit = {},
-    ) {
-        val spec = BuiltInRomCatalog.builtInGappsPackages.firstOrNull { it.id == specId } ?: return
-        val existing = File(app.gappsDir, spec.fileName)
-        if (existing.isFile && runtime.inspectGappsArchive(existing).let { it.valid && it.apiLevel == spec.apiLevel }) {
-            refreshLocalFiles()
-            onReady(existing)
-            return
-        }
-        if (downloadJob?.isActive == true) {
-            _bannerMessage.value = "已有任务正在下载"
-            return
-        }
-        downloadJob = runtime.scope.launch(Dispatchers.IO) {
-            _romDownload.value = RomDownloadProgress(spec.id, 0L, spec.expectedBytes, 0L)
-            try {
-                val res = romDownloader.download(spec, app.gappsDir) { progress ->
-                    _romDownload.value = progress
-                }
-                res.fold(
-                    onSuccess = { file ->
-                        val info = runtime.inspectGappsArchive(file)
-                        _romDownload.value = null
-                        if (!info.valid || info.apiLevel != spec.apiLevel) {
-                            file.delete()
-                            _bannerMessage.value = info.reason.ifBlank { "下载的 Google 服务包版本不匹配" }
-                            return@fold
-                        }
-                        refreshLocalFiles()
-                        _bannerMessage.value = "${spec.title} 已就绪"
-                        withContext(Dispatchers.Main) { onReady(file) }
-                    },
-                    onFailure = { err ->
-                        _romDownload.value = null
-                        _bannerMessage.value = err.message ?: "下载 ${spec.title} 失败，请检查网络"
-                    },
-                )
-            } catch (e: CancellationException) {
-                _romDownload.value = null
-                _bannerMessage.value = "已取消下载"
-                throw e
-            }
-        }
-    }
-
     fun downloadBuiltInPresetApp(
         appId: String = BuiltInRomCatalog.ID_APP_AURORA_STORE,
         onReady: (File) -> Unit = {},
@@ -674,7 +616,7 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
                         refreshLocalFiles()
                         _bannerMessage.value = "镜像已就绪：${spec.fileName.removeSuffix(".vrom")}"
                         withContext(Dispatchers.Main) {
-                            downloadJob = null // onReady may start the matching GApps download.
+                            downloadJob = null
                             onReady(file)
                         }
                     },
@@ -1247,10 +1189,10 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun importGappsZipFromUri(uri: Uri, onImported: (File) -> Unit = {}) {
+    fun importGappsZipFromUri(uri: Uri) {
         viewModelScope.launch(Dispatchers.IO) {
             _isImportingAddon.value = true
-            _bannerMessage.value = "正在校验并导入 Google 服务扩展包…"
+            _bannerMessage.value = "正在校验并导入 Google 服务包…"
             try {
                 val name = app.contentResolver.displayNameOf(uri) ?: "Gapps-${System.currentTimeMillis()}.zip"
                 val dest = app.gappsDir.resolve(name.asLibraryFileName("zip"))
@@ -1264,12 +1206,11 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
                     summary
                 }
                 refreshLocalFiles()
-                _bannerMessage.value = "已导入 GApps 扩展包：${dest.name}（${info.apkCount} 个系统 APK，${info.permissionXmlCount} 项特权配置）"
-                withContext(Dispatchers.Main) { onImported(dest) }
+                _bannerMessage.value = "已导入 Google 服务包：${dest.name}（${info.apkCount} 个系统 APK，${info.permissionXmlCount} 项特权配置）"
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _bannerMessage.value = "导入 GApps 扩展包失败：${e.message}"
+                _bannerMessage.value = "导入 Google 服务包失败：${e.message}"
             } finally {
                 _isImportingAddon.value = false
             }
