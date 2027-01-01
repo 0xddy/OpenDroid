@@ -51,6 +51,7 @@ internal fun AboutScreen(
 ) {
     val compat by vm.compatibility.collectAsStateWithLifecycle()
     val themeMode by vm.themeMode.collectAsStateWithLifecycle()
+    val displayPrefs by vm.displayPreferences.collectAsStateWithLifecycle()
     val sanitizedReport by vm.sanitizedReportText.collectAsStateWithLifecycle()
     val banner by vm.bannerMessage.collectAsStateWithLifecycle()
     val semantics = OpenDroidSemantics.current
@@ -164,6 +165,56 @@ internal fun AboutScreen(
                         title = "深浅模式",
                         trailingText = themeMode.label,
                         onClick = { showThemeDialog = true },
+                    )
+                }
+            }
+
+            ExpressiveSectionHeader("全屏与交互")
+            ExpressiveTileGroup {
+                tile {
+                    ExpressiveToggleRow(
+                        icon = OpenDroidIcons.TuneSliders,
+                        title = "贴边微胶囊",
+                        subtitle = "全屏时在屏幕边缘保留淡化滑条，关闭后可用三指轻触呼出控制台",
+                        checked = displayPrefs.edgeHandleEnabled,
+                        onCheckedChange = { enabled ->
+                            vm.updateDisplayPreferences { it.copy(edgeHandleEnabled = enabled) }
+                        },
+                    )
+                }
+                if (displayPrefs.edgeHandleEnabled) {
+                    tile {
+                        ExpressiveActionRow(
+                            icon = OpenDroidIcons.ExitToHost,
+                            title = "微胶囊停靠边缘",
+                            subtitle = "点击切换左/右侧，全屏时可沿边缘上下拖动位置",
+                            trailingText = if (displayPrefs.edgeHandleOnRight) "右侧" else "左侧",
+                            onClick = {
+                                vm.updateDisplayPreferences { it.copy(edgeHandleOnRight = !it.edgeHandleOnRight) }
+                            },
+                        )
+                    }
+                }
+                tile {
+                    ExpressiveToggleRow(
+                        icon = OpenDroidIcons.DisplaySpec,
+                        title = "避开摄像头挖孔",
+                        subtitle = "默认铺满全屏；开启后在顶部挖孔区留黑边并天然区隔宿主下拉区",
+                        checked = displayPrefs.avoidCutout,
+                        onCheckedChange = { avoid ->
+                            vm.updateDisplayPreferences { it.copy(avoidCutout = avoid) }
+                        },
+                    )
+                }
+                tile {
+                    ExpressiveToggleRow(
+                        icon = OpenDroidIcons.ScreenOffKeepAlive,
+                        title = "全屏时保持常亮",
+                        subtitle = "运行虚拟机画面期间防止屏幕自动熄灭",
+                        checked = displayPrefs.keepScreenOn,
+                        onCheckedChange = { keep ->
+                            vm.updateDisplayPreferences { it.copy(keepScreenOn = keep) }
+                        },
                     )
                 }
             }

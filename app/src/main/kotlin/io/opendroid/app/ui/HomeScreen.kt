@@ -1,6 +1,9 @@
 package io.opendroid.app.ui
 
+import android.graphics.Bitmap
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -10,6 +13,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -40,6 +44,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -66,6 +72,7 @@ internal fun HomeScreen(
     val compat by vm.compatibility.collectAsStateWithLifecycle()
     val instances by vm.instances.collectAsStateWithLifecycle()
     val localVroms by vm.localVroms.collectAsStateWithLifecycle()
+    val snapshots by vm.displaySnapshots.collectAsStateWithLifecycle()
     val banner by vm.bannerMessage.collectAsStateWithLifecycle()
 
     Scaffold(
@@ -127,6 +134,7 @@ internal fun HomeScreen(
                         healthLevel = health.level,
                         incidentCount = health.totalIncidentCount,
                         hasGmsPresent = remember(inst.instanceId, inst.systemAddons) { vm.hasGmsPresent(inst.instanceId) },
+                        snapshot = snapshots[inst.instanceId],
                         onStart = {
                             vm.startInstance(inst.instanceId)
                             onOpenDisplay(inst.instanceId)
@@ -279,6 +287,7 @@ private fun InstanceExpressiveCard(
     healthLevel: HealthLevel,
     incidentCount: Int,
     hasGmsPresent: Boolean,
+    snapshot: Bitmap?,
     onStart: () -> Unit,
     onEnterDisplay: () -> Unit,
     onStop: () -> Unit,
@@ -326,6 +335,27 @@ private fun InstanceExpressiveCard(
                 verticalAlignment = Alignment.Top,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
+                if (state.isActive && snapshot != null && !snapshot.isRecycled) {
+                    val imageBitmap = remember(snapshot) { snapshot.asImageBitmap() }
+                    val ratio = (snapshot.width.toFloat() / snapshot.height.coerceAtLeast(1).toFloat())
+                        .coerceIn(0.4f, 0.75f)
+                    Image(
+                        bitmap = imageBitmap,
+                        contentDescription = "运行中画面预览",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .padding(end = 12.dp)
+                            .height(74.dp)
+                            .aspectRatio(ratio)
+                            .clip(RoundedCornerShape(14.dp))
+                            .border(
+                                width = 1.dp,
+                                color = MaterialTheme.colorScheme.outlineVariant,
+                                shape = RoundedCornerShape(14.dp),
+                            )
+                            .clickable(onClick = onEnterDisplay),
+                    )
+                }
                 Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
                     Text(
                         text = meta?.name ?: state.instanceId,

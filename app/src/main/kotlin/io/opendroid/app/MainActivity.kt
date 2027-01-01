@@ -2,6 +2,7 @@ package io.opendroid.app
 
 import android.content.Intent
 import android.os.Bundle
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -9,29 +10,36 @@ import androidx.activity.viewModels
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import io.opendroid.app.ui.DisplayOpenRequest
+import io.opendroid.app.ui.GuestKeyRouter
 import io.opendroid.app.ui.OpenDroidRoot
 import io.opendroid.permission.HardwareSharePolicy
 import java.io.File
 
 class MainActivity : ComponentActivity() {
     private val vm: OpenDroidViewModel by viewModels()
-    private var initialDisplayInstanceId by mutableStateOf<String?>(null)
+    private var openDisplayRequest by mutableStateOf<DisplayOpenRequest?>(null)
+    private var requestNonce = 0L
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean =
+        GuestKeyRouter.handler?.invoke(event) == true || super.dispatchKeyEvent(event)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
-        handleDebugLaunchIntent(intent)
+        handleLaunchIntent(intent)
         setContent {
             OpenDroidRoot(
                 vm = vm,
-                initialDisplayInstanceId = initialDisplayInstanceId,
+                openDisplayRequest = openDisplayRequest,
             )
         }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        handleDebugLaunchIntent(intent)
+        setIntent(intent)
+        handleLaunchIntent(intent)
     }
 
     override fun onStart() {
@@ -52,8 +60,24 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun handleDebugLaunchIntent(intent: Intent?) {
-        if (!BuildConfig.DEBUG || intent == null) return
+    private fun requestOpenDisplay(instanceId: String) {
+        openDisplayRequest = DisplayOpenRequest(instanceId = instanceId, nonce = ++requestNonce)
+    }
+
+    private fun handleLaunchIntent(intent: Intent?) {
+        if (intent == null) return
+
+        val openInstanceId = intent.getStringExtra(EXTRA_OPEN_INSTANCE_ID)
+        if (!openInstanceId.isNullOrBlank()) {
+            requestOpenDisplay(openInstanceId)
+            return
+        }
+
+        handleDebugLaunchIntent(intent)
+    }
+
+    private fun handleDebugLaunchIntent(intent: Intent) {
+        if (!BuildConfig.DEBUG) return
 
         val hwInstanceId = intent.getStringExtra(EXTRA_DEBUG_HW_INSTANCE)
         val hwChannels = intent.getStringExtra(EXTRA_DEBUG_HW_CHANNELS)
@@ -78,7 +102,7 @@ class MainActivity : ComponentActivity() {
             val file = File(apkPath)
             if (file.isFile) {
                 vm.installLocalApk(installInstanceId, file, launchAfterInstall = launchAfter) {
-                    initialDisplayInstanceId = installInstanceId
+                    requestOpenDisplay(installInstanceId)
                 }
             }
             return
@@ -87,7 +111,7 @@ class MainActivity : ComponentActivity() {
         val startExistingId = intent.getStringExtra(EXTRA_DEBUG_START_INSTANCE)
         if (!startExistingId.isNullOrBlank()) {
             vm.startInstance(startExistingId)
-            initialDisplayInstanceId = startExistingId
+            requestOpenDisplay(startExistingId)
             return
         }
 
@@ -97,13 +121,14 @@ class MainActivity : ComponentActivity() {
             val file = File(vromPath)
             if (file.isFile) {
                 vm.importLocalVrom(file, autoStart = autoStart) { createdId ->
-                    initialDisplayInstanceId = createdId
+                    requestOpenDisplay(createdId)
                 }
             }
         }
     }
 
     companion object {
+        const val EXTRA_OPEN_INSTANCE_ID = "open_instance_id"
         const val EXTRA_DEBUG_IMPORT_VROM = "debug_import_vrom"
         const val EXTRA_DEBUG_AUTO_START = "debug_auto_start"
         const val EXTRA_DEBUG_START_INSTANCE = "debug_start_instance"

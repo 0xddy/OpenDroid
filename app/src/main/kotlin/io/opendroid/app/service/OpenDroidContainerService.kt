@@ -15,6 +15,10 @@ import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import io.opendroid.app.MainActivity
+import io.opendroid.app.OpenDroidApplication
+import io.opendroid.instance.InstanceCommand
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 class OpenDroidContainerService : Service() {
 
@@ -35,12 +39,53 @@ class OpenDroidContainerService : Service() {
             }
             return START_NOT_STICKY
         }
+
+        val app = application as? OpenDroidApplication
+        val instanceId = intent.getStringExtra(EXTRA_INSTANCE_ID).orEmpty()
+
+        when (intent.action) {
+            ACTION_REVOKE_HARDWARE -> {
+                if (app != null && instanceId.isNotBlank()) {
+                    app.runtime.scope.launch(Dispatchers.IO) {
+                        app.runtime.controller.submit(
+                            InstanceCommand.RevokeAllHardwareShares(
+                                operationId = "notif-revoke-${System.nanoTime()}",
+                                instanceId = instanceId,
+                            ),
+                        )
+                    }
+                }
+                return START_NOT_STICKY
+            }
+
+            ACTION_STOP_INSTANCE -> {
+                if (app != null && instanceId.isNotBlank()) {
+                    app.runtime.scope.launch(Dispatchers.IO) {
+                        app.runtime.controller.submit(
+                            InstanceCommand.Stop(
+                                operationId = "notif-stop-${System.nanoTime()}",
+                                instanceId = instanceId,
+                                reason = "notification_action",
+                            ),
+                        )
+                    }
+                }
+                return START_NOT_STICKY
+            }
+        }
+
         val title = intent.getStringExtra(EXTRA_TITLE) ?: "OpenDroid 容器正在运行"
-        val subtitle = intent.getStringExtra(EXTRA_SUBTITLE) ?: "点击返回容器画面，停止容器后将保留全部数据"
+        val subtitle = intent.getStringExtra(EXTRA_SUBTITLE) ?: "点击返回虚拟机全屏画面，停止容器后将保留全部数据"
         val keepAwake = intent.getBooleanExtra(EXTRA_KEEP_AWAKE, false)
+        val hasHardwareShares = intent.getBooleanExtra(EXTRA_HAS_HARDWARE_SHARES, false)
         updateWakeLock(keepAwake)
 
-        val notification = buildNotification(title, subtitle)
+        val notification = buildNotification(
+            instanceId = instanceId,
+            title = title,
+            subtitle = subtitle,
+            hasHardwareShares = hasHardwareShares,
+        )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         } else {
@@ -86,14 +131,23 @@ class OpenDroidContainerService : Service() {
             "OpenDroid 容器运行状态",
             NotificationManager.IMPORTANCE_LOW,
         ).apply {
-            description = "保持本地 Android 容器在前台服务中稳定运行"
+            description = "保持本地 Android 容器在前台服务中稳定运行，提供快速返回与停止操作"
+            setShowBadge(false)
         }
         manager.createNotificationChannel(channel)
     }
 
-    private fun buildNotification(title: String, subtitle: String): Notification {
+    private fun buildNotification(
+        instanceId: String,
+        title: String,
+        subtitle: String,
+        hasHardwareShares: Boolean,
+    ): Notification {
         val openIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            if (instanceId.isNotBlank()) {
+                putExtra(MainActivity.EXTRA_OPEN_INSTANCE_ID, instanceId)
+            }
         }
         val pi = PendingIntent.getActivity(
             this,
@@ -101,13 +155,44 @@ class OpenDroidContainerService : Service() {
             openIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.sym_def_app_icon)
             .setContentTitle(title)
             .setContentText(subtitle)
             .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setContentIntent(pi)
-            .build()
+
+        if (instanceId.isNotBlank()) {
+            if (hasHardwareShares) {
+                val revokeIntent = Intent(this, OpenDroidContainerService::class.java).apply {
+                    action = ACTION_REVOKE_HARDWARE
+                    putExtra(EXTRA_INSTANCE_ID, instanceId)
+                }
+                val revokePi = PendingIntent.getService(
+                    this,
+                    1,
+                    revokeIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                )
+                builder.addAction(0, "停用共享", revokePi)
+            }
+
+            val stopIntent = Intent(this, OpenDroidContainerService::class.java).apply {
+                action = ACTION_STOP_INSTANCE
+                putExtra(EXTRA_INSTANCE_ID, instanceId)
+            }
+            val stopPi = PendingIntent.getService(
+                this,
+                2,
+                stopIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            builder.addAction(0, "停止容器", stopPi)
+        }
+        return builder.build()
     }
 
     companion object {
@@ -115,16 +200,29 @@ class OpenDroidContainerService : Service() {
         private const val NOTIFICATION_ID = 1001
         const val ACTION_START = "io.opendroid.app.action.START_CONTAINER_SERVICE"
         const val ACTION_STOP = "io.opendroid.app.action.STOP_CONTAINER_SERVICE"
+        const val ACTION_REVOKE_HARDWARE = "io.opendroid.app.action.REVOKE_HARDWARE_SHARES"
+        const val ACTION_STOP_INSTANCE = "io.opendroid.app.action.STOP_CONTAINER_INSTANCE"
+        const val EXTRA_INSTANCE_ID = "instance_id"
         const val EXTRA_TITLE = "title"
         const val EXTRA_SUBTITLE = "subtitle"
         const val EXTRA_KEEP_AWAKE = "keep_awake"
+        const val EXTRA_HAS_HARDWARE_SHARES = "has_hardware_shares"
 
-        fun start(context: Context, title: String, subtitle: String, keepAwake: Boolean = false): Result<Unit> {
+        fun start(
+            context: Context,
+            instanceId: String,
+            title: String,
+            subtitle: String,
+            keepAwake: Boolean = false,
+            hasHardwareShares: Boolean = false,
+        ): Result<Unit> {
             val intent = Intent(context, OpenDroidContainerService::class.java).apply {
                 action = ACTION_START
+                putExtra(EXTRA_INSTANCE_ID, instanceId)
                 putExtra(EXTRA_TITLE, title)
                 putExtra(EXTRA_SUBTITLE, subtitle)
                 putExtra(EXTRA_KEEP_AWAKE, keepAwake)
+                putExtra(EXTRA_HAS_HARDWARE_SHARES, hasHardwareShares)
             }
             return runCatching {
                 ContextCompat.startForegroundService(context, intent)

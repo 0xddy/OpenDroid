@@ -6,6 +6,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -14,6 +15,7 @@ import android.view.WindowManager
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import io.opendroid.app.ui.DisplayPreferences
 import io.opendroid.app.ui.theme.ThemeMode
 import io.opendroid.app.wireless.WirelessSetup
 import io.opendroid.engine.api.BridgeChannel
@@ -132,6 +134,21 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
     private val _themeMode = MutableStateFlow(ThemeMode.fromKey(prefs.getString("theme_mode", null)))
     val themeMode: StateFlow<ThemeMode> = _themeMode.asStateFlow()
 
+    private val _displayPreferences = MutableStateFlow(
+        DisplayPreferences(
+            edgeHandleEnabled = prefs.getBoolean("display_edge_handle", true),
+            avoidCutout = prefs.getBoolean("display_avoid_cutout", false),
+            keepScreenOn = prefs.getBoolean("display_keep_screen_on", true),
+            edgeHandleOnRight = prefs.getBoolean("display_edge_on_right", true),
+            edgeHandleYFraction = prefs.getFloat("display_edge_y_fraction", 0.50f).coerceIn(0.15f, 0.82f),
+            seenFullscreenGuide = prefs.getBoolean("display_seen_guide", false),
+        ),
+    )
+    val displayPreferences: StateFlow<DisplayPreferences> = _displayPreferences.asStateFlow()
+
+    private val _displaySnapshots = MutableStateFlow<Map<String, Bitmap>>(emptyMap())
+    val displaySnapshots: StateFlow<Map<String, Bitmap>> = _displaySnapshots.asStateFlow()
+
     private val _compatibility = MutableStateFlow(runtime.hostCompatibilityReport())
     val compatibility: StateFlow<HostCompatibilityReport> = _compatibility.asStateFlow()
 
@@ -205,6 +222,38 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
     fun setThemeMode(mode: ThemeMode) {
         _themeMode.value = mode
         prefs.edit().putString("theme_mode", mode.key).apply()
+    }
+
+    fun updateDisplayPreferences(transform: (DisplayPreferences) -> DisplayPreferences) {
+        val next = transform(_displayPreferences.value).let {
+            it.copy(edgeHandleYFraction = it.edgeHandleYFraction.coerceIn(0.15f, 0.82f))
+        }
+        _displayPreferences.value = next
+        prefs.edit()
+            .putBoolean("display_edge_handle", next.edgeHandleEnabled)
+            .putBoolean("display_avoid_cutout", next.avoidCutout)
+            .putBoolean("display_keep_screen_on", next.keepScreenOn)
+            .putBoolean("display_edge_on_right", next.edgeHandleOnRight)
+            .putFloat("display_edge_y_fraction", next.edgeHandleYFraction)
+            .putBoolean("display_seen_guide", next.seenFullscreenGuide)
+            .apply()
+    }
+
+    fun markFullscreenGuideSeen() {
+        if (!_displayPreferences.value.seenFullscreenGuide) {
+            updateDisplayPreferences { it.copy(seenFullscreenGuide = true) }
+        }
+    }
+
+    fun saveDisplaySnapshot(instanceId: String, bitmap: Bitmap?) {
+        if (bitmap == null) return
+        _displaySnapshots.value = _displaySnapshots.value + (instanceId to bitmap)
+    }
+
+    fun clearDisplaySnapshot(instanceId: String) {
+        if (instanceId in _displaySnapshots.value) {
+            _displaySnapshots.value = _displaySnapshots.value - instanceId
+        }
     }
 
     fun refreshEnvironment() {
@@ -828,6 +877,7 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun stopInstance(instanceId: String) {
+        clearDisplaySnapshot(instanceId)
         runtime.scope.launch(Dispatchers.IO) {
             val receipt = controller.submit(
                 InstanceCommand.Stop(
@@ -878,6 +928,7 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun deleteInstance(instanceId: String, onDeleted: () -> Unit = {}) {
+        clearDisplaySnapshot(instanceId)
         runtime.scope.launch(Dispatchers.IO) {
             val receipt = controller.submit(
                 InstanceCommand.Delete(
@@ -1281,6 +1332,29 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun sendHardwareKey(instanceId: String, keyCode: Int, down: Boolean) {
+        runtime.recordUserInput(instanceId)
+        controller.sendKey(instanceId, keyCode, down)
+    }
+
+    fun expandGuestNotifications(instanceId: String) {
+        runtime.recordUserInput(instanceId)
+        runtime.scope.launch(Dispatchers.IO) {
+            val res = controller.execInGuest(
+                instanceId,
+                listOf("cmd", "statusbar", "expand-notifications"),
+                timeoutMs = 5_000L,
+            )
+            if (res.exitCode != 0) {
+                controller.execInGuest(
+                    instanceId,
+                    listOf("service", "call", "statusbar", "1"),
+                    timeoutMs = 5_000L,
+                )
+            }
+        }
+    }
+
     // --- Host Container Health Monitor (ANR / OOM / Crash / Hang) ---
 
     fun displayChanged(instanceId: String, runId: String?, owner: Any, visible: Boolean) =
@@ -1388,10 +1462,16 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
             wm?.defaultDisplay?.getRealMetrics(dm)
             (if (dm.widthPixels > 0) dm.widthPixels else 720) to (if (dm.heightPixels > 0) dm.heightPixels else 1440)
         }
-        val targetW = rawW.coerceIn(540, 720) and 0xFFFC
-        val aspect = rawH.toFloat() / rawW.coerceAtLeast(1).toFloat()
-        val targetH = ((targetW * aspect).toInt().coerceIn(960, 1600)) and 0xFFFC
-        val dpi = (targetW * 320 / 720).coerceIn(240, 420)
-        return Triple(targetW, targetH, dpi)
+        return computeRecommendedDisplaySize(rawW, rawH)
     }
+}
+
+internal fun computeRecommendedDisplaySize(rawWidth: Int, rawHeight: Int): Triple<Int, Int, Int> {
+    val shortSide = minOf(rawWidth, rawHeight).coerceAtLeast(540)
+    val longSide = maxOf(rawWidth, rawHeight).coerceAtLeast(960)
+    val targetW = shortSide.coerceIn(540, 720) and 0xFFF8
+    val aspect = longSide.toFloat() / shortSide.toFloat()
+    val targetH = ((targetW * aspect).toInt().coerceIn(960, 1840)) and 0xFFF8
+    val dpi = (targetW * 320 / 720).coerceIn(240, 420)
+    return Triple(targetW, targetH, dpi)
 }

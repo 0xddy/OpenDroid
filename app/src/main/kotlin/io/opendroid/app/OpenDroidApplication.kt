@@ -59,9 +59,11 @@ class OpenDroidApplication : Application() {
 
         runtime.scope.launch {
             var serviceActive = false
+            var lastInstanceId = ""
             var lastTitle = ""
             var lastSubtitle = ""
             var lastKeepAwake = false
+            var lastHasHw = false
             val updates = merge(
                 runtime.controller.observeAll(),
                 serviceRetryTrigger.map { runtime.controller.observeAll().value },
@@ -80,6 +82,7 @@ class OpenDroidApplication : Application() {
                         }
                     }
                     val keepAwake = running.systemAddons.keepAliveScreenOff
+                    val hasActiveHardware = shareTags.isNotEmpty() && !running.hardwarePausedForBackground
                     val shareSuffix = buildString {
                         if (keepAwake) append(" · 熄屏保活")
                         when {
@@ -88,27 +91,39 @@ class OpenDroidApplication : Application() {
                         }
                     }
                     val title = "OpenDroid：$name 正在运行"
-                    val subtitle = (running.stageMessage.ifBlank { "容器运行中" }) + shareSuffix
-                    if (!serviceActive || title != lastTitle || subtitle != lastSubtitle || keepAwake != lastKeepAwake) {
+                    val subtitle = (running.stageMessage.ifBlank { "点击返回全屏画面" }) + shareSuffix
+                    if (!serviceActive ||
+                        running.instanceId != lastInstanceId ||
+                        title != lastTitle ||
+                        subtitle != lastSubtitle ||
+                        keepAwake != lastKeepAwake ||
+                        hasActiveHardware != lastHasHw
+                    ) {
                         val started = OpenDroidContainerService.start(
                             context = this@OpenDroidApplication,
+                            instanceId = running.instanceId,
                             title = title,
                             subtitle = subtitle,
                             keepAwake = keepAwake,
+                            hasHardwareShares = hasActiveHardware,
                         )
                         if (started.isSuccess) {
                             serviceActive = true
+                            lastInstanceId = running.instanceId
                             lastTitle = title
                             lastSubtitle = subtitle
                             lastKeepAwake = keepAwake
+                            lastHasHw = hasActiveHardware
                         }
                     }
                 } else if (serviceActive) {
                     OpenDroidContainerService.stop(this@OpenDroidApplication)
                     serviceActive = false
+                    lastInstanceId = ""
                     lastTitle = ""
                     lastSubtitle = ""
                     lastKeepAwake = false
+                    lastHasHw = false
                 }
             }
         }

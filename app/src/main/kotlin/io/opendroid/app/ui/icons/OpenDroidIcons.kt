@@ -796,6 +796,43 @@ object OpenDroidIcons {
         }
     }
 
+    /** Rounded square outline -> Guest Android Recents / Overview key */
+    val NavRecents: ImageVector by lazy {
+        icon("NavRecents") {
+            stroke(1.9f) {
+                moveTo(6.5f, 4.8f)
+                horizontalLineTo(17.5f)
+                arcTo(1.7f, 1.7f, 0f, false, true, 19.2f, 6.5f)
+                verticalLineTo(17.5f)
+                arcTo(1.7f, 1.7f, 0f, false, true, 17.5f, 19.2f)
+                horizontalLineTo(6.5f)
+                arcTo(1.7f, 1.7f, 0f, false, true, 4.8f, 17.5f)
+                verticalLineTo(6.5f)
+                arcTo(1.7f, 1.7f, 0f, false, true, 6.5f, 4.8f)
+                close()
+            }
+        }
+    }
+
+    /** Notification bell -> Expand Guest Notification Shade */
+    val GuestNotificationBell: ImageVector by lazy {
+        icon("GuestNotificationBell") {
+            stroke(1.9f) {
+                moveTo(18f, 14.5f)
+                verticalLineTo(10f)
+                arcTo(6f, 6f, 0f, false, false, 6f, 10f)
+                verticalLineTo(14.5f)
+                lineTo(4.4f, 16.8f)
+                arcTo(0.8f, 0.8f, 0f, false, false, 5.1f, 18f)
+                horizontalLineTo(18.9f)
+                arcTo(0.8f, 0.8f, 0f, false, false, 19.6f, 16.8f)
+                close()
+                moveTo(9.8f, 18f)
+                arcTo(2.3f, 2.3f, 0f, false, false, 14.2f, 18f)
+            }
+        }
+    }
+
     /** Exit frame with left arrow -> Return to Host App */
     val ExitToHost: ImageVector by lazy {
         icon("ExitToHost") {

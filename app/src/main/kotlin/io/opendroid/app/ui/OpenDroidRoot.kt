@@ -81,17 +81,17 @@ private val ScreenSaver = listSaver<Screen, Any>(
 @Composable
 fun OpenDroidRoot(
     vm: OpenDroidViewModel,
-    initialDisplayInstanceId: String? = null,
+    openDisplayRequest: DisplayOpenRequest? = null,
 ) {
     var currentScreen by rememberSaveable(stateSaver = ScreenSaver) {
         mutableStateOf<Screen>(
-            if (initialDisplayInstanceId != null) Screen.Display(initialDisplayInstanceId) else Screen.Tabs(TopTab.MACHINES),
+            if (openDisplayRequest != null) Screen.Display(openDisplayRequest.instanceId) else Screen.Tabs(TopTab.MACHINES),
         )
     }
 
-    LaunchedEffect(initialDisplayInstanceId) {
-        if (initialDisplayInstanceId != null) {
-            currentScreen = Screen.Display(initialDisplayInstanceId)
+    LaunchedEffect(openDisplayRequest) {
+        if (openDisplayRequest != null) {
+            currentScreen = Screen.Display(openDisplayRequest.instanceId)
         }
     }
 
