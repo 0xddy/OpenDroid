@@ -229,39 +229,35 @@ class HardwareBridgeServer(
     private suspend fun handleClient(conn: ClientConnection, instanceId: String, runId: String) {
         val socket = conn.socket
         val ownedSessions = conn.ownedChannels
-        val outbox = Channel<BridgeWireMessage>(64)
-        fun sendMessage(msg: BridgeWireMessage) {
-            // Isolate a stalled peer. Never silently discard a control reply.
-            if (outbox.trySend(msg).isFailure) runCatching { socket.close() }
-        }
-
         try {
             coroutineScope {
                 val peer = transport.Peer(socket)
-                launch {
-                    try {
-                        for (first in outbox) {
-                            val batch = StringBuilder()
-                            var next: BridgeWireMessage? = first
-                            var count = 0
-                            while (next != null) {
-                                val msg = next
-                                val sample = when (msg.type) {
-                                    BridgeWireProtocol.TYPE_LOCATION, BridgeWireProtocol.TYPE_MOTION,
-                                    BridgeWireProtocol.TYPE_CAMERA_FRAME -> true
-                                    else -> false
-                                }
-                                if (!sample || (ownedSessions.containsKey(msg.sessionId) && broker.isSessionActive(msg.sessionId))) {
-                                    batch.appendLine(BridgeWireProtocol.encode(msg))
-                                }
-                                if (++count == 16) break
-                                next = outbox.tryReceive().getOrNull()
-                            }
-                            if (batch.isNotEmpty()) peer.write(batch.toString().toByteArray())
+                val outbox = BridgeOutbox<BridgeWireMessage>(this) { messages ->
+                    val batch = StringBuilder()
+                    for (msg in messages) {
+                        val sample = when (msg.type) {
+                            BridgeWireProtocol.TYPE_LOCATION, BridgeWireProtocol.TYPE_MOTION,
+                            BridgeWireProtocol.TYPE_CAMERA_FRAME -> true
+                            else -> false
                         }
-                    } finally {
-                        runCatching { socket.close() }
+                        if (!sample || (ownedSessions.containsKey(msg.sessionId) && broker.isSessionActive(msg.sessionId))) {
+                            batch.appendLine(BridgeWireProtocol.encode(msg))
+                        }
                     }
+                    if (batch.isNotEmpty()) {
+                        try {
+                            peer.write(batch.toString().toByteArray())
+                        } catch (error: Exception) {
+                            // A write timeout cancels the child, not its parent.
+                            // Terminate the pending read on this connection too.
+                            runCatching { socket.close() }
+                            throw error
+                        }
+                    }
+                }
+                fun sendMessage(msg: BridgeWireMessage) {
+                    // Isolate a stalled peer. Never silently discard a control reply.
+                    if (!outbox.offer(msg)) runCatching { socket.close() }
                 }
 
                 // Child coroutines scoped strictly to this client handler lifecycle
@@ -601,7 +597,6 @@ class HardwareBridgeServer(
                     locJob.cancel()
                     motionJob.cancel()
                     camJob.cancel()
-                    outbox.close()
                 }
             }
         } catch (_: Exception) {

@@ -4,11 +4,13 @@ import io.opendroid.engine.api.CompletionRuntime
 import java.net.InetAddress
 import java.net.Socket
 import java.nio.channels.AsynchronousSocketChannel
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
@@ -61,5 +63,24 @@ class BridgeTransportTest {
         client.shutdownOutput()
         assertEquals("last", peer.readLine(4)?.getOrThrow())
         assertNull(peer.readLine(4))
+    }
+
+    @Test
+    fun writesFirstReplyInlineAndDrainsPendingMessagesInOrder() = runBlocking {
+        val batches = mutableListOf<List<Int>>()
+        val gate = CompletableDeferred<Unit>()
+        coroutineScope {
+            val outbox = BridgeOutbox<Int>(this) { batch ->
+                batches.add(batch)
+                gate.await()
+            }
+            assertTrue(outbox.offer(0))
+            assertEquals(listOf(listOf(0)), batches)
+            for (i in 1..64) assertTrue(outbox.offer(i))
+            assertFalse(outbox.offer(65))
+            gate.complete(Unit)
+        }
+        assertEquals(listOf(1, 16, 16, 16, 16), batches.map { it.size })
+        assertEquals((0..64).toList(), batches.flatten())
     }
 }

@@ -11,7 +11,11 @@ import java.nio.channels.AsynchronousServerSocketChannel
 import java.nio.channels.AsynchronousSocketChannel
 import java.nio.channels.CompletionHandler
 import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
 
 /** An accept/read/write occupies a queue slot, never an IO dispatcher thread. */
 internal class BridgeTransport(private val runtime: CompletionRuntime) {
@@ -88,24 +92,76 @@ internal class BridgeTransport(private val runtime: CompletionRuntime) {
         }
 
         suspend fun readLine(maxBytes: Int): Result<String>? {
-            val line = ByteArrayOutputStream(256)
+            var partial: ByteArrayOutputStream? = null
             while (true) {
                 if (!input.hasRemaining()) {
                     input.clear()
                     val count = transfer(input, writing = false)
                     input.flip()
                     if (count < 0) {
-                        if (line.size() == 0) return null
-                        break
+                        val last = partial ?: return null
+                        return Result.success(last.toString(Charsets.UTF_8.name()).trimEnd('\r'))
                     }
-                    continue
+                    if (count == 0) continue
                 }
-                val byte = input.get().toInt() and 255
-                if (byte == 10) break
-                if (line.size() >= maxBytes) return Result.failure(IllegalStateException("控制消息超过 ${maxBytes} B 上限"))
-                line.write(byte)
+                val bytes = input.array()
+                val start = input.position()
+                var end = start
+                while (end < input.limit() && bytes[end] != 10.toByte()) end++
+                val size = end - start
+                if (size > maxBytes - (partial?.size() ?: 0)) {
+                    return Result.failure(IllegalStateException("控制消息超过 ${maxBytes} B 上限"))
+                }
+                if (end < input.limit()) {
+                    input.position(end + 1)
+                    // Most control lines occupy one buffer. Decode once,
+                    // without allocating a stream or copying one byte at a time.
+                    val line = partial?.let {
+                        it.write(bytes, start, size)
+                        it.toString(Charsets.UTF_8.name())
+                    } ?: String(bytes, start, size, Charsets.UTF_8)
+                    return Result.success(line.trimEnd('\r'))
+                }
+                val pending = partial ?: ByteArrayOutputStream(size).also { partial = it }
+                pending.write(bytes, start, size)
+                input.position(end)
             }
-            return Result.success(line.toString(Charsets.UTF_8.name()).trimEnd('\r'))
         }
+    }
+}
+
+/**
+ * Serializes producers from the client's Default-dispatcher coroutines.
+ * The first producer starts the write immediately, with no scheduler hop.
+ * Additional messages queue behind the pending write and drain in batches.
+ */
+internal class BridgeOutbox<T>(
+    private val scope: CoroutineScope,
+    private val write: suspend (List<T>) -> Unit,
+) {
+    private val queue = ArrayDeque<T>()
+    private var writing = false
+
+    fun offer(message: T): Boolean {
+        synchronized(queue) {
+            if (queue.size >= 64) return false
+            queue.addLast(message)
+            if (writing) return true
+            writing = true
+        }
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            while (true) {
+                val batch = synchronized(queue) {
+                    if (queue.isEmpty()) {
+                        writing = false
+                        return@launch
+                    }
+                    List(minOf(16, queue.size)) { queue.removeFirst() }
+                }
+                write(batch)
+                if (synchronized(queue) { queue.isNotEmpty() }) yield()
+            }
+        }
+        return true
     }
 }
