@@ -46,8 +46,14 @@ def check(guest, work):
     print("Mesa stream release and encoder handoff passed")
     platform = guest / "platform"
     sync = platform / "kumquat"
+    methods = ("VkResult ResourceTracker::on_vkImportFenceFdKHR(",
+               "VkResult ResourceTracker::on_vkResetFences(",
+               "VkResult ResourceTracker::on_vkGetFenceStatus(",
+               "void ResourceTracker::unregister_VkFence(")
+    (work / "imports.inc").write_text("\n".join(function(tracker, s) for s in methods))
     exe = work / "sync_file"
     subprocess.run([os.environ.get("CXX", "c++"), "-std=c++17",
+                    "-I", work, "-I", guest.parents[2] / "include",
                     "-I", platform / "include", "-I", sync,
                     sync / "VirtGpuKumquatSync.cpp",
                     Path(__file__).with_name("test_kumquat_sync.cpp"), "-o", exe], check=True)

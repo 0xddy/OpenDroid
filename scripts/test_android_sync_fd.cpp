@@ -72,13 +72,22 @@ int main() {
         vkGetDeviceProcAddr(device, "vkGetSemaphoreFdKHR"));
     auto importFd = reinterpret_cast<PFN_vkImportFenceFdKHR>(
         vkGetDeviceProcAddr(device, "vkImportFenceFdKHR"));
-    if (!getFd || !importFd) return 4;
+    auto exportFd = reinterpret_cast<PFN_vkGetFenceFdKHR>(
+        vkGetDeviceProcAddr(device, "vkGetFenceFdKHR"));
+    if (!getFd || !importFd || !exportFd) return 4;
     // Android can import a temporary presentation fence into an ordinary
     // VkFence, even when it was not created for external export.
     VkFenceCreateInfo fc{};
     fc.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
     VkFence fence{};
     CHECK(vkCreateFence(device, &fc, nullptr, &fence));
+    VkExportFenceCreateInfo external{};
+    external.sType = VK_STRUCTURE_TYPE_EXPORT_FENCE_CREATE_INFO;
+    external.handleTypes = VK_EXTERNAL_FENCE_HANDLE_TYPE_SYNC_FD_BIT;
+    fc.pNext = &external;
+    VkFence transferable{};
+    CHECK(vkCreateFence(device, &fc, nullptr, &transferable));
+    const VkFence both[]{fence, transferable};
     VkImportFenceFdInfoKHR fi{};
     fi.sType = VK_STRUCTURE_TYPE_IMPORT_FENCE_FD_INFO_KHR;
     fi.fence = fence;
@@ -123,6 +132,28 @@ int main() {
         fi.fd = dup(fd);
         if (fi.fd < 0) return 11;
         CHECK(importFd(device, &fi));
+        VkImportFenceFdInfoKHR copy = fi;
+        copy.fence = transferable;
+        copy.fd = dup(fd);
+        if (copy.fd < 0) return 12;
+        CHECK(importFd(device, &copy));
+        CHECK(vkWaitForFences(device, 2, both, VK_FALSE, 0));
+        CHECK(vkWaitForFences(device, 2, both, VK_TRUE, 0));
+        VkFenceGetFdInfoKHR out{};
+        out.sType = VK_STRUCTURE_TYPE_FENCE_GET_FD_INFO_KHR;
+        out.fence = transferable;
+        out.handleType = VK_EXTERNAL_FENCE_HANDLE_TYPE_SYNC_FD_BIT;
+        int returned = -2;
+        CHECK(exportFd(device, &out, &returned));
+        if (returned < -1) return 13;
+        if (returned >= 0) {
+            sync_file_info exported{};
+            if (ioctl(returned, SYNC_IOC_FILE_INFO, &exported) < 0 || exported.status != 1)
+                return 14;
+            close(returned);
+        }
+        if (vkGetFenceStatus(device, transferable) != VK_NOT_READY) ++stale;
+        CHECK(vkWaitForFences(device, 2, both, VK_FALSE, 0));
         fi.fd = fd;
         CHECK(importFd(device, &fi));
         CHECK(vkWaitForFences(device, 1, &fence, VK_TRUE, 0));
@@ -137,6 +168,7 @@ int main() {
     if (vkGetFenceStatus(device, fence) != VK_NOT_READY) ++stale;
     CHECK(vkDeviceWaitIdle(device));
     vkDestroyFence(device, fence, nullptr);
+    vkDestroyFence(device, transferable, nullptr);
     vkDestroySemaphore(device, sem, nullptr);
     const int after = syncFiles();
     std::printf("sync_file=%d signaled_without_fd=%d stale_resets=%d sync_files=%d->%d\n",
