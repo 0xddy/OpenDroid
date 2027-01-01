@@ -8,6 +8,7 @@
 - [技术开发文档](docs/OpenDroid-DEV.md)
 - [可复现构建清单](docs/BUILD-MANIFEST.md)
 - [引擎版本与补丁索引](patches/wayondroid/README.md)
+- [引擎异步改造与真机对照测试](docs/ASYNC-ENGINE.md)
 - [设备兼容性与验证状态](docs/COMPATIBILITY.md)
 - [单机型验收记录模板](docs/ACCEPTANCE-TEMPLATE.yaml)
 
@@ -30,7 +31,7 @@
 
 ## 初始化与构建
 
-每份宿主 APK 都完整内置 Android 13（4 KB）和 Android 16（4 KB / 16 KB）纯净 VROM。请将 `od13-lineage20-4k.vrom` 和 `od16-lineage23-4k16k.vrom` 放到 `images/` 或 `${OPENDROID_ADDONS_CACHE:-$HOME/AndroidDev/addons-cache}/roms/`。缺少任一镜像时构建会停止。安装前可用 `python3 -B scripts/verify_bundled_roms.py <APK路径>` 复核两份镜像的大小和 SHA-256。
+每份宿主 APK 都完整内置 Android 13（4 KB）和 Android 16（4 KB / 16 KB）纯净 VROM。请将 `od13-lineage20-4k.vrom` 和 `od16-lineage23-4k16k.vrom` 放到 `images/` 或 `${OPENDROID_ADDONS_CACHE:-$HOME/AndroidDev/addons-cache}/roms/`。缺少任一镜像时构建会停止。安装前须用 `python3 -B scripts/verify_bundled_roms.py <APK路径>` 复核两份镜像的大小和 SHA-256。
 
 新建虚拟机时，「预载服务」里的 Google Play 商店与服务、Aurora Store、Root、LSPosed 等默认关闭。可选资源随宿主 APK 独立提供，勾选后仅应用到当前实例。自行导入的外部镜像保留原有内容。
 

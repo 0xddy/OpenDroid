@@ -6,11 +6,11 @@
 
 | 组件 | 仓库 | 锁定分支 / 提交 | 许可协议 |
 | --- | --- | --- | --- |
-| OpenDroid 主仓库 | `https://github.com/0xddy/OpenDroid` | `main`（参见 `git rev-parse HEAD`） | GNU GPL v3.0 |
-| Wayondroid Fork 子模块（`third_party/wayondroid`） | `https://github.com/0xddy/wayondroid` | `main` @ `9e45632e68ca6598dfa3df3a0a65d3db5034fc86` | GNU GPL v3.0（`tawcroot` 为 MIT） |
+| OpenDroid 主仓库 | `https://github.com/0xddy/OpenDroid` | `perf/async-engine`（参见 `git rev-parse HEAD`） | GNU GPL v3.0 |
+| Wayondroid Fork 子模块（`third_party/wayondroid`） | `https://github.com/0xddy/wayondroid` | `perf/async-engine` @ `9e92ff6daa65c5f1604474a8b245d9d6febf53e8` | GNU GPL v3.0（`tawcroot` 为 MIT） |
 | Wayondroid 上游基线 | `https://github.com/yoro1836/wayondroid` | `99f64b19a62500f03ee3b82175fe06ebcf54299c` | GNU GPL v3.0 |
 
-Fork 补丁明细与上游合入追踪见 [patches/wayondroid/README.md](../patches/wayondroid/README.md)（P01 `netemu.c` 套接字缓冲区权限回退、P02 `syscalls_fs.c` Android 16 `trace_marker` SELinux 兼容、P03 预装 APEX / CAPEX 解包与启动状态通知、P04 实例私有 BPF 表、P05 虚拟挂载命名空间切换、P06 CLAT 表、P07 动态页大小与双页测试、P08 LineageOS 23.0 启动与应用安装、P09 双页启动检查与 HAL 稳定性）。
+Fork 补丁明细与上游合入追踪见 [补丁索引](../patches/wayondroid/README.md)。宿主 Gfxstream、Rust Kumquat 和客体 Mesa 的构建输入见 [Vulkan GPU 渲染](../README.md#vulkan-gpu-渲染)。P16 的修改与验证数据见 [引擎异步改造与真机对照测试](ASYNC-ENGINE.md)。
 
 ## 2. 锁定工具链版本
 
@@ -23,6 +23,7 @@ Fork 补丁明细与上游合入追踪见 [patches/wayondroid/README.md](../patc
 | Android SDK | `compileSdk = 36`、`minSdk = 29`、`targetSdk = 36` | `platforms;android-36`、`build-tools;36.0.0` |
 | Android NDK | `27.3.13750724` | 交叉编译 `libtawcroot.so`、`libbinderd.so` 及 CMake 原生产物 |
 | CMake | `3.22.1` | 构建 `:engine:wayondroid` 原生组件 |
+| Rust 与 Cargo | `aarch64-linux-android` | 使用 Fork 提交中的 Cargo.lock 构建 Kumquat 与 Mesa 客体依赖 |
 | Python | Python 3.9+ | 运行 `scripts/build_tawcroot.py` 与 `scripts/verify_elf_alignment.py` |
 
 原生 APEX 测试需要宿主 C/C++17 编译器、zlib 开发文件和 `mke2fs`。优先使用 PATH 内的工具，也可使用 Android SDK 的 `platform-tools/mke2fs`。
@@ -31,7 +32,7 @@ Fork 补丁明细与上游合入追踪见 [patches/wayondroid/README.md](../patc
 
 ### 由本仓库公开源码直接构建
 
-- **宿主 APK**：`app-debug.apk`（`io.opendroid.app`），包含 14 个由引擎和本项目构建的 ARM64 原生二进制（`libvine_runtime.so`、`libopendroid_rootfs.so`、`libvine_helper.so`、`libtawcroot.so`、`libbinderd.so`、`libvine_wl.so`、`libvine_lmkd.so`、`libvine_apexd_shim.so`、`libvine_apex_service.so`、`libvine_hwc_pool.so`、`libvine_kernel_info.so`、`libvine_pulse.so`、`libvine_gralloc.so`、`libvine_vold_shim.so`）以及 7 个由本仓库 `guest/` 源码通过 NDK 编译的零特征容器端 ARM64 组件（`assets/guest/su`、`android.hardware.sensors-service.multihal`、`android.hardware.gnss-service`、`android.hardware.health-service`、`android.hardware.vibrator-service`、`android.hardware.camera.provider-service`、`gralloc.sw_ext.so` 及 10 个标准 init `.rc` / VINTF XML 片段），无需单独安装 Wayondroid。
+- **宿主 APK** `app-debug.apk`（`io.opendroid.app`）完整内置两份 VROM 与离线附加资源。构建时从源码生成引擎、`libgfxstream_backend.so`、`libvine_kumquat.so` 与 `libvine_vk_gfxstream.so`。Wayondroid 调试包仅提供 `libc++_shared.so`。打包检查覆盖 20 个必需的 ARM64 库和 20 个客体叠加资源，逐项清单见 [verify_all.sh](../scripts/verify_all.sh)。
 - **验收测试 APK**：`probe-debug.apk`（`io.opendroid.probe`），用于真机与容器对比测试（环境零特征、电池/马达/全传感器、R03、R04、R05–R08）。
 - **Guest 容器端补丁源码与工具**：`guest/su/opendroid_su.c`（R04 宿主受控 `su` 桥）、`guest/hals/gnss/gnss_hal.cpp`（R05 标准 AIDL `IGnss/default` v2 非模拟定位）、`guest/hals/sensors/opendroid_sensors.cpp`（R06 标准 AIDL `ISensors/default` v1 动态 12 类全传感器）、`guest/hals/camera/opendroid_camera.cpp`（R07 标准 AIDL `ICameraProvider/internal/0` v1 + `guest/hals/gralloc/opendroid_gralloc_sw.c`）、`guest/hals/health/health_hal.cpp`（标准 AIDL `IHealth/default` v1 电池镜像）、`guest/hals/vibrator/vibrator_hal.cpp`（标准 AIDL `IVibrator/default` v2 震动马达桥接）、`scripts/build_guest_hals.sh` 与离线 `.vrom` 注入脚本 `scripts/repack_vrom.py`。
 

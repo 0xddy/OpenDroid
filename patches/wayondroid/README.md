@@ -5,29 +5,30 @@
 - **上游基线仓库**: `https://github.com/yoro1836/wayondroid`
 - **上游基线提交**: `99f64b19a62500f03ee3b82175fe06ebcf54299c`
 - **子模块路径**: `third_party/wayondroid/`
-- **当前锁定 Fork 提交**: `1bb4b67c91700d45024fa6cb52d760d054147b61`（本地 `main`，尚未推送）
+- **当前锁定 Fork 提交**: `9e92ff6daa65c5f1604474a8b245d9d6febf53e8`（`perf/async-engine`）
 
 | 补丁编号 | 涉及文件 | 目的 | Fork 提交号 | 对应上游基线 | 上游 PR | 移除条件 |
 | --- | --- | --- | --- | --- | --- | --- |
 | P01 | `tawcroot/src/netemu.c` | 当宿主 `rmem_max`/`wmem_max` 小于容器请求（如默认 `256 KiB` 宿主上 `ueventd` 申请 `16 MiB`）且 `SO_RCVBUFFORCE`/`SO_SNDBUFFORCE` 返回 `EPERM` 时，回退为 `SO_RCVBUF`/`SO_SNDBUF`，避免 `ueventd` 连续退出触发 `init` 致命重启 | `10fd8b4` | `99f64b1` | 待提 | 上游合入同等功能后移除 |
 | P02 | `tawcroot/src/syscalls_fs.c` | 在 `--init` 会话中拒绝打开宿主 `/sys/kernel/tracing/trace_marker` 与 `/sys/kernel/debug/tracing/trace_marker`，避免 Android 16 SELinux 允许 `open` 却拒绝 `getattr`（`fstat` 返回 `EACCES`）导致 `zygote64` 在 `FileDescriptorInfo::CreateFromFd` 中止 | `10fd8b4` | `99f64b1` | 待提 | 上游合入同等功能后移除 |
-| P03 | `rootless/rootless_apex*.cpp`、`rootless/rootless_prep.cpp`、`rootless/apexd_shim.c`、`rootless/ext4_extract.c`、CMake 与原生测试 | 解包预装 APEX / CAPEX，按清单生成版本目录和模块链接，支持缓存复用、失败重试及分阶段通知 Guest init | `858d37c`（本地） | `99f64b1` | 待提 | 上游合入等效功能并通过双页 AVD 和旧 ROM 回归后移除 |
-| P04 | `tawcroot/src/bpf.c`、网络与命名空间处理、`rootless_prep.cpp`、`rootless_instance.cpp` | 在每次启动的实例私有目录中建立 Hash / Array 表及固定路径，供 Android 13 网络统计服务跨进程读写 | `0e14abd`（本地） | `99f64b1` | 待提 | 上游提供等效表操作并通过 Android 13 网络服务回归后移除 |
-| P05 | `tawcroot/src/mounts.c`、`proc_shadow.c`、`syscalls_control.c`、`syscalls_fs.c` | 通过描述符切换 bootstrap 和 default 虚拟挂载表，支持移动子树和递归只读属性，覆盖 fork / exec 与同名挂载隔离 | `54d1323`（本地） | `99f64b1` | 待提 | 上游实现等效接口并通过双页 AVD 回归后移除 |
-| P06 | `tawcroot/src/bpf.c`、`rootless_prep.cpp`、`tawcroot/tests/android/` | 按 Android 13 的 `clatd.o` 布局在实例内预建 CLAT 的两张表，验证键值长度和增删查 | `d21a85e`（本地） | `99f64b1` | 待提 | 上游提供等效 CLAT 表并通过双页 AVD 回归后移除 |
-| P07 | `tawcroot/src`、`tawcroot/include`、Android 构建与测试脚本、`vinefb`、`vine_lmkd.c` | 统一 ELF 解析和映射页大小，按 AT_PAGESZ 处理跨页读取、缓存和内存保护，验证帧缓冲偏移并防止内存换算溢出 | `1b9e56b`（本地） | `99f64b1` | 待提 | 上游合入等效处理并通过 4 KB 和 16 KB 设备端回归后移除 |
-| P08 | `rootless`、`tawcroot`、原生测试 | Android 16 打包 APEX 激活和只读清单服务、HWC 线程池、用户目录、安装目录写保护、私有网络表及 netlink 请求 | `14740cd`（本地） | `99f64b1` | 待提 | 上游支持等价的 Android 16 首启、重启与应用安装并完成双页回归后移除 |
-| P09 | `rootless`、`tawcroot`、原生测试 | APEX 完成通知、内核元数据只读映射、模拟蓝牙能力、软件着色器按需编译、16 KB ASan 地址与 netlink 描述符 | `9e45632`（本地） | `99f64b1` | 待提 | 上游支持相同的内核检查和服务启动，双页 AVD 无反复重启后按项移除 |
-| P10 | Guest 启动与媒体 | 内核信息、系统堆及 Codec2 配置 | `8dbc6dc`、`59300ab`（本地） | `99f64b1` | 待提 | 上游通过内核检查与双页媒体回归后移除 |
-| P11 | Guest 启动 | 旧内核上的用户态 BPF 映射、APEX 库路径、init 重复启动保护和 Vulkan 选择 | `7dd620f`（本地） | `99f64b1` | 待提 | 上游在旧内核真机通过启动回归后移除 |
-| P12 | Gfxstream 和 gralloc | 按功能启用 Vulkan 入口，区分 GPU 图像、共享暂存区和 CPU 视频平面 | `f4ffea8`、`5838a32`、`1bb4b67`（本地） | `99f64b1` | 待提 | 上游支持同等分派和缓冲区语义并通过双页回归后移除 |
-| P13 | Mesa 25.3.6 Vulkan 编码器、客体驱动构建脚本 | 在资源回调与注销句柄前发送有序包，避免与持锁等待回复的队列形成循环等待 | `e7aa967`（本地） | `99f64b1` | 待提 | 上游保证同等发送顺序、生成代码校验和双页长测通过后移除 |
-| P14 | rootless 执行协议与原生测试 | 明确区分客体命令超时、非零退出和实例状态错误，供健康检查判断 | `80dcb50`、`994cf52`（本地） | `99f64b1` | 待提 | 上游协议可独立报告执行超时，宿主完成协议兼容回归后移除 |
-| P15 | Mesa 的连接管理器、Vulkan 编码器与资源跟踪 | 线程退出时释放传输流的初始引用，保留队列及命令缓冲区仍在使用的编码器 | `9810b95`（本地） | `99f64b1` | 待提 | 上游在多线程切换与短线程连续绘制时正确回收资源，经双页回归后移除 |
+| P03 | `rootless/rootless_apex*.cpp`、`rootless/rootless_prep.cpp`、`rootless/apexd_shim.c`、`rootless/ext4_extract.c`、CMake 与原生测试 | 解包预装 APEX / CAPEX，按清单生成版本目录和模块链接，支持缓存复用、失败重试及分阶段通知 Guest init | `858d37c` | `99f64b1` | 待提 | 上游合入等效功能并通过双页 AVD 和旧 ROM 回归后移除 |
+| P04 | `tawcroot/src/bpf.c`、网络与命名空间处理、`rootless_prep.cpp`、`rootless_instance.cpp` | 在每次启动的实例私有目录中建立 Hash / Array 表及固定路径，供 Android 13 网络统计服务跨进程读写 | `0e14abd` | `99f64b1` | 待提 | 上游提供等效表操作并通过 Android 13 网络服务回归后移除 |
+| P05 | `tawcroot/src/mounts.c`、`proc_shadow.c`、`syscalls_control.c`、`syscalls_fs.c` | 通过描述符切换 bootstrap 和 default 虚拟挂载表，支持移动子树和递归只读属性，覆盖 fork / exec 与同名挂载隔离 | `54d1323` | `99f64b1` | 待提 | 上游实现等效接口并通过双页 AVD 回归后移除 |
+| P06 | `tawcroot/src/bpf.c`、`rootless_prep.cpp`、`tawcroot/tests/android/` | 按 Android 13 的 `clatd.o` 布局在实例内预建 CLAT 的两张表，验证键值长度和增删查 | `d21a85e` | `99f64b1` | 待提 | 上游提供等效 CLAT 表并通过双页 AVD 回归后移除 |
+| P07 | `tawcroot/src`、`tawcroot/include`、Android 构建与测试脚本、`vinefb`、`vine_lmkd.c` | 统一 ELF 解析和映射页大小，按 AT_PAGESZ 处理跨页读取、缓存和内存保护，验证帧缓冲偏移并防止内存换算溢出 | `1b9e56b` | `99f64b1` | 待提 | 上游合入等效处理并通过 4 KB 和 16 KB 设备端回归后移除 |
+| P08 | `rootless`、`tawcroot`、原生测试 | Android 16 打包 APEX 激活和只读清单服务、HWC 线程池、用户目录、安装目录写保护、私有网络表及 netlink 请求 | `14740cd` | `99f64b1` | 待提 | 上游支持等价的 Android 16 首启、重启与应用安装并完成双页回归后移除 |
+| P09 | `rootless`、`tawcroot`、原生测试 | APEX 完成通知、内核元数据只读映射、模拟蓝牙能力、软件着色器按需编译、16 KB ASan 地址与 netlink 描述符 | `9e45632` | `99f64b1` | 待提 | 上游支持相同的内核检查和服务启动，双页 AVD 无反复重启后按项移除 |
+| P10 | Guest 启动与媒体 | 内核信息、系统堆及 Codec2 配置 | `8dbc6dc`、`59300ab` | `99f64b1` | 待提 | 上游通过内核检查与双页媒体回归后移除 |
+| P11 | Guest 启动 | 旧内核上的用户态 BPF 映射、APEX 库路径、init 重复启动保护和 Vulkan 选择 | `7dd620f` | `99f64b1` | 待提 | 上游在旧内核真机通过启动回归后移除 |
+| P12 | Gfxstream 和 gralloc | 按功能启用 Vulkan 入口，区分 GPU 图像、共享暂存区和 CPU 视频平面 | `f4ffea8`、`5838a32`、`1bb4b67` | `99f64b1` | 待提 | 上游支持同等分派和缓冲区语义并通过双页回归后移除 |
+| P13 | Mesa 25.3.6 Vulkan 编码器、客体驱动构建脚本 | 在资源回调与注销句柄前发送有序包，避免与持锁等待回复的队列形成循环等待 | `e7aa967` | `99f64b1` | 待提 | 上游保证同等发送顺序、生成代码校验和双页长测通过后移除 |
+| P14 | rootless 执行协议与原生测试 | 明确区分客体命令超时、非零退出和实例状态错误，供健康检查判断 | `80dcb50`、`994cf52` | `99f64b1` | 待提 | 上游协议可独立报告执行超时，宿主完成协议兼容回归后移除 |
+| P15 | Mesa 的连接管理器、Vulkan 编码器与资源跟踪 | 线程退出时释放传输流的初始引用，保留队列及命令缓冲区仍在使用的编码器 | `9810b95` | `99f64b1` | 待提 | 上游在多线程切换与短线程连续绘制时正确回收资源，经双页回归后移除 |
+| P16 | rootless、Wayland、JNI、Gfxstream、Kumquat、binderd 和音频 | 按请求完成、帧通知和释放确认唤醒，分离 GPU 句柄接收与渲染控制，批量处理就绪事件 | `9e92ff6` | `99f64b1` | 待提 | 上游具备同等取消和完成语义并通过[并发与渲染回归](../../docs/ASYNC-ENGINE.md)后移除 |
 
 ## 引擎开发与发布
 
-直接在 Fork 的 `main` 上按主题提交，基于已验证的 `10fd8b4` 演进。OpenDroid 通过 gitlink 锁定提交，不跟随分支头。
+本次改造从 Fork 的 `main` 提交 `9810b95` 创建 `perf/async-engine`。OpenDroid 通过 gitlink 锁定提交，不跟随分支头。
 
 - `origin` 指向 `https://github.com/0xddy/wayondroid.git`。上游 `https://github.com/yoro1836/wayondroid.git` 仅用于同步修复。有需要时通过 `git log --left-right main...upstream/main` 查看差异，用 `git cherry-pick -x` 保留来源。
 - 每次提交只改一个主题，使用 `[pagesize]`、`[apex]`、`[bpf]`、`[mountns]` 或 `[a16-a17]` 前缀。记录来源、许可、验证环境及回归结果。保留所有已被主仓库引用的提交。
