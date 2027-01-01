@@ -34,8 +34,10 @@
 
 ## Android 外部内存与同步
 
-* 客体扩展、分配、导出与同步共用同一组条件。仅在 Android AHB 模式、启用 ExternalBlob、未采用 SystemBlob 或 udmabuf 且可映射 BLOB 探测失败时使用分段拷贝。提交和完成时分别同步，回收映射前等待当前拷贝完成。
+* Android 合成图像先由 gralloc 分配，检查实际格式、分配大小和可用内存类型。大小非零时按原大小专用导入，大小为零时显式请求专用 AHB 导出。两条路径均在绑定后查询图像内存需求。无法匹配的格式向调用方返回错误，保留后续图像请求的处理能力。参见 [Khronos 图像内存需求](https://docs.vulkan.org/refpages/latest/refpages/source/vkGetImageMemoryRequirements.html) 和 [分配参数](https://docs.vulkan.org/refpages/latest/refpages/source/VkMemoryAllocateInfo.html)。
+* 在 Android AHB 与 ExternalBlob 模式下，排除 SystemBlob 和 udmabuf 后，先探测 BLOB 映射能力，导出时再逐个验证。多描述符缓冲区要求恰好一个大小符合宿主页对齐、可读写、可共享映射且通过 DMA-BUF 同步检查的候选。探测失败时使用共享暂存。单次导出无法唯一确定数据文件时，仅该分配使用暂存。提交和完成时分别同步，回收映射前等待当前拷贝完成。两条路径均使用 Vulkan GPU 渲染。
 * 导出对象持有一个 AHB 引用或一个文件描述符。取出后所有权转给接收方，重复 ID、丢弃的导出和上下文销毁会清理仍持有的资源。跨进程传递时检查消息和描述符数量，失败时关闭已收到的句柄。
+* 驱动可能复用已释放的句柄值。删除或更新旧对象时，只有反向映射仍指向该对象才移除它。跨线程指令等待前序完成时先短暂轮询，再以 50 微秒、1 毫秒两档休眠，长等待按指令记录一次 `Vulkan sequence stalled`。销毁上下文时先通知阻塞的解码器退出，再等待渲染线程结束。存活上下文始终按序执行，不会因超时跳过缺失的指令。
 * 当前 Android Kumquat 桥无法传递所有合法的同步句柄，特别是已触发的 `SYNC_FD` 可以表示为 `-1`。本版本统一通过 virtio 时间线完成异步等待，关闭这条桥接路径的 VulkanExternalSync 声明。GPU 仍使用宿主 Vulkan 执行。[Khronos 外部信号量](https://docs.vulkan.org/refpages/latest/refpages/source/vkGetSemaphoreFdKHR.html)
 * 异步工作项提交时捕获对应的栅栏周期，重置、回收或销毁时唤醒旧等待者。等待提交和驱动完成共享一个超时预算。普通 Vulkan 多栅栏等待保留驱动的 waitAll 语义。二进制信号量只等待已经提交的操作。[Khronos 栅栏等待](https://docs.vulkan.org/refpages/latest/refpages/source/vkWaitForFences.html)
 

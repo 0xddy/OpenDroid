@@ -269,3 +269,36 @@ OPPO PDHM00 的 `4.19.157-perf+` 内核没有 `/dev/dma_heap/system`，应用可
 | 16 KB AVD | Android 16 | DMA-BUF Heap | 256/256 | `c2.ffmpeg.h264.decoder` 12/12 | Gfxstream，12/12 |
 
 OPPO 已删除临时实例并恢复原有 Android 16 实例。原实例启动完成，记录到 `systemHeap=true`、`gpuDataBuffer=true` 和 Adreno 650，未向原实例安装 Probe。宿主子进程设置与测试前一致。两台 AVD 使用原生系统堆，独立的 GPU 数据缓冲区探测仍返回 `false`。本轮未验证 16 KB 真机、硬件视频解码或长时间播放。
+
+### R14 国产宿主与新 GPU 回归
+
+OpenDroid `4e74fd8`，Wayondroid `bea6a4c`。完整 Debug APK 的 SHA-256 为 `7328b78585d67b4ef19fa8bb98f2eb655aa66ed561ffc2311995239eada48e11`。本机交付目录为 `images/R14-host-compat/`。两个 VROM 均使用纯净底包，预载服务独立打包，默认关闭。
+
+#### 从上游问题提取的检查项
+
+| 上游观察 | OpenDroid 的处理 | 仍需验证 |
+| --- | --- | --- |
+| [NestBox 天玑 7400 Ultra](https://github.com/rifatrajbd/NestBox-An-Android-Emulator-Support-Lineage-OS/issues/4) 和 [Redmi 12](https://github.com/rifatrajbd/NestBox-An-Android-Emulator-Support-Lineage-OS/issues/5) 的启动问题 | 客体单独处理设备热插拔事件，避免读取宿主热插拔流。强制设置接收缓冲区遇到权限拒绝时改用普通设置。 | 实机核对 ueventd 和 init 是否能完成冷启动。 |
+| [NestBox 的 Mali 缓冲区处理](https://github.com/rifatrajbd/NestBox-An-Android-Emulator-Support-Lineage-OS/blob/b88c435c01df37181f96ad9dd98bd269cb6f04c7/scripts/gpu_server.patch) 和 [POCO X6 Pro 反馈](https://github.com/rifatrajbd/NestBox-An-Android-Emulator-Support-Lineage-OS/issues/7) | 逐个检查共享文件描述符。不能确定数据文件时使用共享暂存。R8 等格式分配失败时返回错误，允许下一个请求继续执行。 | 天玑 8300 Ultra、Mali-G615 的真实多描述符布局和格式协商。 |
+| [VOS 的 Adreno 740 分配问题](https://github.com/GreyCodeNetwork/VOS/blob/fecefe30aa19b76598e33b8a8701750882c243f9/scripts/vk_ahb_shim.c) | 使用 gralloc 实际分配的缓冲区和 Vulkan 返回的格式、内存类型、大小。对零大小单独请求专用导出。详见 [Vulkan 外部内存](./VULKAN.md#android-外部内存与同步)。 | [VOS 实测记录](https://github.com/GreyCodeNetwork/VOS/blob/fecefe30aa19b76598e33b8a8701750882c243f9/README.md#L102-L105) 涉及的骁龙 8 Gen 2、7s Gen 3 仍需 OpenDroid 真机验证。 |
+| [红魔 9 Pro 反馈](https://github.com/rifatrajbd/NestBox-An-Android-Emulator-Support-Lineage-OS/issues/12) | 保持按设备和图形队列能力选择 GPU。保留 CPU 视频平面路径，实际合成和显示由 GPU 渲染。 | 骁龙 8 Gen 3、8 Elite 及更新平台需实测队列、图像共享和视频平面。没有开启未经验证的多平面 YUV 直接访问。 |
+| [VOS 的失效文件描述符处理](https://github.com/GreyCodeNetwork/VOS/blob/fecefe30aa19b76598e33b8a8701750882c243f9/scripts/patch_tawcroot.py) 和 [NestBox 文件复制问题](https://github.com/rifatrajbd/NestBox-An-Android-Emulator-Support-Lineage-OS/issues/11) | 仅对客体 init 会话内当前进程自己的描述符目录检查有效性。只有明确返回 EBADF 才去掉已关闭项。运行时二进制完整复制并检查长度，保留磁盘镜像的稀疏复制。 | HyperOS 的 Zygote 启动和不同厂商文件系统上的升级安装。 |
+| [NestBox 的渲染线程与句柄复用分析](https://github.com/rifatrajbd/NestBox-An-Android-Emulator-Support-Lineage-OS/blob/b88c435c01df37181f96ad9dd98bd269cb6f04c7/scripts/patch_gfxstream.py) | 在源码中检查反向映射归属，阻塞时分段休眠，在销毁上下文并等待渲染线程之前取消未完成的等待。 | 实际丢失前序指令的来源和长时间并发负载仍需跟踪。 |
+
+宿主品牌只影响操作提示。退出码 137 可能来自内存压力、后台管理或系统子进程监控。已确认上限生效时，应用不再建议重复解限。提示覆盖小米系、OPPO 系、vivo、iQOO、华为、荣耀、中兴、努比亚、红魔、魅族和联想，不会自动修改厂商后台策略。参考 [VOS 的厂商设置引导](https://github.com/GreyCodeNetwork/VOS/blob/fecefe30aa19b76598e33b8a8701750882c243f9/app/src/main/java/io/greycode/vos/xiaomi/OemGuide.kt)。
+
+#### 本轮实测
+
+三组环境均安装同一份完整 APK。每次测试先核对实际渲染器和系统堆分配结果，再用 Probe 解码 H.264 并读回 GLES 像素。
+
+| 宿主 | 客体 | 数据缓冲区路径 | 首启视频 / 图形 | 追加检查 |
+| --- | --- | --- | --- | --- |
+| OPPO PDHM00，Android 13，4 KB，Adreno 650 | Android 16 | Vulkan 1.1.128，GPU 数据缓冲区探测通过 | 12/12 帧、12/12 帧 | 系统堆读写通过，原实例已恢复 |
+| 4 KB AVD | Android 13 | Vulkan 1.3.0，共享暂存 | 12/12 帧、12/12 帧 | 12 次 Probe 进程重建和 3 次容器重启通过 |
+| 16 KB AVD | Android 16 | Vulkan 1.3.0，共享暂存 | 12/12 帧、12/12 帧 | 12 次 Probe 进程重建和 3 次容器重启通过 |
+
+每次重建 Probe 都核对独立进程的 12 帧图形读回，每次重启容器都复测视频和图形。最终包的两台 AVD 在所查日志中未发现新增 ANR、致命异常或 Vulkan 指令长等待。早期引擎 `63603af` 在 16 KB 首启时出现过一次 SystemUI 锁屏服务超时（20 秒），当时客体渲染线程等待呈现，宿主解码器持续等待前序指令。最终包在上述样本中没有复现，仍无法确定前序指令缺失的原因。
+
+独立图像测试在 OPPO 上通过 RGBA8888、BGRA8888、RGB565、RGBA FP16 和 RGB10A2，R8 被拒绝后可继续分配 RGBA8888。两种页大小的 AVD 都返回零分配大小，专用导出通过 4 种格式，BGRA8888 和 R8 被拒绝。OPPO 的 BLOB 句柄还包含一个可写的 32 KiB DMA-BUF。数据文件与该文件同样大小时，选择器拒绝猜测。这里单独验证了选择器的拒绝结果，真实应用触发该尺寸时的逐块暂存性能仍待测。
+
+OPPO 临时实例和测试文件已删除，原实例启动完成，`systemHeap=true`、`gpuDataBuffer=true`。宿主子进程上限测试前后均为 160。两台临时 AVD 的上限均已恢复为 32，测试机已删除。H.264 解码器分别为 `c2.ffmpeg.h264.decoder`（Android 16）和 `c2.android.avc.decoder`（Android 13）。硬件视频解码、长时间稳定性、16 KB 真机及上表列出的新平台仍待实测。
