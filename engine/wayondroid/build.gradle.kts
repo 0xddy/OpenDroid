@@ -184,8 +184,23 @@ run {
                 "--cache", cache, "--out", output.get().dir("arm64-v8a").asFile)
         }
     }
-    android.sourceSets.getByName("main").jniLibs.srcDir(output)
+    val guestOutput = layout.buildDirectory.dir("generated/guestVulkanJni")
+    val buildGuest = tasks.register<Exec>("buildWayondroidGuestVulkan") {
+        val script = rootProject.file("scripts/build_guest_vulkan.py")
+        inputs.files(script, rootProject.file("scripts/build_gfxstream.py"),
+            wayondroidSubmoduleDir.resolve("scripts/gpu/build-mesa-gfxstream-android.sh"),
+            cache.resolve("gfxstream.tgz"), cache.resolve("mesa-25.3.6.tar.xz"),
+            cache.resolve("libdrm-2.4.123.tar.xz"))
+        inputs.dir(wayondroidSubmoduleDir.resolve("deps/mesa-patches"))
+        inputs.property("ndkVersion", android.ndkVersion)
+        outputs.dir(guestOutput)
+        doFirst {
+            commandLine("python3", "-B", script, "--ndk-dir", ndkDirectoryProvider.get().asFile,
+                "--cache", cache, "--out", guestOutput.get().dir("arm64-v8a").asFile)
+        }
+    }
+    android.sourceSets.getByName("main").jniLibs.srcDirs(output, guestOutput)
     tasks.configureEach {
-        if (name.startsWith("merge") && name.endsWith("JniLibFolders")) dependsOn(buildGpu)
+        if (name.startsWith("merge") && name.endsWith("JniLibFolders")) dependsOn(buildGpu, buildGuest)
     }
 }

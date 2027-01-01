@@ -12,7 +12,7 @@ import zipfile
 PATCHES = Path(__file__).resolve().parents[1] / "third_party/wayondroid/deps/gfxstream-patches/gfxstream"
 SOURCE = "58829c6233f8df2c7301de3de674ee26ca7e60493decfc963d213cf9fcc171c2"
 BRIDGE = "785ad82a1b135e7b85419c17b5098337a1f339847d8a837749d03474bda7207e"
-LIBS = ("libc++_shared.so", "libvine_kumquat.so", "libvine_vk_gfxstream.so")
+LIBS = ("libc++_shared.so", "libvine_kumquat.so")
 
 
 def checked(path, digest):
@@ -64,6 +64,8 @@ endian = 'little'
                     "-Dgfxstream-build=host", "-Ddecoders=auto", "-Ddefault_library=shared"], check=True)
     subprocess.run(["ninja", "-C", obj, "-j6"], check=True)
     out.mkdir(parents=True, exist_ok=True)
+    # Clear the old prebuilt HAL on incremental upgrades to the source build.
+    (out / "libvine_vk_gfxstream.so").unlink(missing_ok=True)
     name = "libgfxstream_backend.so"
     subprocess.run([tools / "llvm-strip", "--strip-unneeded", "-o", out / name, obj / "host" / name], check=True)
     with zipfile.ZipFile(bridge) as apk:
