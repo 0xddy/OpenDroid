@@ -5,27 +5,31 @@
 #include <initializer_list>
 
 int main() {
-    for (const int ceiling : {48000, 80000}) {
+    for (const int base : {48000, 80000}) {
         asg_progress::SpinHistory history;
         asg_progress::SpinHistory other;
         for (int step = 0; step < 8; ++step) {
-            assert(history.budget(ceiling) == (ceiling >> (step / 2)));
-            history.record(false);
+            assert(history.budget(base) == (base >> (step / 2)));
+            history.parked(500000);
         }
-        for (int step = 8; step < 64; ++step) {
-            const int expected = step % 16 == 15 ? ceiling : ceiling / 16;
-            assert(history.budget(ceiling) == expected);
-            history.record(false);
+        for (int step = 0; step < 64; ++step) {
+            assert(history.budget(base) == base / 16);
+            history.parked(1000000);
         }
-        assert(other.budget(ceiling) == ceiling);
-        history.record(true);
-        assert(history.budget(ceiling) == ceiling / 4);
-        history.record(true);
-        assert(history.budget(ceiling) == ceiling);
+        assert(other.budget(base) == base);
+        history.hit();
+        assert(history.budget(base) == base);
+        history.parked(499999);
+        for (int step = 0; step < 8; ++step) {
+            assert(history.budget(base) == 2 * base);
+            history.hit();
+        }
+        assert(history.budget(base) == base);
         for (int step = 0; step < 32; ++step) {
-            history.record(false);
-            history.record(true);
-            assert(history.budget(ceiling) == ceiling);
+            history.parked(0);
+            assert(history.budget(base) == 2 * base);
+            history.parked(1000000);
+            assert(history.budget(base) == base);
         }
     }
 }
