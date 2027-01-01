@@ -27,6 +27,30 @@ using gfxstream::host::vk::VulkanDispatch;
 #include "gpu.inc"
 #include "generation.inc"
 
+// Failed initialisation must return to the server without waiting for a
+// framebuffer that cannot be created. Use the production GetRenderer path.
+namespace gfxstream::host { struct FeatureSet {}; }
+namespace startup {
+using RendererPtr = int*;
+static int framebuffer;
+static bool ready = false;
+static int waits = 0;
+struct FrameBuffer { static void waitUntilInitialized() { ++waits; } };
+static RendererPtr InitRenderer(uint32_t, uint32_t, int, const gfxstream::host::FeatureSet&) {
+    return ready ? &framebuffer : nullptr;
+}
+#define GFXSTREAM_FATAL(...) std::abort()
+#include "renderer.inc"
+#undef GFXSTREAM_FATAL
+static void check() {
+    assert(!GetRenderer(1, 1, 0, {}, false));
+    assert(waits == 0);
+    ready = true;
+    assert(GetRenderer(1, 1, 0, {}, false) == &framebuffer);
+    assert(waits == 1);
+}
+}
+
 static void gpuSelectionChecks() {
     struct Device { VkPhysicalDeviceProperties physdevProps; bool hasGraphicsQueueFamily; };
     std::vector<Device> devices;
@@ -123,6 +147,7 @@ static VkResult extPass(VkDevice, const VkRenderPassCreateInfo2*, const VkAlloca
                         VkRenderPass*) { return VK_ERROR_UNKNOWN; }
 
 int main() {
+    startup::check();
     gpuSelectionChecks();
     lifetimeChecks();
     for (auto api : {VK_API_VERSION_1_1, VK_API_VERSION_1_2, VK_API_VERSION_1_3, VK_API_VERSION_1_4}) {
@@ -156,6 +181,9 @@ def check(backend, work):
     common = (vulkan / "vk_common_operations.cpp").read_text()
     start = common.index("template <typename Devices>\nstatic int selectAndroidGpu(")
     (work / "gpu.inc").write_text(common[start:common.index("\n}", start) + 2])
+    renderer = (backend / "host/virtio_gpu_gfxstream_renderer.cpp").read_text()
+    start = renderer.index("RendererPtr GetRenderer(")
+    (work / "renderer.inc").write_text(renderer[start:renderer.index("\n}", start) + 2])
     structs = (vulkan / "vk_decoder_internal_structs.h").read_text()
     blobs = (backend / "host/common/include/gfxstream/host/external_object_manager.h").read_text()
     for source, marker, name in [(structs, "class FenceGeneration {", "generation"),
@@ -167,7 +195,7 @@ def check(backend, work):
     subprocess.run([os.environ.get("CXX", "c++"), "-std=c++17", "-pthread", "-I", vulkan, "-I",
                     backend / "third_party/vulkan/include", work / "test.cpp", "-o", exe], check=True)
     subprocess.run([exe], check=True, timeout=10)
-    print("Vulkan 1.1–1.4: GPU selection, 128 dispatch cases, fence generations and descriptor ownership passed")
+    print("Vulkan 1.1–1.4: renderer startup, GPU selection, 128 dispatch cases, fence generations and descriptor ownership passed")
 
 
 if __name__ == "__main__":
