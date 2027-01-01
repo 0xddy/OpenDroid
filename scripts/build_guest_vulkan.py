@@ -3,6 +3,7 @@
 import argparse
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -17,13 +18,25 @@ DRM = "a2b98567a149a74b0f50e91e825f9c0315d86e7be9b74394dae8b298caadb79e"
 def verify_encoder(path):
     # This must hold in the generated driver, not just in the Python generator.
     source = path.read_text()
-    for name in ("vkDestroyBuffer", "vkDestroyImage", "vkFreeMemory", "vkDestroyFence"):
-        start = source.index(f"void VkEncoder::{name}(")
-        body = source[start:source.index("\n}", start)]
-        if not (body.index("nextSeqno()") < body.index("stream->flush()") <
-                body.index("destroyMapping()")) or body.count("stream->flush()") != 1:
+    cleanup = "sResourceTracker->destroyMapping()"
+    checked_calls = set()
+    for match in re.finditer(r"^(\w+) VkEncoder::(vk\w+)\(.*?^\}", source, re.M | re.S):
+        body = match[0]
+        if cleanup not in body:
+            continue
+        result, name = match.groups()
+        # A read publishes the complete request for synchronous calls. Adding
+        # another flush there would change the transport's batching behavior.
+        send = "stream->flush()" if result == "void" else "stream->read("
+        seq = body.find("nextSeqno()")
+        if not (0 <= seq < body.rfind("streamPtrPtr") < body.find(send) < body.index(cleanup)
+                and body.count("stream->flush()") == (1 if result == "void" else 0)):
             raise RuntimeError(f"{name} may retain an ordered packet during handle cleanup")
-    print("Verified Vulkan command publication precedes resource tracker cleanup")
+        checked_calls.add(name)
+    required = {"vkDestroyBuffer", "vkDestroyImage", "vkFreeMemory", "vkDestroyFence"}
+    if not required <= checked_calls or len(checked_calls) != source.count(cleanup):
+        raise RuntimeError("Unrecognized Vulkan encoder cleanup code")
+    print(f"Verified publication before tracker cleanup for {len(checked_calls)} Vulkan commands")
 
 
 def build(cache, ndk, out, work):

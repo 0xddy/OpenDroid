@@ -36,15 +36,24 @@
 
 ### Vulkan GPU 渲染
 
-所有构建变体都需要 Meson、Ninja 和两个本地输入文件。默认缓存目录为 `${OPENDROID_ADDONS_CACHE:-$HOME/AndroidDev/addons-cache}/gpu`，Gradle 属性 `opendroid.gpuCache` 可指定其他路径。请在该目录中将 [Gfxstream 源码](https://codeload.github.com/google/gfxstream/tar.gz/7f77a8faf1d67311deec9d9a1e5301223c06a039) 保存为 `gfxstream.tgz`，将 [Wayondroid 调试包](https://github.com/yoro1836/wayondroid/releases/download/dev/wayondroid-debug.apk) 保存为 `wayondroid-a45f80b.apk`。上游 dev 链接会变，脚本拒绝与固定 SHA-256 不符的文件。构建只从调试包提取三个桥接库，Gfxstream 后端从源码打补丁编译。
+所有构建变体均从源码编译宿主 Gfxstream 后端和客体 Mesa Vulkan HAL。默认缓存目录为 `${OPENDROID_ADDONS_CACHE:-$HOME/AndroidDev/addons-cache}/gpu`，可通过 Gradle 属性 `opendroid.gpuCache` 指定其他路径。在该目录准备以下文件。构建脚本会逐一校验 SHA-256，上游 dev 下载链接的内容可能变化。
+
+| 下载 | 本地文件名 | 用途 |
+| --- | --- | --- |
+| [Gfxstream](https://codeload.github.com/google/gfxstream/tar.gz/7f77a8faf1d67311deec9d9a1e5301223c06a039) | `gfxstream.tgz` | 宿主后端和客体 gralloc 头文件 |
+| [Mesa 25.3.6](https://archive.mesa3d.org/mesa-25.3.6.tar.xz) | `mesa-25.3.6.tar.xz` | 客体 HAL、Vulkan 编码器和 Kumquat FFI |
+| [libdrm 2.4.123](https://dri.freedesktop.org/libdrm/libdrm-2.4.123.tar.xz) | `libdrm-2.4.123.tar.xz` | Mesa 子项目 |
+| [Wayondroid 调试包](https://github.com/yoro1836/wayondroid/releases/download/dev/wayondroid-debug.apk) | `wayondroid-a45f80b.apk` | 仅提取 `libvine_kumquat.so` 和 `libc++_shared.so` |
+
+编译机需要 Python 3、Git、patch、pkg-config 和带 Cargo 的 Rust 工具链。首次构建会按 Fork 的 `deps/mesa-patches/Cargo.lock` 下载依赖。缓存齐备后可用 `CARGO_NET_OFFLINE=true` 离线编译客体驱动。
 
 ```bash
 git submodule sync --recursive
 git submodule update --init --recursive --checkout
 cache="${OPENDROID_ADDONS_CACHE:-$HOME/AndroidDev/addons-cache}/gpu"
-# 若系统已有 Meson 和 Ninja，可略过以下两行
+rustup target add aarch64-linux-android
 python3 -m venv "$cache/venv"
-"$cache/venv/bin/pip" install meson==1.11.2 ninja==1.13.2
+"$cache/venv/bin/pip" install meson==1.11.2 ninja==1.13.2 Mako==1.3.12 PyYAML==6.0.3 packaging==26.3
 bash scripts/verify_all.sh
 ```
 
@@ -69,7 +78,7 @@ Android 11 及以上可在设备上完成准备。先停止实例，连接可信
 
 提高上限会将宿主所有应用共享的子进程上限设为 160，保留监控，可能增加内存占用和耗电。上限已足够时会跳过写入，已有自定义设置时不会覆盖。App 会回读 ActivityManager 实际采用的值，无法确认时暂停自动启动。只导入内核信息不会改变上限。
 
-「关于」和「本机准备」中的绿色对勾表示当前无需再调整子进程设置。由 OpenDroid 提高且已验证的上限在本次开机内有效。内核信息也已匹配时，关闭容器或退出 App 后可直接启动，无需保持无线调试开启。重启手机、恢复原设置或复核发现上限降低后，需要重新检查。若在外部改过上限，可在「本机准备 → 管理与恢复设置」中重新连接复核。
+「关于」和「本机准备」中的绿色对勾表示已停用监控，或本次开机内曾验证上限足够。内核信息也已匹配时，关闭容器或退出 App 后可直接启动，无需保持无线调试开启。部分系统会在本次开机期间重置上限。发生进程裁剪、重启手机或在外部改过上限后，可在「本机准备 → 管理与恢复设置」中重新连接复核。若系统已恢复默认值但仍有旧备份，先选「恢复子进程原设置」清除备份，再提高上限。
 
 清除数据或卸载前，请先停机，重新开启无线调试。在「本机准备」中打开「管理与恢复设置」，选择「恢复子进程原设置」。若希望撤销配对，可在系统无线调试的配对设备列表中移除 OpenDroid。关闭无线调试或移除配对都不会自动恢复子进程设置。
 

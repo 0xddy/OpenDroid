@@ -43,6 +43,23 @@
 
 出现输入超时时，需同时查看主线程、RenderThread、容器图形服务和宿主驱动。两种页大小的模拟器都曾在嵌套驱动等待回包时卡住。真机启动向导也曾在 `QueuePresentKHR` 等待时出现 ANR。仅凭该堆栈无法把卡顿归因于页大小。
 
+## SystemUI 线程与 Vulkan 指令等待
+
+在同一份 LineageOS 23 上，旧版 4 KB 和 16 KB 都复现了 `opcode=292092830 done=300 waiting=302`。按 Gfxstream 协议，第 302 条是 `vkQueueSubmitAsync2GOOGLE`。宿主在等第 301 条，随后依赖该队列的同步调用也无法返回。两台 AVD 均能报告启动完成，验收还要检查 SystemUI 是否能响应。
+
+两份 ANR 栈和旧版 HAL 的指令位置一致。以下偏移仅适用于 SHA-256 为 `d2076f2d1d2e799ba1129d8e9e8c7d7a757e15023679a4ae43010f67fd56e59c` 的旧客体驱动。
+
+| 执行位置 | 观察结果 |
+| --- | --- |
+| SystemUI 主线程 | 在 `HardwareRenderer.overrideProperty` 同步等待 RenderThread |
+| RenderThread | 呈现时提交队列。重新获得资源锁后，调用 `vkQueueWaitIdle` 读取宿主回复，操作码 20019，栈内偏移 `0x11bb74` |
+| ANGLE-GC | 在 `BufferBlock::destroy` 中执行 `vkDestroyBuffer`，操作码 20051。取序号并写完包后在 `0x11f80c` 注销句柄时等锁，原本要在 `0x11f814` 调用的 `flush` 尚未执行 |
+| 宿主解码器 | `vk_decoder.cpp` 等待前序指令完成 |
+
+结合 [Mesa 的编码顺序](https://gitlab.freedesktop.org/mesa/mesa/-/blob/mesa-25.3.6/src/gfxstream/codegen/scripts/cereal/encoder.py#L363-425) 和 [队列提交时的锁范围](https://gitlab.freedesktop.org/mesa/mesa/-/blob/mesa-25.3.6/src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp#L6458-6479)，可以解释这个循环等待。清理线程尚未发包就等待资源锁，渲染线程持锁等待宿主完成后续指令。现有日志没有直接记录第 301 条的操作码，无法单凭序号断定具体对象。
+
+Fork 的 [Mesa 补丁 06](../third_party/wayondroid/deps/mesa-patches/mesa/06-publish-before-tracker-cleanup.patch) 将已经编码完的单向指令提前到资源回调和注销句柄前发出。同步调用仍通过读回复发送请求，命令缓冲仍按原规则批量提交。宿主继续按序执行。构建时 [检查生成的 C++](../scripts/build_guest_vulkan.py)，覆盖当前 27 个单向释放调用和 2 个读回复的释放调用。见[双页实测](COMPATIBILITY.md#r14-systemui-与后台长测)。
+
 ## 复测
 
 在仓库根目录执行。完整函数清单包含对应的核心版本、扩展名、别名、设备候选和调用文件行号。离线测试编译补丁中的实际分派函数，组合四个版本、两种扩展状态、功能开关和核心及扩展指针有无共 128 种情况，断言渲染通道创建和队列提交的选择。覆盖范围限于入口选择。
@@ -66,10 +83,10 @@ python3 -B scripts/audit_vulkan.py --cache "$cache" \
 Guest 独有以下 3 项。对照源码可以解释可能的提供层，尚未逐项做完整的扩展一致性测试。
 
 - Android 16 加载器按外部栅栏能力决定是否提供 `VK_EXT_swapchain_maintenance1`。[AOSP driver.cpp](https://android.googlesource.com/platform/frameworks/native/+/refs/heads/android16-release/vulkan/libvulkan/driver.cpp#1092)
-- `VK_EXT_external_memory_dma_buf` 与 `VK_EXT_image_drm_format_modifier` 涉及客体的内存传输和图像布局。Mesa Gfxstream 包含面向 Linux Guest 的扩展声明与布局模拟逻辑。机上使用预编译的 Android 客体库，尚未确认这两个分支是否在该库中启用。[Mesa ResourceTracker.cpp](https://gitlab.freedesktop.org/mesa/mesa/-/blob/mesa-25.3.6/src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp)
+- `VK_EXT_external_memory_dma_buf` 与 `VK_EXT_image_drm_format_modifier` 涉及客体的内存传输和图像布局。Mesa Gfxstream 包含面向 Linux Guest 的扩展声明与布局模拟逻辑。此处的扩展清单采集自旧版预编译 HAL，未确认是否启用上述分支。[Mesa ResourceTracker.cpp](https://gitlab.freedesktop.org/mesa/mesa/-/blob/mesa-25.3.6/src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp)
 
 在审查命令中加 `--guest-vkjson /path/to/guest.json` 可输出扩展差异、基础功能与格式位的差异。对新增项应确认由哪一层实现，再验证对应的具体操作。不要仅按两个名称集合取交集，这会移除由中间层提供的能力。对新增渲染功能，至少要分别核对设备枚举、创建设备时实际启用的功能、可调用的入口，以及特定格式和用途的分配、导入、同步和读回。GPU 绘制和视频解码需要在同一实例中连续验证。
 
 ## 两台 AVD 的差异
 
-两台测试 AVD 的物理设备接口都报告 1.3.0。4 KB 上两层均有 85 个设备扩展。16 KB 上宿主有 46 个，容器有 49 个，多出 `VK_KHR_external_memory_fd`、`VK_EXT_external_memory_dma_buf` 和 `VK_EXT_image_drm_format_modifier`。当前共享暂存路径向 Mesa 提供 FD 传输，解决了无法直接共享 GPU BLOB 的场景。该传输只验证了有限的读写和提交，不能由此推断所有 Vulkan 外部内存句柄、布局和栅栏都具备完整语义。16 KB 的启动卡顿与该路径的因果关系仍待验证。
+两台测试 AVD 的物理设备接口都报告 1.3.0。4 KB 上两层均有 85 个设备扩展。16 KB 上宿主有 46 个，容器有 49 个，多出 `VK_KHR_external_memory_fd`、`VK_EXT_external_memory_dma_buf` 和 `VK_EXT_image_drm_format_modifier`。当前共享暂存路径向 Mesa 提供 FD 传输，解决了无法直接共享 GPU BLOB 的场景。该传输只验证了有限的读写和提交，不能由此推断所有 Vulkan 外部内存句柄、布局和栅栏都具备完整语义。上述两次 SystemUI 卡顿均有跨线程指令等待的证据，尚无证据将其归因于扩展数量差异。
