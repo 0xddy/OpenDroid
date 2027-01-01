@@ -2,6 +2,8 @@
 
 遵循 [OpenDroid-PRD.md](./OpenDroid-PRD.md) §1 与 [OpenDroid-DEV.md](./OpenDroid-DEV.md) §8 原则：**支持名单仅收录通过实测验证的机型与系统版本，未测项如实标注“待验证”**。
 
+当前版本要求所有实例使用 Vulkan GPU。历史记录中的软件渲染和实验开关仅适用于对应的旧版本。详见 [R14 全部镜像使用 GPU](#r14-全部镜像使用-gpu)。
+
 ## 1. 候选与已验证设备表
 
 | 设备 / 环境 | 架构 & 页大小 | 宿主系统 | GPU / 渲染模式 | 引擎提交 | 状态 | 备注 |
@@ -237,3 +239,17 @@ Android 13 的 12 张预建表中，10 张采用该镜像的 `netd_shared/netd.o
 **剩余风险**　16 KB AVD 的启动失败包含 SystemUI 等待 SurfaceFlinger 的调用栈。另有渲染线程在 Gfxstream 创建同步对象时等待的记录。日志中的 `sync_merge` 错误在正常运行的真机上也出现过，不能单据此归因。当前检查不等同于持续帧率、长时间压力、16 KB 真机或全部 Vulkan 应用通过。实验渲染仍需独立验证跨进程外部内存与同步对象的有效性。
 
 `bash scripts/verify_all.sh` 通过。Debug 包的 33 个 ELF 通过 16 KB 对齐检查。构建、校验、日志和各设备 Probe 截图在本机 `images/R14-gpu/`。以 `SHA256SUMS`、`OPPO-verified.txt` 和 `complete-gpu-*.gl` 为最终一轮记录。
+
+### R14 全部镜像使用 GPU
+
+OpenDroid `d9adab1`，Wayondroid `cfb2862`。完整 Debug APK 的 SHA-256 为 `9f8b47187ffaa426f6453d70d79cd1676bffd905743533d793f46aeb964f8b6c`。本地交付目录为 `images/R14-gpu-required/`，包含两份 APK、`SHA256SUMS` 与 `GPU-verified.txt`。
+
+| 宿主 | 客体 | 验证结果 |
+| --- | --- | --- |
+| OPPO PDHM00，Android 13，4 KB | 原有 Android 16 实例 | 覆盖安装后启动完成。宿主选中 Adreno 650，Vulkan 1.1.128。SurfaceFlinger 报告 ANGLE 和 Virtio-GPU GFXStream，SystemUI 已绘制 63 帧。未向该实例安装 Probe。 |
+| 4 KB AVD | Android 13 旧实例、Android 16 导入实例 | 两者均使用 Gfxstream，Probe 图形读回和 H.264 解码均为 12/12 帧。 |
+| 16 KB AVD | Android 16 旧实例、Android 16 导入实例 | 两者均使用 Gfxstream，Probe 图形读回和 H.264 解码均为 12/12 帧。 |
+
+升级前两个旧实例分别使用 llvmpipe 和 SwiftShader，均记录了 `SOFTWARE`。升级时未重建实例。另用仅提供 SwiftShader 的 4 KB AVD 验证失败路径，后端拒绝 CPU 设备并退出，界面提示 GPU 启动失败。恢复宿主硬件加速后，同一实例可启动并通过 Probe。
+
+OPPO 上可以分配 GPU 数据缓冲区，客体未检测到可读的 DMA-BUF 系统堆。视频解码单独验证，以上结果不代表硬件视频解码、16 KB 真机或全部外部镜像已通过测试。
