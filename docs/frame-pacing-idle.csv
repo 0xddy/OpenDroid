@@ -1,0 +1,7 @@
+run,seconds,frames,ticks_per_sec,pids,uid_ticks,host_ui_ticks,guest_sf_ticks,composer_ticks,sensor_service_ticks,uid_pct_single_core,sensor_pct_single_core
+base13,10.352,0,100,94,118,32,0,1,,11.4,
+final13,11.425,0,100,94,83,0,0,2,,7.26,
+base16,10.9,0,100,107,253,32,70,53,,23.21,
+direct16,9.982,0,100,107,318,36,60,44,110,31.86,11.02
+clean16,12.395,0,100,107,413,37,78,51,152,33.32,12.26
+final16,13.203,0,100,107,293,0,108,101,0,22.19,0.0

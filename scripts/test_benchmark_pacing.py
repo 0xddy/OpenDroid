@@ -1,4 +1,6 @@
+import csv
 import unittest
+from pathlib import Path
 
 from benchmark_pacing import display_stats, parse_completion, parse_cpu
 
@@ -35,6 +37,32 @@ class PaceTest(unittest.TestCase):
     def test_cpu_ticks(self):
         line = "12 (test) worker) S " + " ".join(str(x) for x in range(4, 25))
         self.assertEqual(parse_cpu(line)[12], ("test) worker", 22, 29))
+
+    def test_measured_presentations(self):
+        # Replay real host, shared-memory and GPU-handle traces through the
+        # same windowing logic. The export rounds nanoseconds to microseconds.
+        path = Path(__file__).resolve().parents[1] / "docs" / "frame-pacing-samples.csv"
+        layers = set()
+        with path.open(newline="") as samples:
+            for r in csv.DictReader(samples):
+                with self.subTest(build=r["build"], scene=r["scene"], run=r["round"]):
+                    layers.add(r["layer"])
+                    starts = [int(x) * 1000 for x in r["draw_starts_relative_us"].split()]
+                    visible = [int(x) * 1000 for x in r["present_relative_us"].split()]
+                    self.assertEqual(len(starts), 108)
+                    self.assertEqual(sorted(set(starts)), starts)
+                    self.assertEqual(sorted(set(visible)), visible)
+                    log = "\n".join(f"1 {x} 1" for x in visible)
+                    stats = display_stats(log, dict(received=0, starts=starts, end=starts[-1]))
+                    self.assertEqual(stats["visible_ns"], visible)
+                    self.assertEqual(stats["present"]["count"], int(r["interval_count"]))
+                    for name in ("draw", "present"):
+                        self.assertAlmostEqual(stats[name]["fps"], float(r[name + "_fps"]), delta=.011)
+                    for threshold in ("25", "50"):
+                        self.assertEqual(stats["present"]["over" + threshold], int(r["over_" + threshold + "ms"]))
+                    for metric in ("p95_ms", "max_ms"):
+                        self.assertAlmostEqual(stats["present"][metric], float(r[metric]), delta=.011)
+        self.assertEqual(layers, {"host", "shm", "ahb"})
 
 
 if __name__ == "__main__":

@@ -7,6 +7,8 @@ import re
 import shlex
 import statistics
 import subprocess
+import struct
+import time
 from pathlib import Path
 
 from benchmark_async_engine import Device
@@ -113,6 +115,14 @@ class Pacing:
     def cpu(self, paths):
         return parse_cpu(self.shell("run-as " + self.package + " cat " + paths + " 2>/dev/null || true"))
 
+    def snapshot(self, instance):
+        paths = self.processes()
+        data = subprocess.check_output([
+            *self.adb[:-2], "exec-out", "run-as", HOST, "head", "-c64",
+            f"files/instances/{instance}/shared/vinefb",
+        ], timeout=10)
+        return dict(t=time.monotonic(), frame=struct.unpack("<16I", data), cpu=self.cpu(paths), hz=self.hz)
+
     def measure(self, scene):
         self.foreground()
         layer = self.layer(scene)
@@ -161,6 +171,8 @@ def main():
     parser.add_argument("--serial", required=True)
     parser.add_argument("--instance", help="omit to run natively on the phone")
     parser.add_argument("--rounds", type=int, default=5)
+    parser.add_argument("--snapshot", action="store_true",
+                        help="capture only a single idle CPU and frame snapshot without touching the UI")
     parser.add_argument("--scenes", nargs="+", default=SCENES, choices=SCENES)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
@@ -168,7 +180,12 @@ def main():
         parser.error("Invalid instance")
     if args.rounds < 1:
         parser.error("At least one measured round required")
+    if args.snapshot and not args.instance:
+        parser.error("--snapshot needs a running guest")
     device = Pacing(args.serial, args.instance)
+    if args.snapshot:
+        args.output.write_text(json.dumps(device.snapshot(args.instance)) + "\n")
+        return
     result = {}
     for scene in args.scenes:
         result[scene] = device.run(scene, args.rounds)
