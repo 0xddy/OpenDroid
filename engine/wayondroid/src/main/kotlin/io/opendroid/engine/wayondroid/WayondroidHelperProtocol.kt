@@ -3,7 +3,6 @@ package io.opendroid.engine.wayondroid
 import io.opendroid.engine.api.EngineExecResult
 import io.opendroid.engine.api.TouchAction
 import io.opendroid.engine.api.TouchContact
-import java.util.Locale
 
 internal data class HelperReply(
     val ok: Boolean,
@@ -60,18 +59,18 @@ internal object WayondroidHelperProtocol {
         return cmd
     }
 
-    fun escape(text: String): String {
-        val out = StringBuilder(text.length)
+    fun escape(text: String): String = buildString(text.length) { appendEscaped(text) }
+
+    private fun StringBuilder.appendEscaped(text: String) {
         for (c in text) {
             when (c) {
-                '\n' -> out.append("\\n")
-                '\r' -> out.append("\\r")
-                '\t' -> out.append("\\t")
-                '\\' -> out.append("\\\\")
-                else -> out.append(c)
+                '\n' -> append("\\n")
+                '\r' -> append("\\r")
+                '\t' -> append("\\t")
+                '\\' -> append("\\\\")
+                else -> append(c)
             }
         }
-        return out.toString()
     }
 
     fun unescape(text: String): String {
@@ -98,7 +97,13 @@ internal object WayondroidHelperProtocol {
     }
 
     fun encodeRequest(id: String, command: String, args: List<String>): String =
-        (listOf(id, command) + args.map(::escape)).joinToString("\t")
+        buildString(64) {
+            append(id).append('\t').append(command)
+            for (arg in args) {
+                append('\t')
+                appendEscaped(arg)
+            }
+        }
 
     fun parseLine(line: String): HelperMessage? {
         val fields = line.split('\t')
@@ -130,26 +135,32 @@ internal object WayondroidHelperProtocol {
         )
     }
 
-    fun touchLine(action: TouchAction, actionIndex: Int, contacts: List<TouchContact>): String {
-        val sb = StringBuilder("touch ")
-            .append(action.protocolCode)
-            .append(' ')
-            .append(actionIndex)
-            .append(' ')
-            .append(contacts.size)
-        for (contact in contacts) {
-            sb.append(' ').append(contact.id).append(' ')
-            sb.append(
-                String.format(
-                    Locale.ROOT,
-                    "%.4f %.4f",
-                    contact.normalizedX.coerceIn(0f, 1f),
-                    contact.normalizedY.coerceIn(0f, 1f),
-                ),
-            )
+    // The wire format is always a normalized fraction with four decimal
+    // digits. Avoid constructing a Formatter for every pointer in a MOVE.
+    private fun StringBuilder.appendCoordinate(value: Float) {
+        val scaled = (value.coerceIn(0f, 1f).toDouble() * 10_000 + 0.5).toInt()
+        if (scaled == 10_000) {
+            append("1.0000")
+            return
         }
-        return sb.toString()
+        append("0.")
+        append('0' + scaled / 1000)
+        append('0' + scaled / 100 % 10)
+        append('0' + scaled / 10 % 10)
+        append('0' + scaled % 10)
     }
+
+    fun touchLine(action: TouchAction, actionIndex: Int, contacts: List<TouchContact>): String =
+        buildString(16 + contacts.size * 18) {
+            append("touch ").append(action.protocolCode).append(' ').append(actionIndex)
+            append(' ').append(contacts.size)
+            for (contact in contacts) {
+                append(' ').append(contact.id).append(' ')
+                appendCoordinate(contact.normalizedX)
+                append(' ')
+                appendCoordinate(contact.normalizedY)
+            }
+        }
 
     fun keyLine(keyCode: Int, down: Boolean): String = "key $keyCode ${if (down) 1 else 0}"
 

@@ -34,6 +34,8 @@ public:
     WorkerWake& operator=(const WorkerWake&) = delete;
     ~WorkerWake() { if (event_ >= 0) close(event_); }
 
+    bool valid() const { return event_ >= 0; }
+
     void notify() const {
         const uint64_t one = 1;
         while (write(event_, &one, sizeof one) < 0 && errno == EINTR) {}
@@ -97,7 +99,6 @@ public:
     // Returns >0 for data, 0 for control/deadline, <0 for an error.
     int wait(int data = -1, int timeout = -1) {
         waiting_ = {{event_, POLLIN, 0}, {data, POLLIN, 0}};
-        if (event_ < 0 && (timeout < 0 || timeout > 200)) timeout = 200;
         const int n = port_.wait(waiting_, timeout);
         if (n <= 0) return n;
         if (!waiting_[0].revents) return 1;

@@ -58,6 +58,19 @@ class WayondroidHelperProtocolTest {
     }
 
     @Test
+    fun multiTouchKeepsTheWireFormatAcrossRoundingBoundaries() {
+        val values = listOf(-1f, 0f, 0.00004f, 0.00005f, 0.00006f, 0.008f, 0.03125f, 0.99996f, 1.5f)
+        val contacts = values.mapIndexed { i, f -> TouchContact(i, f, values[values.lastIndex - i]) }
+        val expected = contacts.joinToString(" ") {
+            String.format(java.util.Locale.ROOT, "%d %.4f %.4f", it.id,
+                it.normalizedX.coerceIn(0f, 1f), it.normalizedY.coerceIn(0f, 1f))
+        }
+        assertEquals("touch 2 1 9 $expected", WayondroidHelperProtocol.touchLine(TouchAction.MOVE, 1, contacts))
+        assertEquals("-\tagent_send\t123\tA\\tB\\nC\\\\",
+            WayondroidHelperProtocol.encodeRequest("-", "agent_send", listOf("123", "A\tB\nC\\")))
+    }
+
+    @Test
     fun formatTouchAndKeyLines() {
         val touch = WayondroidHelperProtocol.touchLine(
             action = TouchAction.DOWN,

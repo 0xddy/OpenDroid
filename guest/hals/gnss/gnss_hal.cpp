@@ -7,7 +7,7 @@
  */
 #include "../../common/aidl_util.h"
 #include "../../common/bridge_client.h"
-#include "../../common/worker_wake.h"
+#include "../../common/bridge_watch.h"
 
 #include <android/log.h>
 
@@ -274,14 +274,15 @@ void gnss_worker_loop() {
         }
 
         if (fd < 0) {
+            BridgeWatch bridge;
             hw_bridge_desc_t desc;
-            if (!hw_read_bridge_descriptor(&desc)) {
-                g_gnss.wake.wait(-1, 500);
+            if (!hw_read_bridge_descriptor(&desc) || !desc.location_enabled) {
+                bridge.wait(g_gnss.wake);
                 continue;
             }
             int s = g_gnss.wake.connect_loopback(desc.port);
             if (s < 0) {
-                g_gnss.wake.wait(-1, 500);
+                bridge.wait(g_gnss.wake);
                 continue;
             }
             char req[512];
@@ -291,7 +292,7 @@ void gnss_worker_loop() {
                 desc.run_id);
             if (n <= 0 || static_cast<size_t>(n) >= sizeof(req) || !g_gnss.wake.send_request(s, req, static_cast<size_t>(n))) {
                 close(s);
-                g_gnss.wake.wait(-1, 500);
+                bridge.wait(g_gnss.wake);
                 continue;
             }
             char ack[2048];
@@ -301,7 +302,7 @@ void gnss_worker_loop() {
             if (an <= 0 || !hw_json_extract_bool(ack, "ok", &ok) || !ok ||
                 !hw_json_extract_string(ack, "sessionId", sid, sizeof(sid)) || sid[0] == '\0') {
                 close(s);
-                g_gnss.wake.wait(-1, 700);
+                bridge.wait(g_gnss.wake);
                 continue;
             }
             fd = s;
@@ -330,7 +331,6 @@ void gnss_worker_loop() {
             run_id.clear();
             session_id.clear();
             rx_buf.clear();
-            g_gnss.wake.wait(-1, 400);
             continue;
         }
         rx_buf.append(chunk, static_cast<size_t>(r));
@@ -472,6 +472,7 @@ binder_status_t gnss_on_transact(AIBinder*, transaction_code_t code, const AParc
 } // namespace
 
 int main() {
+    if (!g_gnss.wake.valid()) return 1;
     signal(SIGPIPE, SIG_IGN);
     hal::aidl::start_thread_pool(4);
 

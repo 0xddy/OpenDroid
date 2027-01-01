@@ -8,7 +8,8 @@
  */
 #include "../../common/aidl_util.h"
 #include "../../common/bridge_client.h"
-#include "../../common/worker_wake.h"
+#include "../../common/bridge_watch.h"
+#include "../../common/fmq_space.h"
 
 #include <android/log.h>
 
@@ -21,6 +22,8 @@
 #include <fstream>
 #include <linux/futex.h>
 #include <mutex>
+#include <memory>
+#include <condition_variable>
 #include <poll.h>
 #include <sstream>
 #include <string>
@@ -98,7 +101,10 @@ struct SensorsState {
     std::unordered_set<int32_t> active_handles;
     std::unordered_map<int32_t, int> handle_rates_hz;
     std::mutex fmq_mu;
-    MqMapped event_mq;
+    std::shared_ptr<MqMapped> event_mq;
+    std::condition_variable flush_queued;
+    std::thread flush_worker;
+    bool waiting_for_space = false;
     std::deque<int32_t> pending_flushes;
     AIBinder* callback = nullptr;
     std::atomic<int> requested_rate_hz{50};
@@ -261,7 +267,8 @@ bool read_mq_descriptor(const AParcel* in, MqMapped* out_mq) {
 bool push_event_locked(int64_t ts_ns, int32_t handle, int32_t type,
                        float x, float y, float z, float w, float v5,
                        uint8_t accuracy, uint8_t tag, uint32_t meta_what) {
-    MqMapped& mq = g_st.event_mq;
+    if (!g_st.event_mq) return false;
+    MqMapped& mq = *g_st.event_mq;
     if (!mq.ring || !mq.read_ptr || !mq.write_ptr || mq.quantum == 0) return false;
 
     const uint64_t rd = __atomic_load_n(reinterpret_cast<uint64_t*>(mq.read_ptr), __ATOMIC_ACQUIRE);
@@ -320,6 +327,38 @@ void drain_pending_flushes_locked() {
         }
         g_st.pending_flushes.pop_front();
     }
+}
+
+// Only a genuinely full queue needs this worker. SensorService signals
+// EVENTS_READ after draining the FMQ. The bridge remains interruptible even
+// when a consumer stops reading. Pin the old mapping across reinitialization.
+void flush_worker_loop() {
+    std::unique_lock<std::mutex> lock(g_st.fmq_mu);
+    for (;;) {
+        g_st.flush_queued.wait(lock, [] { return !g_st.alive.load() || !g_st.pending_flushes.empty(); });
+        if (!g_st.alive.load()) return;
+        auto mq = g_st.event_mq;
+        auto* flags = reinterpret_cast<uint32_t*>(mq->event_flag);
+        fmq_space::arm(flags);
+        drain_pending_flushes_locked();
+        if (g_st.pending_flushes.empty()) continue;
+        g_st.waiting_for_space = true;
+        lock.unlock();
+        const bool ok = fmq_space::wait(flags);
+        lock.lock();
+        g_st.waiting_for_space = false;
+        if (!ok && mq == g_st.event_mq) {
+            ALOGW("Event FMQ read notification unavailable");
+            g_st.pending_flushes.clear();
+        }
+    }
+}
+
+void cancel_flushes_locked() {
+    if (g_st.waiting_for_space && g_st.event_mq) {
+        fmq_space::cancel(reinterpret_cast<uint32_t*>(g_st.event_mq->event_flag));
+    }
+    g_st.pending_flushes.clear();
 }
 
 void recompute_fastest_rate_locked() {
@@ -410,14 +449,15 @@ void sensors_worker_loop() {
         }
 
         if (fd < 0) {
+            BridgeWatch bridge;
             hw_bridge_desc_t desc;
-            if (!hw_read_bridge_descriptor(&desc)) {
-                g_st.wake.wait(-1, 400);
+            if (!hw_read_bridge_descriptor(&desc) || !desc.motion_enabled) {
+                bridge.wait(g_st.wake);
                 continue;
             }
             int s = g_st.wake.connect_loopback(desc.port);
             if (s < 0) {
-                g_st.wake.wait(-1, 400);
+                bridge.wait(g_st.wake);
                 continue;
             }
             g_st.rate_dirty = false;
@@ -429,7 +469,7 @@ void sensors_worker_loop() {
                 desc.run_id, rate_hz);
             if (n <= 0 || static_cast<size_t>(n) >= sizeof(open_msg) || !g_st.wake.send_request(s, open_msg, static_cast<size_t>(n))) {
                 close(s);
-                g_st.wake.wait(-1, 400);
+                bridge.wait(g_st.wake);
                 continue;
             }
             char ack[2048];
@@ -439,7 +479,7 @@ void sensors_worker_loop() {
             if (an <= 0 || !hw_json_extract_bool(ack, "ok", &ok) || !ok ||
                 !hw_json_extract_string(ack, "sessionId", sess, sizeof(sess)) || sess[0] == '\0') {
                 close(s);
-                g_st.wake.wait(-1, 500);
+                bridge.wait(g_st.wake);
                 continue;
             }
             fd = s;
@@ -457,13 +497,7 @@ void sensors_worker_loop() {
             continue;
         }
 
-        int retry = -1;
-        {
-            std::lock_guard<std::mutex> lock(g_st.fmq_mu);
-            // FMQ space has no pollable fd. Only arm a retry for a pending flush.
-            if (!g_st.pending_flushes.empty()) retry = 100;
-        }
-        int pr = g_st.wake.wait(fd, retry);
+        int pr = g_st.wake.wait(fd);
         if (pr < 0) {
             if (errno == EINTR) continue;
             send_close_and_close_fd(fd, active_run_id, active_session_id);
@@ -471,11 +505,7 @@ void sensors_worker_loop() {
             active_session_id.clear();
             continue;
         }
-        if (pr == 0) {
-            std::lock_guard<std::mutex> lock(g_st.fmq_mu);
-            drain_pending_flushes_locked();
-            continue;
-        }
+        if (pr == 0) continue;
 
         char chunk[2048];
         ssize_t r = recv(fd, chunk, sizeof(chunk), 0);
@@ -486,7 +516,6 @@ void sensors_worker_loop() {
             active_run_id.clear();
             active_session_id.clear();
             rx_buf.clear();
-            g_st.wake.wait(-1, 300);
             continue;
         }
         rx_buf.append(chunk, static_cast<size_t>(r));
@@ -618,9 +647,11 @@ binder_status_t sensors_on_transact(AIBinder*, transaction_code_t code, const AP
             }
             {
                 std::lock_guard<std::mutex> lock(g_st.fmq_mu);
-                unmap_mq(g_st.event_mq);
-                g_st.event_mq = std::move(next_mq);
-                g_st.pending_flushes.clear();
+                cancel_flushes_locked();
+                g_st.event_mq.reset(new MqMapped(std::move(next_mq)), [](MqMapped* mq) {
+                    unmap_mq(*mq);
+                    delete mq;
+                });
                 if (g_st.callback) AIBinder_decStrong(g_st.callback);
                 g_st.callback = cb;
             }
@@ -663,10 +694,12 @@ binder_status_t sensors_on_transact(AIBinder*, transaction_code_t code, const AP
             std::lock_guard<std::mutex> lock(g_st.fmq_mu);
             drain_pending_flushes_locked();
             if (!push_event_locked(guest_boottime_ns(), handle, 0, 0, 0, 0, 0, 0, 0, 3, 1)) {
-                if (g_st.pending_flushes.size() < 64) {
-                    g_st.pending_flushes.push_back(handle);
-                    g_st.wake.notify();
+                if (!g_st.event_mq || !g_st.event_mq->event_flag || g_st.pending_flushes.size() >= 64) {
+                    return STATUS_NO_MEMORY;
                 }
+                g_st.pending_flushes.push_back(handle);
+                if (!g_st.flush_worker.joinable()) g_st.flush_worker = std::thread(flush_worker_loop);
+                g_st.flush_queued.notify_one();
             }
             return hal::aidl::write_ok(out);
         }
@@ -688,6 +721,7 @@ binder_status_t sensors_on_transact(AIBinder*, transaction_code_t code, const AP
 } // namespace
 
 int main() {
+    if (!g_st.wake.valid()) return 1;
     signal(SIGPIPE, SIG_IGN);
     g_st.sensors = load_sensor_defs();
     hal::aidl::start_thread_pool(4);
@@ -702,7 +736,13 @@ int main() {
 
     g_st.worker = std::thread(sensors_worker_loop);
     hal::aidl::join_thread_pool();
-    g_st.alive = false;
+    {
+        std::lock_guard<std::mutex> lock(g_st.fmq_mu);
+        g_st.alive = false;
+        cancel_flushes_locked();
+    }
+    g_st.flush_queued.notify_all();
+    if (g_st.flush_worker.joinable()) g_st.flush_worker.join();
     g_st.wake.notify();
     if (g_st.worker.joinable()) g_st.worker.join();
     return 0;

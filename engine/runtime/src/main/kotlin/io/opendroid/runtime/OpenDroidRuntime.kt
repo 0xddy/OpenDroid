@@ -333,7 +333,13 @@ class OpenDroidRuntime(
                     val runId = running.activeRunId
                     // Publish bridge descriptor only after bootCompleted so rootless/data is never created early.
                     if (runId != null && running.bootCompleted) {
-                        hardwareBridgeServer.startForRun(running.instanceId, runId)
+                        val available = !running.hardwarePausedForBackground
+                        hardwareBridgeServer.startForRun(
+                            running.instanceId,
+                            runId,
+                            motionEnabled = available && running.hardwareShares.motionSensors,
+                            locationEnabled = available && running.hardwareShares.location,
+                        )
                         if (postBootAppliedRuns.add("${running.instanceId}:$runId")) {
                             scope.launch(Dispatchers.IO) {
                                 applyPostBootAddons(running)

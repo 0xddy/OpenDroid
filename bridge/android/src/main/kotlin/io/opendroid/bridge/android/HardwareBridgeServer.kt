@@ -74,6 +74,13 @@ class HardwareBridgeServer(
     private var acceptJob: Job? = null
     private var cameraAcceptJob: Job? = null
     private var descriptorFile: File? = null
+    private var publishedPolicy: Access? = null
+
+    // Hints inhibit denied OPEN loops. The broker still authorizes every request.
+    private data class Access(val motion: Boolean, val location: Boolean) {
+        fun descriptor(instanceId: String, runId: String, port: Int, camPort: Int) =
+            """{"version":${BridgeWireProtocol.PROTOCOL_VERSION},"host":"127.0.0.1","port":$port,"cameraPort":$camPort,"instanceId":"$instanceId","runId":"$runId","motionEnabled":$motion,"locationEnabled":$location}"""
+    }
     private var activeInstanceId: String? = null
     private var activeRunId: String? = null
 
@@ -81,9 +88,25 @@ class HardwareBridgeServer(
         closeRevokedClients(runId, channel)
     }
 
-    fun startForRun(instanceId: String, runId: String) {
+    fun startForRun(
+        instanceId: String,
+        runId: String,
+        motionEnabled: Boolean = false,
+        locationEnabled: Boolean = false,
+    ) {
+        val access = Access(motionEnabled, locationEnabled)
         synchronized(lock) {
-            if (activeInstanceId == instanceId && activeRunId == runId && serverSocket != null) return
+            val current = serverSocket
+            if (activeInstanceId == instanceId && activeRunId == runId && current != null) {
+                if (publishedPolicy == access) return
+                val desc = descriptorFile ?: return
+                val port = (current.localAddress as InetSocketAddress).port
+                val camPort = (cameraServerSocket?.localAddress as? InetSocketAddress)?.port ?: return
+                if (writeDescriptorAtomically(desc, access.descriptor(instanceId, runId, port, camPort))) {
+                    publishedPolicy = access
+                }
+                return
+            }
             // Guard against creating rootless/data before Wayondroid provisioning has created rootfs.stamp.
             val guestDataDir = File(instancesDir, "$instanceId/rootless/data")
             if (!guestDataDir.isDirectory) return
@@ -105,8 +128,7 @@ class HardwareBridgeServer(
             val vendorDataDir = File(guestDataDir, "vendor").apply { mkdirs() }
             runCatching { vendorDataDir.setReadable(true, false); vendorDataDir.setExecutable(true, false) }
             val desc = File(vendorDataDir, DESCRIPTOR_FILENAME)
-            val payload =
-                """{"version":${BridgeWireProtocol.PROTOCOL_VERSION},"host":"127.0.0.1","port":$port,"cameraPort":$camPort,"instanceId":"$instanceId","runId":"$runId"}"""
+            val payload = access.descriptor(instanceId, runId, port, camPort)
             val published = writeDescriptorAtomically(desc, payload)
             if (!published) {
                 runCatching { socket.close() }
@@ -119,6 +141,7 @@ class HardwareBridgeServer(
             activeInstanceId = instanceId
             activeRunId = runId
             descriptorFile = desc
+            publishedPolicy = access
             broker.addRevocationListener(revocationListener)
 
             acceptJob = scope.launch(Dispatchers.Default) {
@@ -224,6 +247,7 @@ class HardwareBridgeServer(
         activeClients.clear()
         descriptorFile?.let { runCatching { it.delete() } }
         descriptorFile = null
+        publishedPolicy = null
     }
 
     private suspend fun handleClient(conn: ClientConnection, instanceId: String, runId: String) {

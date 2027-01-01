@@ -143,6 +143,16 @@ class CompositeHardwareBrokerTest {
             assertTrue("Descriptor must be published atomically", descFile.isFile)
             val port = Json.parseToJsonElement(descFile.readText()).jsonObject["port"]!!.jsonPrimitive.content.toInt()
 
+            assertTrue(descFile.readText().contains("\"motionEnabled\":false"))
+            server.startForRun(instId, runId, motionEnabled = true)
+            val enabled = Json.parseToJsonElement(descFile.readText()).jsonObject
+            assertEquals("true", enabled["motionEnabled"]!!.jsonPrimitive.content)
+            assertEquals("false", enabled["locationEnabled"]!!.jsonPrimitive.content)
+            assertEquals(port, enabled["port"]!!.jsonPrimitive.content.toInt())
+            val published = java.nio.file.Files.getAttribute(descFile.toPath(), "unix:ino")
+            server.startForRun(instId, runId, motionEnabled = true)
+            assertEquals(published, java.nio.file.Files.getAttribute(descFile.toPath(), "unix:ino"))
+
             // 1. Guest HAL connects and opens MOTION_SENSORS
             val client1 = Socket("127.0.0.1", port).apply { soTimeout = 2_000 }
             val out1 = OutputStreamWriter(client1.getOutputStream(), Charsets.UTF_8)

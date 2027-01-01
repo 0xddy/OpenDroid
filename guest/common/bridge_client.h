@@ -28,6 +28,8 @@ typedef struct {
     int version;
     int port;
     int camera_port;
+    bool motion_enabled;
+    bool location_enabled;
     char instance_id[128];
     char run_id[128];
 } hw_bridge_desc_t;
@@ -135,6 +137,10 @@ static inline bool hw_read_bridge_descriptor(hw_bridge_desc_t *desc) {
     if (hw_json_extract_int64(buf, "cameraPort", &cam_port) && cam_port > 0 && cam_port <= 65535) {
         desc->camera_port = (int)cam_port;
     }
+    // Older descriptors have no hints. Authorization always happens on OPEN.
+    desc->motion_enabled = desc->location_enabled = true;
+    hw_json_extract_bool(buf, "motionEnabled", &desc->motion_enabled);
+    hw_json_extract_bool(buf, "locationEnabled", &desc->location_enabled);
     desc->version = (int)ver;
     desc->port = (int)port;
     return true;

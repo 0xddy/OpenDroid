@@ -6,7 +6,7 @@
  */
 #include "../../common/aidl_util.h"
 #include "../../common/bridge_client.h"
-#include "../../common/worker_wake.h"
+#include "../../common/bridge_watch.h"
 
 #include <android/log.h>
 
@@ -210,9 +210,9 @@ void health_worker_loop() {
     while (g_health.alive.load()) {
         // Android's BatteryService waits for an initial callback during
         // boot. The host publishes its descriptor only after boot completes.
-        // A wake consumed by a reconnect timer must still deliver this request.
         if (g_health.snapshot_requested.exchange(false)) notify_callbacks(snapshot());
         if (fd < 0) {
+            BridgeWatch bridge;
             if (hw_read_bridge_descriptor(&desc)) fd = wake.connect_loopback(desc.port);
             if (fd >= 0) {
                 char req[256];
@@ -224,19 +224,23 @@ void health_worker_loop() {
                 }
             }
             if (fd < 0) {
-                wake.wait(-1, 1000);
+                bridge.wait(wake);
                 continue;
             }
-        } else {
-            int ready = wake.wait(fd);
-            if (ready == 0) continue;
-            if (ready < 0 && errno == EINTR) continue;
+            char initial[2048];
+            if (wake.read_reply(fd, initial, sizeof(initial)) <= 0 || !apply_snapshot(initial, desc.run_id)) {
+                close(fd);
+                fd = -1;
+                bridge.wait(wake);
+            }
+            continue;
         }
+        const int ready = wake.wait(fd);
+        if (ready == 0 || (ready < 0 && errno == EINTR)) continue;
         char response[2048];
         if (wake.read_reply(fd, response, sizeof(response)) <= 0 || !apply_snapshot(response, desc.run_id)) {
             close(fd);
             fd = -1;
-            wake.wait(-1, 1000);
         }
     }
     if (fd >= 0) close(fd);
@@ -331,6 +335,7 @@ binder_status_t health_on_transact(AIBinder*, transaction_code_t code, const APa
 } // namespace
 
 int main() {
+    if (!g_health.wake.valid()) return 1;
     signal(SIGPIPE, SIG_IGN);
     hal::aidl::start_thread_pool(2);
 
