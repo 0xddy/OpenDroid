@@ -203,6 +203,7 @@ class GuestOverlayProvisioner(
             install(hal.declaration)
         }
         install("vendor/lib64/hw/gralloc.sw_ext.so")
+        install("vendor/bin/system_heap_probe", MODE_EXEC)
 
         val sensorDir = rootfs.resolve("vendor/etc/sensors")
         sensorDir.mkdirs()

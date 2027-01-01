@@ -87,6 +87,7 @@ REQUIRED_LIBS=(
 
 REQUIRED_GUEST_BINARIES=(
   "assets/guest/su"
+  "assets/guest/system_heap_probe"
   "assets/guest/android.hardware.sensors-service.multihal"
   "assets/guest/android.hardware.gnss-service"
   "assets/guest/android.hardware.health-service"

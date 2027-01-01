@@ -222,6 +222,7 @@ class GuestOverlayAndIdentityTest {
             assertTrue(File(rootfs, "system/etc/init/android.hardware.camera.provider-service.rc").isFile)
             assertTrue(File(rootfs, "vendor/etc/vintf/manifest/android.hardware.camera.provider-service.xml").isFile)
             assertTrue(File(rootfs, "vendor/lib64/hw/gralloc.sw_ext.so").isFile)
+            assertTrue(File(rootfs, "vendor/bin/system_heap_probe").isFile)
             assertEquals("gatekeeper-bin", File(rootfs, "vendor/lib64/hw/gatekeeper.default.so").readText())
             assertEquals("memtrack-bin", File(rootfs, "vendor/lib64/hw/memtrack.default.so").readText())
             assertEquals("hwcomposer-bin", File(rootfs, "vendor/lib64/hw/hwcomposer.default.so").readText())

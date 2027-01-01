@@ -57,11 +57,7 @@ internal fun parseMediaStatus(id: String, run: String, output: String, gpuBuffer
 
 internal suspend fun InstanceController.readMediaStatus(instanceId: String, runId: String): GuestMediaStatus {
     val check = """
-        if [ -c /dev/dma_heap/system ] && [ -r /dev/dma_heap/system ]; then
-            echo system_heap=1
-        else
-            echo system_heap=0
-        fi
+        /vendor/bin/system_heap_probe
         dumpsys SurfaceFlinger | grep -m1 '^[[:space:]]*GLES:'
     """.trimIndent()
     suspend fun query(): String = try {

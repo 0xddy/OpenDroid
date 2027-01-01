@@ -71,6 +71,10 @@ echo "[guest-hals] Building opendroid-su (R04)..."
     "$ROOT_DIR/guest/su/opendroid_su.c"
 "$BIN/llvm-strip" "$OUT_DIR/opendroid-su"
 
+"$BIN/aarch64-linux-android29-clang" -O2 -Wall -Wextra -fPIE -pie -Wl,-z,max-page-size=16384 \
+    -o "$OUT_DIR/system_heap_probe" "$ROOT_DIR/guest/diagnostics/system_heap.c"
+"$BIN/llvm-strip" "$OUT_DIR/system_heap_probe"
+
 # 2. R06: android.hardware.sensors-service.multihal (AIDL ISensors/default, ARM64 PIE, API 33)
 echo "[guest-hals] Building android.hardware.sensors-service.multihal (R06 all sensors)..."
 "$BIN/aarch64-linux-android33-clang++" \
@@ -249,6 +253,7 @@ fi
 # 4. Stage neutral-named binaries + init rc + VINTF XML fragments into APK assets
 rm -f "$ASSETS_DIR"/*
 cp "$OUT_DIR/opendroid-su" "$ASSETS_DIR/su"
+cp "$OUT_DIR/system_heap_probe" "$ASSETS_DIR/"
 cp "$OUT_DIR/android.hardware.sensors-service.multihal" "$ASSETS_DIR/"
 cp "$OUT_DIR/android.hardware.gnss-service" "$ASSETS_DIR/"
 cp "$OUT_DIR/android.hardware.health-service" "$ASSETS_DIR/"
