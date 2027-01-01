@@ -20,6 +20,41 @@ def summary(samples):
             "p95_ms": sorted(samples)[math.ceil(len(samples) * 0.95) - 1]}
 
 
+STAGES = ("queue", "egl", "setup", "draw", "read", "verify", "release")
+
+
+def probe_result(log, stamp, busy, require_timing=False):
+    # Match by process and worker thread. A prior tap's successful check
+    # must never satisfy a later tap, even if the renderer is identical.
+    timings = {}
+    for line in log.splitlines():
+        fields = line.split(None, 5)
+        if len(fields) != 6 or fields[4] not in ("GraphicsTiming:", "GraphicsProbe:"):
+            continue
+        clock, pid, tid, _, tag, value = fields
+        if float(clock) * 1000 < stamp:
+            continue
+        if tag == "GraphicsTiming:":
+            timings[pid, tid] = dict((k, int(v)) for k, v in re.findall(r"(\w+)_us=(\d+)", value))
+            continue
+        if "12/12" not in value or "GFXStream" not in value:
+            continue
+        row = {"busy": busy, "result_ms": round(float(clock) * 1000) - stamp, "renderer": value.strip()}
+        timing = timings.get((pid, tid))
+        if timing is not None:
+            required = set(STAGES) | {"total", "first_draw", "first_read", "cpu"}
+            if not required.issubset(timing) or not (
+                0 <= timing["total"] - sum(timing[k] for k in STAGES) < len(STAGES)
+                and timing["first_draw"] <= timing["draw"] and timing["first_read"] <= timing["read"]
+            ):
+                raise RuntimeError("Invalid GraphicsTiming breakdown")
+            row["timing_us"] = timing
+        elif require_timing:
+            raise RuntimeError("No matching timing record. Install the instrumented Probe")
+        return row
+    raise RuntimeError("No fresh GFXStream 12/12 readback. Check the button position and logs")
+
+
 class Device:
     def __init__(self, serial, instance):
         self.adb = ["adb", "-s", serial, "shell", "-T"]
@@ -78,7 +113,7 @@ class Device:
             samples["guest_sleep"].append(round(1000 * (time.perf_counter() - start), 2))
         return samples
 
-    def probe(self, x, y):
+    def probe(self, x, y, pairs=12, require_timing=False):
         def check_focus():
             host = self.shell("dumpsys activity activities | grep topResumedActivity")
             focus = self.guest("dumpsys window")
@@ -88,7 +123,7 @@ class Device:
 
         check_focus()
         rows = []
-        for i in range(26):
+        for i in range(2 * (pairs + 1)):
             check_focus()
             child = self.overlap(0.50, 0.15) if i % 2 else None
             try:
@@ -97,13 +132,8 @@ class Device:
                 if child:
                     self.reap(child)
             time.sleep(0.22 if child else 0.55)
-            lines = [line for line in self.guest("logcat -d -v epoch -s GraphicsProbe:I").splitlines()
-                     if "GraphicsProbe:" in line and "GFXStream" in line and float(line.split()[0]) * 1000 >= stamp]
-            completed = next((line for line in lines if "12/12" in line), None)
-            if completed is None:
-                raise RuntimeError("No fresh GFXStream 12/12 readback. Check the button position and logs")
-            rows.append({"busy": bool(child), "result_ms": round(float(completed.split()[0]) * 1000) - stamp,
-                         "renderer": completed.split("GraphicsProbe:", 1)[1].strip()})
+            log = self.guest("logcat -d -v epoch -s GraphicsProbe:I GraphicsTiming:I")
+            rows.append(probe_result(log, stamp, bool(child), require_timing))
         return rows[2:]  # one warm-up pair
 
 
@@ -112,20 +142,26 @@ def main():
     parser.add_argument("--serial", required=True)
     parser.add_argument("--instance", required=True)
     parser.add_argument("--probe-tap", type=int, nargs=2, metavar=("X", "Y"))
+    parser.add_argument("--pairs", type=int, default=12, help="Measured pairs after one warm-up pair")
+    parser.add_argument("--graphics-only", action="store_true", help="Skip the helper control benchmark")
+    parser.add_argument("--require-timing", action="store_true", help="Require matching per-stage Probe timings")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
+    if args.pairs < 1 or ((args.require_timing or args.graphics_only) and not args.probe_tap):
+        parser.error("Use at least one pair and supply --probe-tap for graphics measurements")
     if not re.fullmatch(r"od-[0-9a-f]{8}", args.instance):
         parser.error("Expected an OpenDroid instance id")
     device = Device(args.serial, args.instance)
     result = {}
     if args.probe_tap:
-        rows = device.probe(*args.probe_tap)
+        rows = device.probe(*args.probe_tap, pairs=args.pairs, require_timing=args.require_timing)
         result["probe"] = rows
         for busy in (False, True):
             print("overlap_probe" if busy else "idle_probe", summary([r["result_ms"] for r in rows if r["busy"] == busy]))
-    result["control"] = device.control()
-    for name, samples in result["control"].items():
-        print(name, summary(samples))
+    if not args.graphics_only:
+        result["control"] = device.control()
+        for name, samples in result["control"].items():
+            print(name, summary(samples))
     args.output.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n")
 
 

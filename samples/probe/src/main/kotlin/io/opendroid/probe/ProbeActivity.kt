@@ -102,14 +102,15 @@ class ProbeActivity : Activity() {
             }
         }
 
-        fun testButton(label: String, tag: String, check: () -> String) = Button(this).apply {
+        fun testButton(label: String, tag: String, check: (Long) -> String) = Button(this).apply {
             text = "R14 测试 $label"
             setOnClickListener {
+                val clicked = System.nanoTime()
                 isEnabled = false
                 text = "$label 测试中…"
                 kotlin.concurrent.thread(name = tag) {
                     val result = try {
-                        check()
+                        check(clicked)
                     } catch (e: Exception) {
                         "失败 · ${e.message ?: e.javaClass.simpleName}"
                     }
