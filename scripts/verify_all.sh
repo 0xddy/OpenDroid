@@ -21,6 +21,7 @@ python3 -B scripts/test_prepare_r14_host.py -b
 python3 -B scripts/test_prepare_bundled_addons.py -b
 python3 -B scripts/test_benchmark_async_engine.py -b
 python3 -B scripts/test_benchmark_pacing.py -b
+python3 -B scripts/test_benchmark_game.py -b
 ANDROID_HOME="$SDK_DIR" python3 -B tools/rom-builder/test_package.py -b
 ./gradlew \
   :engine:api:test \
