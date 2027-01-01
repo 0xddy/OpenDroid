@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise the patched Mesa connection destructors and encoder handoff on CPU."""
+"""Exercise patched Mesa connection, handoff and descriptor lifetime on CPU."""
 import argparse
 import os
 from pathlib import Path
@@ -44,6 +44,15 @@ def check(guest, work):
                     Path(__file__).with_suffix(".cpp"), "-o", exe], check=True)
     subprocess.run([exe], check=True, timeout=10)
     print("Mesa stream release and encoder handoff passed")
+    platform = guest / "platform"
+    sync = platform / "kumquat"
+    exe = work / "sync_file"
+    subprocess.run([os.environ.get("CXX", "c++"), "-std=c++17",
+                    "-I", platform / "include", "-I", sync,
+                    sync / "VirtGpuKumquatSync.cpp",
+                    Path(__file__).with_name("test_kumquat_sync.cpp"), "-o", exe], check=True)
+    subprocess.run([exe], check=True, timeout=10)
+    print("Kumquat descriptor readiness and ownership passed")
 
 
 if __name__ == "__main__":
