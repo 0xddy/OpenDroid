@@ -77,6 +77,8 @@ data class InstanceMetadata(
     val lastOperationPhase: String = "idle",
     val wasRunningBeforeExit: Boolean = false,
     val pageSizes: List<Int> = listOf(4096),
+    // Older metadata has no preset. Keep its automatic sizing on launch.
+    val autoSizeDisplay: Boolean = true,
 ) {
     // Old metadata can carry "renderer": "SOFTWARE". The store ignores that
     // obsolete key. Every image now has the same, non-configurable renderer.
@@ -237,6 +239,7 @@ sealed interface InstanceCommand {
         val systemAddons: SystemAddonsConfig = SystemAddonsConfig(),
         val expectedUnpackBytes: Long = 0L,
         val archiveSha256Hint: String = "",
+        val autoSizeDisplay: Boolean = true,
     ) : InstanceCommand
 
     data class Start(

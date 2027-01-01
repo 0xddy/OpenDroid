@@ -178,6 +178,37 @@ class DefaultInstanceControllerTest {
     }
 
     @Test
+    fun launchingWithHostRecommendationsPreservesExplicitResolution() = runTest(UnconfinedTestDispatcher()) {
+        val root = Files.createTempDirectory("opendroid-display").toFile()
+        try {
+            val controller = DefaultInstanceController(
+                FakeEngine(), DefaultImageManager(), PermissionPolicyManager(), RecordingHardwareBroker(), root,
+                { HostImageEnvironment(setOf("arm64-v8a"), 4096, Long.MAX_VALUE) }, backgroundScope,
+            )
+            for (auto in listOf(false, true)) {
+                val id = "display-$auto"
+                val dir = writeSeedMetadata(root, InstanceMetadata(
+                    instanceId = id, name = "Test", imageSha256 = "a", imageDisplayName = "Android",
+                    androidVersion = "13", apiLevel = 33, createdAtMs = 1,
+                    displayWidth = 1080, displayHeight = 2400, dpi = 420, autoSizeDisplay = auto,
+                ))
+                controller.loadExistingInstances()
+                val request = InstanceCommand.Start("start-$id", id, 720, 1600, 320)
+                assertTrue(controller.submit(request).accepted)
+                val stored = seedJson.decodeFromString<InstanceMetadata>(
+                    File(dir, DefaultInstanceController.METADATA_FILENAME).readText(),
+                )
+                assertEquals(if (auto) 720 else 1080, stored.displayWidth)
+                assertEquals(if (auto) 1600 else 2400, stored.displayHeight)
+                assertEquals(if (auto) 320 else 420, stored.dpi)
+                assertTrue(controller.submit(InstanceCommand.Stop("stop-$id", id)).accepted)
+            }
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
     fun legacyInstanceOn16kIsRejectedBeforeAnyWriteOrEngineStart() = runTest {
         val root = Files.createTempDirectory("opendroid-pages").toFile()
         try {

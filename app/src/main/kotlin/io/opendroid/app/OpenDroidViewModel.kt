@@ -745,6 +745,7 @@ class OpenDroidViewModel(application: Application) : AndroidViewModel(applicatio
                         operationId = "import-${System.nanoTime()}",
                         instanceId = instanceId,
                         name = options.name.trim(),
+                        autoSizeDisplay = options.resolution == DisplayResolutionPreset.AUTO,
                         vromPath = vromPath,
                         displayWidth = w,
                         displayHeight = h,
