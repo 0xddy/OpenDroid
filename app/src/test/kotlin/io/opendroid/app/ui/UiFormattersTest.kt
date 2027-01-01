@@ -29,6 +29,15 @@ class UiFormattersTest {
     }
 
     @Test
+    fun verifiedCapKeepsOemGuidanceWithoutAskingForPairingAgain() {
+        for (brand in listOf("iQOO", "vivo", " HUAWEI ", "HONOR", "nubia", "RedMagic", "realme", "POCO")) {
+            val hint = childProcessExitHint(ProcessLimit.MONITORED, brand, verifiedLimit = true)
+            assertTrue(brand, "自启动" in hint && "子进程" !in hint)
+        }
+        assertTrue("省电策略" !in childProcessExitHint(ProcessLimit.UNKNOWN, "Other"))
+    }
+
+    @Test
     fun processLimitUsesGlobalBeforeDeveloperOverride() {
         assertEquals(ProcessLimit.UNRESTRICTED, processLimit(30, null, null))
         assertEquals(ProcessLimit.DEFAULT, processLimit(31, null, ""))

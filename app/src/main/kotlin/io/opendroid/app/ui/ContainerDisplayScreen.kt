@@ -52,7 +52,6 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import io.opendroid.app.ProcessLimit
 import io.opendroid.app.readProcessLimit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -209,11 +208,14 @@ internal fun ContainerDisplayScreen(
                         val message = state.errorMessage.orEmpty()
                         if (isEngineExit137(message)) {
                             val context = LocalContext.current
-                            val limit by produceState(ProcessLimit.UNKNOWN, context, message) {
-                                value = withContext(Dispatchers.IO) { context.readProcessLimit() }
+                            val hint by produceState<String?>(null, context, message, vm) {
+                                value = withContext(Dispatchers.IO) {
+                                    childProcessExitHint(
+                                        context.readProcessLimit(), Build.MANUFACTURER, vm.wireless.hasVerifiedLimit(),
+                                    )
+                                }
                             }
-                            val hint = childProcessExitHint(limit, Build.MANUFACTURER)
-                            Text(hint, style = MaterialTheme.typography.bodySmall, color = Color.White)
+                            hint?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = Color.White) }
                         }
                         Text(
                             text = message,

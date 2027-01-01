@@ -18,14 +18,83 @@ HARNESS = r"""
 #include <future>
 #include <mutex>
 #include <thread>
+#include <unordered_map>
 #include <vector>
+#include <cstdio>
 #include <unistd.h>
 #include <fcntl.h>
+#include "android_blob.h"
 #include "cereal/common/goldfish_vk_dispatch.h"
 using gfxstream::host::vk::VulkanDispatch;
 #include "selector.inc"
 #include "gpu.inc"
 #include "generation.inc"
+
+static void blobFdChecks() {
+    using gfxstream::host::vk::duplicateBlobFd;
+    const int page = getpagesize();
+    auto* data = std::tmpfile();
+    auto* aux = std::tmpfile();
+    assert(data && aux);
+    int payload = fileno(data), metadata = fileno(aux);
+    int ro = open("/dev/null", O_RDONLY);
+    assert(ro >= 0);
+    for (int size : {page, 4 * page}) {
+        assert(!ftruncate(payload, size));
+        assert(!ftruncate(metadata, size * 2));
+        assert(pwrite(payload, "X", 1, size - 1) == 1);
+        int candidates[] = {ro, metadata, payload};
+        for (int i = 0; i < 3; ++i) {
+            int out = duplicateBlobFd(candidates, 3, size - 1);
+            assert(out >= 0 && out != payload && fcntl(out, F_GETFD) == FD_CLOEXEC);
+            char value = 0;
+            assert(pread(out, &value, 1, size - 1) == 1 && value == 'X');
+            close(out);
+            std::rotate(candidates, candidates + 1, candidates + 3);
+        }
+        assert(!ftruncate(metadata, size));
+        assert(duplicateBlobFd(candidates, 3, size) == -1);
+        assert(duplicateBlobFd(candidates, 3, size + 1) == -1);
+        assert(duplicateBlobFd(&ro, 1, size) == -1);
+        assert(duplicateBlobFd(&payload, 1, SIZE_MAX) == -1);
+        assert(fcntl(payload, F_GETFD) >= 0 && fcntl(metadata, F_GETFD) >= 0);
+    }
+    fclose(data);
+    fclose(aux);
+    close(ro);
+}
+
+namespace handles {
+using BoxedHandle = uint64_t;
+using UnboxedHandle = uint64_t;
+using BoxedHandleTypeTag = int;
+struct BoxedHandleInfo { uint64_t underlying; };
+struct Store : std::unordered_map<uint64_t, BoxedHandleInfo> {
+    BoxedHandleInfo* get(uint64_t h) { return &at(h); }
+    void remove(uint64_t h) { erase(h); }
+};
+struct BoxedHandleManager {
+    Store mStore;
+    std::mutex mMutex;
+    std::unordered_map<UnboxedHandle, BoxedHandle> mReverseMap;
+    BoxedHandleInfo* get(uint64_t h) { return mStore.get(h); }
+    void update(BoxedHandle, const BoxedHandleInfo&, BoxedHandleTypeTag);
+    void remove(BoxedHandle);
+};
+#include "box.inc"
+static void check() {
+    for (bool update : {false, true}) {
+        BoxedHandleManager manager;
+        manager.mStore[1] = manager.mStore[2] = {42};
+        manager.mReverseMap[42] = 2;
+        if (update) manager.update(1, {43}, 0);
+        manager.remove(1);
+        assert(manager.mReverseMap.at(42) == 2);
+        manager.remove(2);
+        assert(manager.mReverseMap.empty());
+    }
+}
+}
 
 // Failed initialisation must return to the server without waiting for a
 // framebuffer that cannot be created. Use the production GetRenderer path.
@@ -150,6 +219,8 @@ int main() {
     startup::check();
     gpuSelectionChecks();
     lifetimeChecks();
+    blobFdChecks();
+    handles::check();
     for (auto api : {VK_API_VERSION_1_1, VK_API_VERSION_1_2, VK_API_VERSION_1_3, VK_API_VERSION_1_4}) {
         for (int mask = 0; mask < 32; ++mask) {
             const bool render = mask & 1, sync = mask & 2, feature = mask & 4;
@@ -175,6 +246,9 @@ int main() {
 def check(backend, work):
     vulkan = backend / "host/vulkan"
     decoder = (vulkan / "vk_decoder_global_state.cpp").read_text()
+    handles = (vulkan / "vulkan_boxed_handles.cpp").read_text()
+    (work / "box.inc").write_text(handles[handles.index("void BoxedHandleManager::update("):
+                                          handles.index("void BoxedHandleManager::removeDelayed(")])
     start = decoder.index("static void configureAndroidDispatch(")
     end = decoder.index("\n}", start) + 2
     (work / "selector.inc").write_text(decoder[start:end])
@@ -195,7 +269,7 @@ def check(backend, work):
     subprocess.run([os.environ.get("CXX", "c++"), "-std=c++17", "-pthread", "-I", vulkan, "-I",
                     backend / "third_party/vulkan/include", work / "test.cpp", "-o", exe], check=True)
     subprocess.run([exe], check=True, timeout=10)
-    print("Vulkan 1.1–1.4: renderer startup, GPU selection, 128 dispatch cases, fence generations and descriptor ownership passed")
+    print("Vulkan 1.1–1.4: startup, GPU selection, 128 dispatch cases, fences, BLOB fds and handle reuse passed")
 
 
 if __name__ == "__main__":
