@@ -29,6 +29,7 @@ def prepare_source(cache, work):
     subprocess.run(["tar", "-xzf", src, "--strip-components=1"], cwd=backend, check=True)
     for patch in sorted(PATCHES.glob("[0-9]*.patch")):
         subprocess.run(["patch", "-p1", "-i", patch], cwd=backend, check=True)
+    shutil.copyfile(PATCHES.parents[2] / "gpu/asg_progress.h", backend / "host/asg_progress.h")
     return backend
 
 

@@ -183,6 +183,7 @@ run {
             include("src/**", "Cargo.toml", "Cargo.lock", "build.rs")
         })
         inputs.dir(wayondroidSubmoduleDir.resolve("deps/gfxstream-patches/gfxstream"))
+        inputs.file(wayondroidSubmoduleDir.resolve("gpu/asg_progress.h"))
         inputs.property("ndkVersion", android.ndkVersion)
         outputs.dir(output)
         doFirst {
@@ -198,6 +199,7 @@ run {
             cache.resolve("gfxstream.tgz"), cache.resolve("mesa-25.3.6.tar.xz"),
             cache.resolve("libdrm-2.4.123.tar.xz"))
         inputs.dir(wayondroidSubmoduleDir.resolve("deps/mesa-patches"))
+        inputs.file(wayondroidSubmoduleDir.resolve("gpu/asg_progress.h"))
         inputs.property("ndkVersion", android.ndkVersion)
         outputs.dir(guestOutput)
         doFirst {
