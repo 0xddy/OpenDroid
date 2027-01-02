@@ -47,6 +47,7 @@ include(
     ":bridge:camera",
     ":bridge:audio",
     ":bridge:android",
-    // Standalone verification probe APK
+    // Standalone verification probe APK and 3D graphics benchmark APK
     ":samples:probe",
+    ":samples:bench3d",
 )

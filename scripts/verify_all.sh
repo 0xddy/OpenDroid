@@ -22,6 +22,7 @@ python3 -B scripts/test_prepare_bundled_addons.py -b
 python3 -B scripts/bench/test_benchmark_async_engine.py -b
 python3 -B scripts/bench/test_benchmark_pacing.py -b
 python3 -B scripts/bench/test_benchmark_game.py -b
+python3 -B scripts/bench/test_benchmark_3d.py -b
 ANDROID_HOME="$SDK_DIR" python3 -B tools/rom-builder/test_package.py -b
 ./gradlew \
   :engine:api:test \
@@ -36,10 +37,11 @@ ANDROID_HOME="$SDK_DIR" python3 -B tools/rom-builder/test_package.py -b
   :bridge:camera:test \
   :bridge:audio:test \
   :bridge:android:testDebugUnitTest \
+  :samples:bench3d:testDebugUnitTest \
   :app:testDebugUnitTest
 
-echo "=== [3/5] Building standalone OpenDroid & Probe debug APKs ==="
-./gradlew :app:assembleDebug :samples:probe:assembleDebug
+echo "=== [3/5] Building standalone OpenDroid, Probe & Bench3D debug APKs ==="
+./gradlew :app:assembleDebug :samples:probe:assembleDebug :samples:bench3d:assembleDebug
 
 echo "=== [4/5] Verifying APK packaging, 16 KB ELF alignment, Manifest isolation and guest binaries ==="
 find_debug_apk() {
@@ -60,11 +62,13 @@ find_debug_apk() {
 
 APP_APK="$(find_debug_apk app app-debug.apk)"
 PROBE_APK="$(find_debug_apk samples/probe probe-debug.apk)"
+BENCH3D_APK="$(find_debug_apk samples/bench3d bench3d-debug.apk)"
 PROBE_LISTING="$(unzip -Z1 "$PROBE_APK")"
 if grep -Eq '^lib/|[.]so$' <<< "$PROBE_LISTING"; then
   echo "ERROR: Probe gained native libraries. Verify ELF and APK alignment before opting out of page size compatibility." >&2
   exit 1
 fi
+python3 scripts/verify_elf_alignment.py "$BENCH3D_APK" --ndk-dir "$SDK_DIR/ndk/27.3.13750724"
 
 REQUIRED_LIBS=(
   "lib/arm64-v8a/libconscrypt_jni.so"
