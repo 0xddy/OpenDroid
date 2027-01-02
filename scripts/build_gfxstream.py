@@ -55,7 +55,7 @@ def build_kumquat(cache, tools, out, work):
     if (local / "cargo/bin/cargo").exists():
         env.update(CARGO_HOME=str(local / "cargo"), RUSTUP_HOME=str(local / "rustup"))
         env["PATH"] = str(local / "cargo/bin") + os.pathsep + env["PATH"]
-    cc = str(tools / "aarch64-linux-android28-clang")
+    cc = str(tools / "aarch64-linux-android29-clang")
     env.update(GFXSTREAM_PATH=str(out), CARGO_TARGET_DIR=str(work / "target"),
                CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=cc, CC_aarch64_linux_android=cc,
                CXX_aarch64_linux_android=cc + "++", AR_aarch64_linux_android=str(tools / "llvm-ar"),
@@ -82,12 +82,12 @@ def build(cache, ndk, out, work):
     shutil.copyfile(backend / "third_party/android/include/cutils/native_handle.h", include / "native_handle.h")
     cross = work / "cross.txt"
     cross.write_text(f"""[binaries]
-c = ['{tools}/aarch64-linux-android28-clang', '-I{include.parent}']
-cpp = ['{tools}/aarch64-linux-android28-clang++', '-I{include.parent}']
+c = ['{tools}/aarch64-linux-android29-clang', '-I{include.parent}']
+cpp = ['{tools}/aarch64-linux-android29-clang++', '-I{include.parent}']
 ar = '{tools}/llvm-ar'
 strip = '{tools}/llvm-strip'
 [built-in options]
-cpp_link_args = ['-Wl,-rpath,$ORIGIN','-Wl,-z,max-page-size=16384']
+cpp_link_args = ['-Wl,-rpath,$ORIGIN','-Wl,-z,max-page-size=16384','-Wl,-Bsymbolic-functions']
 [host_machine]
 system = 'android'
 cpu_family = 'aarch64'
