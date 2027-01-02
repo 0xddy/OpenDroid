@@ -5,7 +5,7 @@
 - **上游基线仓库**: `https://github.com/yoro1836/wayondroid`
 - **上游基线提交**: `99f64b19a62500f03ee3b82175fe06ebcf54299c`
 - **子模块路径**: `third_party/wayondroid/`
-- **当前锁定 Fork 提交**: `73957163235238dd62107c36a3ce1cf03b81a865`（`perf/async-engine`）
+- **当前锁定 Fork 提交**: `6c191fb71c2a7848c15b45d3e2efd3a5d1ea86f1`（`perf/async-engine`）
 
 | 补丁编号 | 涉及文件 | 目的 | Fork 提交号 | 对应上游基线 | 上游 PR | 移除条件 |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -48,6 +48,8 @@
 | P38 | `tawcroot` `--owners` 共享内存 PID 标记 futex 写锁与乐观 `O_CREAT|O_EXCL` | 利用 `tawcroot_owners_header` 原有预留零字段（保持 64 B 磁盘格式 100% 向后兼容）实现无竞争零系统调用的跨进程共享 futex 锁（复用 `MADV_WIPEONFORK` 缓存宿主机 PID，5 ms 超时经 `kill(holder,0)==ESRCH` 自动接管防 `SIGKILL` 死锁，并在 `tawcroot_owners_setup` 启动清零），彻底消除非 root Android 应用每次建/删文件的 `openat+flock+close`；同时在 `handle_openat` 对 `O_CREAT` 乐观尝试 `O_CREAT|O_EXCL`（`EEXIST` 回退），省去一次前置 `fstatat` 并消除 TOCTOU | `1fd8a56` | `99f64b1` | 待提 | 上游为 `--owners` 引入无文件锁并发写与跨内核回归后移除 |
 | P39 | `tawcroot` `pathcache` 扩展覆盖非虚拟 bind mount（含 `/data`）与空 `linkstore` 快跳 | 将 `pathcache` 扩展至所有非 `/proc`/`/sys`/`/dev` 且非单文件的目录 bind mount，以规范化宿主机路径（`b->src + "/" + sub_suffix`）做统一哈希与祖先 stamp 校验，使 `/data/data` 与 `/data/user/0` 共享缓存键并跨视角精确失效；同时在 `linkobjs` 共享头 `objcache` 预留位中向后兼容地维护 `count_valid`/`nonempty` 标志，`link/` 为空时在 `handle_unlinkat` 与 `fd_object_nlink` 免去无用 `readlinkat` 探测 | `ce8eaa9` | `99f64b1` | 待提 | 上游在 `pathcache` 支持 bind 路径缓存与空 `link/` 快跳后移除 |
 | P40 | `tawcroot` AArch64 `fastpath` 扩展至 `unlinkat` 及无阻塞 FS 变更系统调用 | 将不依赖 `ucontext_t` 且不阻塞的 `unlinkat`、`mkdirat`、`renameat2`、`fchmodat`、`fchownat`、`utimensat`、`symlinkat`、`getpid`、`getppid` 加入 `fastpath.c:eligible()`，消除高频删除/重命名操作的内核 `SIGSYS` + `rt_sigreturn` 往返（保持原有 4 KB/16 KB 页大小自适应与 `TAWCROOT_FASTPATH=1` 信号屏蔽安全不变） | `7395716` | `99f64b1` | 待提 | 上游扩展 `fastpath.c` 白名单后移除 |
+| P41 | `tawcroot` AArch64 `ioctl` fastpath 与 passthrough 守护及信号掩码捕获 | 将 `TAWC_SYS_ioctl` 纳入 `fastpath.c:eligible()`，在 `tawcroot_fast_entry` 入口增加与 `LEAF_IOCTL`/`handle_ioctl` 对齐的 `fast_ioctl_is_passthrough()` 使非模拟高频 `ioctl`（`SYNC_IOC_*`、`DMA_BUF_IOCTL_SYNC`、ashmem、DRM/GPU、`TIOCGWINSZ`、`FIONREAD` 等）跳过信号屏蔽与分发直通 `TAWC_RAW`；对模拟 `ioctl`（Binder 等）强制经 `rt_sigprocmask` 捕获并透传 `saved_sigmask` 至 `binder.c:round_trip()`，确保 `signalfd4` + `BW_CANCEL` 与 ART `SIGUSR1` GC 挂起语义完全一致 | `f6edc29` | `99f64b1` | 待提 | 上游为 Binder `ioctl` 提供等效 fastpath 与信号掩码透传后移除 |
+| P42 | `binder`/`binderd` 共享内存 MPSC 请求环与每线程 futex doorbell | 在现有每线程 2.25 MiB 共享暂存 memfd 尾部 64 B 缓存行预留 `struct bw_doorbell`，并在 `binderd` 侧创建 16 KiB（4 KB/16 KB 页对齐）全局无锁单 64-bit CAS 共享 MPSC 请求环（`struct bw_ring`，1024 槽位）+ 唤醒 `eventfd`，随 `BW_HELLO` 应答经 `SCM_RIGHTS` 下发（向后兼容旧 `binderd`）；`BW_NEW_THREAD` 零额外握手回写 `(slot_id, gen)`；零 fd 请求与回复全程走共享内存 + 自适应短自旋（`binderd` 35 µs / 客体按非阻塞、同步 RPC、空闲 looper 分别 30/45/4 µs）+ Dekker `SEQ_CST` 唤醒（空闲 `do_epoll_wait` 0% CPU），阻塞等待经原子 `CAS(PENDING→SLEEP_SOCK)` 无缝切回 `ppoll(sock, sigfd)`（支持 `BW_CANCEL` 与 `SCM_RIGHTS` 回复 fd）并内置 5 ms 死槽 CAS 回收防 `SIGKILL` 阻塞 | `6c191fb` | `99f64b1` | 待提 | 上游在 `binder`/`binderd` 引入等效共享内存传输并通过并发、fd 传递与 `SIGKILL` 回归后移除 |
 
 ## 引擎开发与发布
 
