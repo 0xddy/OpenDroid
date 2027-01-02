@@ -8,7 +8,7 @@ fi
 serial="$1"
 mkdir -p "$2"
 out="$(cd "$2" && pwd)"
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 wayondroid=third_party/wayondroid
 cache="${OPENDROID_ADDONS_CACHE:-$HOME/AndroidDev/addons-cache}/gpu"
 ndk="${ANDROID_NDK_HOME:-${ANDROID_HOME:?Set ANDROID_HOME or ANDROID_NDK_HOME}/ndk/27.3.13750724}"
@@ -40,13 +40,13 @@ PY
 mesa="$work/mesa/src/gfxstream/aemu"
 mkdir "$work/fixed"
 git -C "$wayondroid" show 40be2a8e2f8d80ac93f75e3843abdde26f3c5050:gpu/asg_progress.h >"$work/fixed/asg_progress.h"
-"${cxx[@]}" -I"$wayondroid/gpu" scripts/test_asg_completion.cpp -o "$work/completion"
+"${cxx[@]}" -I"$wayondroid/gpu" scripts/native_tests/test_asg_completion.cpp -o "$work/completion"
 for policy in fixed notified; do
     headers="$work/fixed"
     if [[ "$policy" == notified ]]; then headers="$wayondroid/gpu"; fi
-    "${cxx[@]}" -I"$headers" -I"$mesa/include" scripts/test_asg_progress.cpp "$mesa/ring_buffer.cpp" -o "$work/$policy-sweep"
+    "${cxx[@]}" -I"$headers" -I"$mesa/include" scripts/native_tests/test_asg_progress.cpp "$mesa/ring_buffer.cpp" -o "$work/$policy-sweep"
 done
-"${cxx[@]}" -I"$mesa/include" scripts/benchmark_asg_cursor.cpp "$mesa/ring_buffer.cpp" -o "$work/cursor"
+"${cxx[@]}" -I"$mesa/include" scripts/bench/benchmark_asg_cursor.cpp "$mesa/ring_buffer.cpp" -o "$work/cursor"
 "$tools/llvm-objdump" -d --no-show-raw-insn "$work/cursor" |
     sed -n '/<cursor_cpp>:/,/^$/p; /<cursor_asm>:/,/^$/p' >"$out/cursor-asm.txt"
 remote="$("${device[@]}" shell -T 'mktemp -d /data/local/tmp/od-asg-XXXXXXXX')"

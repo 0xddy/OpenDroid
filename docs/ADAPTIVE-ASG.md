@@ -107,10 +107,10 @@ P21 让等待者在没有进展时挂起，由生产者或退出路径唤醒。�
 
 [起点对齐](asg-first-draw-sched.csv)和[终点对齐](asg-first-draw-late.csv)分别用线程改名时刻和退出时刻确定探针运行区间。两种窗口最大偏移分别为 760 和 1108 μs。改用终点对齐后，Kumquat 唤醒次数中位数为 46.5 和 6.5。每一行独立计算中位数。调度事件可以确认唤醒来源，无法直接区分 Vulkan 驱动、命令解码和跨进程传输各自消耗的时间。
 
-[分析脚本](../scripts/analyze_probe_sched.py)读取筛选后的 atrace 文本和同一组客体日志。只保留 logcat -v monotonic 中每次测试的 GraphicsTiming 和 GraphicsProbe 12/12 两行。指定当次进程号运行，另加 --late 可改用终点对齐。
+[分析脚本](../scripts/bench/analyze_probe_sched.py)读取筛选后的 atrace 文本和同一组客体日志。只保留 logcat -v monotonic 中每次测试的 GraphicsTiming 和 GraphicsProbe 12/12 两行。指定当次进程号运行，另加 --late 可改用终点对齐。
 
 ```bash
-python3 -B scripts/analyze_probe_sched.py draw.trace draw.timing --android 13 --kumquat-pid "$PID"
+python3 -B scripts/bench/analyze_probe_sched.py draw.trace draw.timing --android 13 --kumquat-pid "$PID"
 ```
 
 ### Vulkan 编码调用
@@ -134,7 +134,7 @@ python3 -B scripts/analyze_probe_sched.py draw.trace draw.timing --android 13 --
 
 ## 不自旋时，提交方式的影响
 
-[同一台手机、相同 Mesa 共享环的独立实验](../scripts/test_asg_progress.cpp)让两个进程交换 8192 对独立的 32 位请求和结果，逐个检查返回值和顺序。改变的是允许同时在途的请求数。不等待凑齐一批，也没有在消费线程中插入人为延迟。每轮对三组轮换执行顺序，每组保留 12 个样本。[原始记录](asg-inflight-samples.csv)
+[同一台手机、相同 Mesa 共享环的独立实验](../scripts/native_tests/test_asg_progress.cpp)让两个进程交换 8192 对独立的 32 位请求和结果，逐个检查返回值和顺序。改变的是允许同时在途的请求数。不等待凑齐一批，也没有在消费线程中插入人为延迟。每轮对三组轮换执行顺序，每组保留 12 个样本。[原始记录](asg-inflight-samples.csv)
 
 | P21 允许在途的请求数 | 整轮耗时 P50 | 发起并接收回复的线程 CPU 时间 P50 |
 | ---: | ---: | ---: |
@@ -156,7 +156,7 @@ python3 -B scripts/analyze_probe_sched.py draw.trace draw.timing --android 13 --
 
 ## ARM64 汇编对照
 
-[独立测试](../scripts/benchmark_asg_cursor.cpp)测普通 ASG 环，读写位置都已在缓存里。在相同的原子读取语义、相同调用边界下，对比 Mesa 通用函数、去掉可选 view 分支的 C++ 和手写 ARM64。先校验跨环尾和 32 位回绕，再预热 6 轮，实际 24 轮，每种实现每轮 1048576 次。三种实现的六种执行顺序各出现四次。记录的是单次平均 CPU 时间的中位数，包含调用和循环开销。
+[独立测试](../scripts/bench/benchmark_asg_cursor.cpp)测普通 ASG 环，读写位置都已在缓存里。在相同的原子读取语义、相同调用边界下，对比 Mesa 通用函数、去掉可选 view 分支的 C++ 和手写 ARM64。先校验跨环尾和 32 位回绕，再预热 6 轮，实际 24 轮，每种实现每轮 1048576 次。三种实现的六种执行顺序各出现四次。记录的是单次平均 CPU 时间的中位数，包含调用和循环开销。
 
 | 方式 | [第一次](asg-cursor-samples.csv) | [独立复测](asg-cursor-repeat.csv) |
 | --- | ---: | ---: |
@@ -173,7 +173,7 @@ python3 -B scripts/analyze_probe_sched.py draw.trace draw.timing --android 13 --
 - 基准自旋预算为输入 48 μs、传输 80 μs。一次休眠返回用时不足 500 μs 时提高到两倍，连续命中 8 次后回到基准。调用前已经收到唤醒导致的 EAGAIN 也测量耗时，EINTR 不计入。
 - 每两次连续长等待降一档，最低为 3 和 5 μs。一次命中即可清除缩减。每 32 次检查读取一次时钟，最多 16384 次检查，加倍时最多 32768 次。空闲输入继续按信号唤醒，传输中的 50 ms 保护超时不变。
 
-在同一台手机的两个进程间以同一版 Mesa 环运行[独立程序](../scripts/test_asg_progress.cpp)。两份程序只有等待头文件不同，每轮交换先后顺序，共 12 轮。每轮先测 8192 次立即回包，再测 200 次每 25 次交替的延迟和立即回包，最后测 200 次延迟回包。延迟为 usleep(1000)。[原始记录](asg-wait-samples.csv)中的 progress 指最后一组。表内均为中位数。
+在同一台手机的两个进程间以同一版 Mesa 环运行[独立程序](../scripts/native_tests/test_asg_progress.cpp)。两份程序只有等待头文件不同，每轮交换先后顺序，共 12 轮。每轮先测 8192 次立即回包，再测 200 次每 25 次交替的延迟和立即回包，最后测 200 次延迟回包。延迟为 usleep(1000)。[原始记录](asg-wait-samples.csv)中的 progress 指最后一组。表内均为中位数。
 
 | 模式 | 固定等待耗时 | 按休眠时长调整耗时 | 固定接收线程 CPU | 按休眠时长调整的接收线程 CPU |
 | --- | ---: | ---: | ---: | ---: |
@@ -194,19 +194,19 @@ python3 -B scripts/analyze_probe_sched.py draw.trace draw.timing --android 13 --
 使用[构建文档](../README.md#初始化与构建)中的 SDK、NDK、Mesa 和 Gfxstream 输入。确认设备为 ARM64，图形测试前将同一份计时版 Probe 安装进各客体，检查宿主和客体均在前台。触摸坐标取决于布局。下列独立测试使用 adb 临时目录，完成后清理。建议在设备空闲时运行。
 
 ```bash
-python3 -B scripts/test_benchmark_async_engine.py
-bash scripts/benchmark_asg_android.sh "$SERIAL" "$OUT"
+python3 -B scripts/bench/test_benchmark_async_engine.py
+bash scripts/bench/benchmark_asg_android.sh "$SERIAL" "$OUT"
 bash scripts/verify_all.sh
 python3 -B scripts/verify_bundled_roms.py "$APK" && adb -s "$SERIAL" install -r "$APK"
 # 启动相同实例并打开计时版 Probe 后
 for n in 1 24; do
-  python3 -B scripts/benchmark_async_engine.py --serial "$SERIAL" --instance "$INSTANCE" \
+  python3 -B scripts/bench/benchmark_async_engine.py --serial "$SERIAL" --instance "$INSTANCE" \
     --probe-tap 540 1004 --graphics-only --require-timing --pairs "$n" --output "$OUT/$TAG-$n.json"
 done
 ```
 
 测量脚本只接受本次时间戳后的 Gfxstream 12/12 成功记录。分段计时按进程和线程匹配，校验各段总和及首次绘制、读回的子集关系。保留原 Probe 不输出计时数据时的普通测试用法。
 
-脚本还会在手机临时目录中独立运行 [ASG 通知测试](../scripts/test_asg_completion.cpp)。它用管道确定 6 个跨进程等待者均已登记，再模拟传输错误，要求全部退出。另覆盖登记后、系统调用前到达的通知，确保只复查一次。主程序验证 8192 次交接、无新输入时退出和两个方向各 32768 个值的环绕与反压。历史版本数据对应当时的测试代码。P20 与 P21 采用不同的测试驱动，不应直接配对。生产库没有引入手写汇编或测试用的延迟。
+脚本还会在手机临时目录中独立运行 [ASG 通知测试](../scripts/native_tests/test_asg_completion.cpp)。它用管道确定 6 个跨进程等待者均已登记，再模拟传输错误，要求全部退出。另覆盖登记后、系统调用前到达的通知，确保只复查一次。主程序验证 8192 次交接、无新输入时退出和两个方向各 32768 个值的环绕与反压。历史版本数据对应当时的测试代码。P20 与 P21 采用不同的测试驱动，不应直接配对。生产库没有引入手写汇编或测试用的延迟。
 
 运行 `bash scripts/verify_all.sh` 还会验证 13 个模块共 131 项单测、Probe 计时解析、Vulkan 命令序号跨越 32 位边界、缺序等待、退出取消、栅栏重置、提交和绑定两种先后顺序、缓存完成结果和销毁时的在途操作。两份镜像分别为 API 33、4 KB、742980761 字节及 API 36、4/16 KB、921549124 字节。34 个 ELF 满足 16 KB 加载段对齐，本次只使用一台物理 4 KB 页设备。

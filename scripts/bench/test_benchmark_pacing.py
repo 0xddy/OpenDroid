@@ -41,7 +41,7 @@ class PaceTest(unittest.TestCase):
     def test_measured_presentations(self):
         # Replay real host, shared-memory and GPU-handle traces through the
         # same windowing logic. The export rounds nanoseconds to microseconds.
-        path = Path(__file__).resolve().parents[1] / "docs" / "frame-pacing-samples.csv"
+        path = Path(__file__).resolve().parents[2] / "docs" / "frame-pacing-samples.csv"
         layers = set()
         with path.open(newline="") as samples:
             for r in csv.DictReader(samples):

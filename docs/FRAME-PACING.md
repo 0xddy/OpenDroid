@@ -56,7 +56,7 @@ Waydroid 合成器根据 gralloc 名称选择协议。名称为 default 时用�
 
 - 列表由 Android Canvas 绘制，逻辑尺寸 720×1600，每帧位移 23 个逻辑像素。宿主实际窗口像素更多。这组用于观察操作体验，不能当成严格相同分辨率的填充测试。
 - 3D 使用相同的 720×1600 EGL 窗口，每帧 96 个运动球体、147456 个三角形，开启深度测试、逐像素光照和高光。批量场景每帧发一次实例化绘制，多次提交场景发 96 次。模拟的是 GLES 3 图形负载，未覆盖具体游戏、复杂纹理、物理、网络、长时间发热或原生 Vulkan 游戏。
-- [采样脚本](../scripts/benchmark_pacing.py)在手机上注入触摸，等待本轮的完成日志，读取宿主 SurfaceFlinger 对应图层的实际呈现时间，排除重复、未完成和历史记录。保留从第 9 次绘制开始到倒数第 5 次绘制开始的窗口。共记录 140 轮和 12905 个实际呈现间隔，包括下表中的诊断组。帧率为窗口内间隔数除以该组时间跨度。绘制 FPS 根据应用回调时间计算，可见 FPS 根据实际呈现计算。帧间隔 P95 每轮取第 95 百分位。表中时间、CPU 和 FPS 为五轮中位数，长帧按各轮合并计数。
+- [采样脚本](../scripts/bench/benchmark_pacing.py)在手机上注入触摸，等待本轮的完成日志，读取宿主 SurfaceFlinger 对应图层的实际呈现时间，排除重复、未完成和历史记录。保留从第 9 次绘制开始到倒数第 5 次绘制开始的窗口。共记录 140 轮和 12905 个实际呈现间隔，包括下表中的诊断组。帧率为窗口内间隔数除以该组时间跨度。绘制 FPS 根据应用回调时间计算，可见 FPS 根据实际呈现计算。帧间隔 P95 每轮取第 95 百分位。表中时间、CPU 和 FPS 为五轮中位数，长帧按各轮合并计数。
 - 首次变化从测试应用收到触摸到宿主图层的首次呈现，受同时发生的界面更新影响，包含合成和队列延迟。没有覆盖触摸硬件、宿主到客体的输入传递或屏幕像素响应。
 - CPU 使用触摸前至完成日志之后，同 UID 存活进程的 /proc 计数差，单位是 CPU 毫秒，可跨多核累计。宿主原生组只含 Probe，虚拟机组包含宿主 OpenDroid、客体进程及转发服务。两组都排除独立的宿主系统服务和 GPU，不能据此推算整机功耗。首尾新增或退出进程未计入。多版本顺序测试，未控制调频，幅度小的变化可能来自运行波动。
 
@@ -118,7 +118,7 @@ Waydroid 合成器根据 gralloc 名称选择协议。名称为 default 时用�
 
 P23 的 Android 16 传感器服务在这个窗口内的 CPU 计数增量为零，计数精度为 10 ms。前台静止时仍有开销，SurfaceFlinger 和合成服务合计占一个核心约 16%。P22 的第二个窗口处于另一次 HWUI 试验之后，不能用来精确计算单项改动的收益。
 
-在临时 Android 16 实例里打开运动共享后，传感器从监听发布文件切换到连接状态。关闭后回到监听状态，读取次数不再增加。两版系统启动时 BatteryService 均记录 0 ms 收到更新。未在真机模拟定位授权和满队列。另用 [C++ 测试](../scripts/test_worker_wake.cpp)验证唤醒时序。
+在临时 Android 16 实例里打开运动共享后，传感器从监听发布文件切换到连接状态。关闭后回到监听状态，读取次数不再增加。两版系统启动时 BatteryService 均记录 0 ms 收到更新。未在真机模拟定位授权和满队列。另用 [C++ 测试](../scripts/native_tests/test_worker_wake.cpp)验证唤醒时序。
 
 ## 独立像素校验
 
@@ -152,12 +152,12 @@ Android 13 临时实例在多个版本启动时均出现过设备内部问题提
 3. 确认每个客体的 3D 应用日志含 GFXStream 以及对应的物理 GPU 型号，另做 Probe 离屏绘制和 12/12 像素校验。检查共享帧头中的 GPU 资源号和已显示序号。只看 EGL 或应用绘制速率无法确认实际送显。
 
 ```bash
-python3 -B scripts/test_benchmark_pacing.py
-python3 -B scripts/benchmark_pacing.py --serial "$SERIAL" --output "$OUT/host.json"
+python3 -B scripts/bench/test_benchmark_pacing.py
+python3 -B scripts/bench/benchmark_pacing.py --serial "$SERIAL" --output "$OUT/host.json"
 # 前台启动指定实例后
-python3 -B scripts/benchmark_pacing.py --serial "$SERIAL" --instance "$INSTANCE" --output "$OUT/guest.json"
+python3 -B scripts/bench/benchmark_pacing.py --serial "$SERIAL" --instance "$INSTANCE" --output "$OUT/guest.json"
 # 在静止期的首尾各取一次，使用不同的输出文件
-python3 -B scripts/benchmark_pacing.py --serial "$SERIAL" --instance "$INSTANCE" --snapshot --output "$OUT/$POINT.json"
+python3 -B scripts/bench/benchmark_pacing.py --serial "$SERIAL" --instance "$INSTANCE" --snapshot --output "$OUT/$POINT.json"
 ```
 
-test_benchmark_pacing.py 也会回放逐轮样本里的微秒时间戳，复核窗口、帧率和长帧计数。静止期用相同 PID 和进程启动计数匹配进程，求每个进程的用户态和内核态 CPU 时钟增量之和，再除以 CLK_TCK 和采样区间。帧头第 10 个 32 位字段为累计帧数，确认静止期没有重绘。可在 Linux 或 Android NDK 环境下单独编译 [test_worker_wake.cpp](../scripts/test_worker_wake.cpp)，头文件目录为 guest/common 和 third_party/wayondroid/app/src/main/cpp/utils。
+test_benchmark_pacing.py 也会回放逐轮样本里的微秒时间戳，复核窗口、帧率和长帧计数。静止期用相同 PID 和进程启动计数匹配进程，求每个进程的用户态和内核态 CPU 时钟增量之和，再除以 CLK_TCK 和采样区间。帧头第 10 个 32 位字段为累计帧数，确认静止期没有重绘。可在 Linux 或 Android NDK 环境下单独编译 [test_worker_wake.cpp](../scripts/native_tests/test_worker_wake.cpp)，头文件目录为 guest/common 和 third_party/wayondroid/app/src/main/cpp/utils。

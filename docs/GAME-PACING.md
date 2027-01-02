@@ -179,8 +179,8 @@ P28 在 Android 13 跑满 600 秒，游戏进程的同步文件维持在 30～32
 ### 正确性检查
 
 - 运行 `bash scripts/verify_all.sh`，确认宿主包内两份纯净 VROM、离线资源、GPU 库、桥接库和页面对齐。安装前针对实际文件另执行 `python3 -B scripts/verify_bundled_roms.py "$APK"`，安装后核对手机上 base.apk 的 SHA-256。驱动与带符号构建的去符号副本逐字节比较一致。
-- [描述符单元测试](../scripts/test_kumquat_sync.cpp)覆盖空队列立即返回、重复查询、复制、无效及已关闭描述符。在手机上用 eventfd 校验原始计数未被消耗。[Binder 描述符测试](../third_party/wayondroid/tawcroot/tests/unit/test_binder_fda.c)验证命令截断、跨线程释放、同地址新旧交付、独立 fd、复制和清理，真机跑完 10 万轮。
-- [Vulkan 验证程序](../scripts/test_android_sync_fd.cpp)在同一二进制信号量上连续提交并导出 32 次。每轮核对内核 SYNC_IOC_FILE_INFO 和信号状态。P26 两版系统都在第一次查询返回 ENOTTY，说明当时拿到的描述符不是 Linux 同步文件。该程序测的是描述符类型、所有权和复用，空提交不覆盖所有 GPU 负载。对已触发特殊值的处理还需能产生该值的设备验证。
+- [描述符单元测试](../scripts/native_tests/test_kumquat_sync.cpp)覆盖空队列立即返回、重复查询、复制、无效及已关闭描述符。在手机上用 eventfd 校验原始计数未被消耗。[Binder 描述符测试](../third_party/wayondroid/tawcroot/tests/unit/test_binder_fda.c)验证命令截断、跨线程释放、同地址新旧交付、独立 fd、复制和清理，真机跑完 10 万轮。
+- [Vulkan 验证程序](../scripts/native_tests/test_android_sync_fd.cpp)在同一二进制信号量上连续提交并导出 32 次。每轮核对内核 SYNC_IOC_FILE_INFO 和信号状态。P26 两版系统都在第一次查询返回 ENOTTY，说明当时拿到的描述符不是 Linux 同步文件。该程序测的是描述符类型、所有权和复用，空提交不覆盖所有 GPU 负载。对已触发特殊值的处理还需能产生该值的设备验证。
 
 测试使用 NDK 27.3 的 `aarch64-linux-android28-clang++`、`-std=c++17 -static-libstdc++` 和 `-lvulkan`。在测试用客体内运行验证程序时，向独立命令行进程传入与系统图形服务相同的 Kumquat 环境。下例在客体内执行。
 
@@ -234,14 +234,14 @@ Android 16 的两个轻量场景都有改善。Android 13 在多次提交时的 
 <commandline value="--profile-time=850 --track=lighthouse --aiNP=tux,gnu,kiki,puffy,hexley,konqi --difficulty=2" />
 ```
 
-在测试机开始比赛后，分别运行以下[采集脚本](../scripts/benchmark_game.py)。已有的输出文件不会被覆盖。宿主使用游戏的 BLAST 图层，客体使用 `wayondroid-gpu`。脚本只适配能返回对应图层和传感器格式的设备。
+在测试机开始比赛后，分别运行以下[采集脚本](../scripts/bench/benchmark_game.py)。已有的输出文件不会被覆盖。宿主使用游戏的 BLAST 图层，客体使用 `wayondroid-gpu`。脚本只适配能返回对应图层和传感器格式的设备。
 
 ```sh
-python3 -B scripts/benchmark_game.py --serial "$SERIAL" --seconds 600 --output host.jsonl
-python3 -B scripts/benchmark_game.py --serial "$SERIAL" --guest --seconds 600 --output game13.jsonl
-python3 -B scripts/benchmark_game.py --serial "$SERIAL" --guest --seconds 600 --output game16.jsonl
-python3 -B scripts/summarize_game.py host.jsonl game13.jsonl game16.jsonl
-python3 -B scripts/summarize_game.py --samples host.jsonl game13.jsonl game16.jsonl > samples.csv
+python3 -B scripts/bench/benchmark_game.py --serial "$SERIAL" --seconds 600 --output host.jsonl
+python3 -B scripts/bench/benchmark_game.py --serial "$SERIAL" --guest --seconds 600 --output game13.jsonl
+python3 -B scripts/bench/benchmark_game.py --serial "$SERIAL" --guest --seconds 600 --output game16.jsonl
+python3 -B scripts/bench/summarize_game.py host.jsonl game13.jsonl game16.jsonl
+python3 -B scripts/bench/summarize_game.py --samples host.jsonl game13.jsonl game16.jsonl > samples.csv
 ```
 
 ### 读数口径
@@ -256,8 +256,8 @@ python3 -B scripts/summarize_game.py --samples host.jsonl game13.jsonl game16.js
 使用 [Perfetto](https://perfetto.dev/docs/analysis/trace-processor-python) 的调度记录与驱动标记。每次单独取约 11 秒。查任务列表和 /proc 的 schedstat 核对最活跃的 SDLThread、客体 RenderEngine 及同 UID 的 Kumquat 工作线程。部分设备的 trace 无进程名，查询保留 TID 以便现场核验。以下命令以独立的诊断窗口为例。
 
 ```sh
-adb -s "$SERIAL" shell -T perfetto --txt -c - -o - < scripts/game_profile.pbtxt > game.pftrace
-trace_processor query --format csv -f scripts/game_waits.sql game.pftrace
+adb -s "$SERIAL" shell -T perfetto --txt -c - -o - < scripts/bench/game_profile.pbtxt > game.pftrace
+trace_processor query --format csv -f scripts/bench/game_waits.sql game.pftrace
 adb -s "$SERIAL" shell simpleperf record --app io.opendroid.app -e cpu-clock:u \
   --call-graph fp --trace-offcpu -f 200 -t "$SDL_TID,$RE_TID" --duration 8 \
   --no-inherit -o /data/local/tmp/odgame.perf
@@ -266,7 +266,7 @@ adb -s "$SERIAL" shell simpleperf report -i /data/local/tmp/odgame.perf \
 adb -s "$SERIAL" shell rm /data/local/tmp/odgame.perf
 ```
 
-[查询](../scripts/game_waits.sql)选取游戏主线程或合成线程从可中断休眠 S 进入可运行 R 的完整相邻切片，按唤醒者归类。只保留记录到 QueueSubmit 的工作线程。blocked_ms 是唤醒前的挂起时间，runnable_ms 是唤醒后进入 CPU 之前的排队时间。若挂起期间包含来自同一唤醒者的完整 QueueSubmit，则另外统计最后一次提交结束到唤醒的时间。5 ms 仅用于划分样本，未作为运行时参数。睡眠可能有其他依赖，不能从相邻事件推断每次都由特定 Vulkan 接口引起。
+[查询](../scripts/bench/game_waits.sql)选取游戏主线程或合成线程从可中断休眠 S 进入可运行 R 的完整相邻切片，按唤醒者归类。只保留记录到 QueueSubmit 的工作线程。blocked_ms 是唤醒前的挂起时间，runnable_ms 是唤醒后进入 CPU 之前的排队时间。若挂起期间包含来自同一唤醒者的完整 QueueSubmit，则另外统计最后一次提交结束到唤醒的时间。5 ms 仅用于划分样本，未作为运行时参数。睡眠可能有其他依赖，不能从相邻事件推断每次都由特定 Vulkan 接口引起。
 
 ### 对结果的限制
 

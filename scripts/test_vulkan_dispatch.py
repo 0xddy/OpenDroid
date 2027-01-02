@@ -502,7 +502,7 @@ def check(backend, work):
     # test_android_color.cpp supplies a ref-counted fake gralloc on desktop.
     (work / "android").mkdir()
     (work / "android/hardware_buffer.h").touch()
-    for source in (work / "test.cpp", Path(__file__).with_name("test_android_color.cpp")):
+    for source in (work / "test.cpp", Path(__file__).with_name("native_tests") / "test_android_color.cpp"):
         exe = work / source.stem
         subprocess.run([os.environ.get("CXX", "c++"), "-std=c++17", "-pthread", "-I", vulkan,
                         "-I", backend / "host/common/include", "-I", backend / "common/base/include",

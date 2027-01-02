@@ -20,6 +20,16 @@ val wayondroidSubmoduleDir = rootProject.file("third_party/wayondroid")
 val wayondroidCommit = readWayondroidCommit(wayondroidSubmoduleDir)
 val wayondroidCommitShort = if (wayondroidCommit.length >= 7) wayondroidCommit.substring(0, 7) else wayondroidCommit
 
+val requiredNativeLibLines = file("required-native-libs.txt").readLines()
+    .map { it.trim() }
+    .filter { it.isNotEmpty() && !it.startsWith("#") }
+val requiredCoreLibsCsv = requiredNativeLibLines
+    .filter { it.startsWith("core:") }
+    .joinToString(",") { it.removePrefix("core:") }
+val requiredGpuLibsCsv = requiredNativeLibLines
+    .filter { it.startsWith("gpu:") }
+    .joinToString(",") { it.removePrefix("gpu:") }
+
 val stagedWayondroidDir = layout.buildDirectory.dir("staged-wayondroid")
 val generatedJniLibsDir = layout.buildDirectory.dir("generated/wayondroidJniLibs")
 val tawcrootObjDir = layout.buildDirectory.dir("intermediates/wayondroid-tawcroot-obj")
@@ -59,6 +69,8 @@ android {
         buildConfigField("String", "WAYONDROID_COMMIT", "\"$wayondroidCommit\"")
         buildConfigField("String", "WAYONDROID_COMMIT_SHORT", "\"$wayondroidCommitShort\"")
         buildConfigField("String", "ADAPTER_VERSION", "\"0.1.0-dev\"")
+        buildConfigField("String", "REQUIRED_CORE_LIBS", "\"$requiredCoreLibsCsv\"")
+        buildConfigField("String", "REQUIRED_GPU_LIBS", "\"$requiredGpuLibsCsv\"")
 
         ndk {
             abiFilters += targetAbis
@@ -176,7 +188,7 @@ run {
     val output = layout.buildDirectory.dir("generated/gfxstreamJni")
     val buildGpu = tasks.register<Exec>("buildWayondroidGfxstream") {
         val script = rootProject.file("scripts/build_gfxstream.py")
-        inputs.files(script, cache.resolve("gfxstream.tgz"), cache.resolve("wayondroid-a45f80b.apk"))
+        inputs.files(script, cache.resolve("gfxstream.tgz"))
         inputs.file(cache.resolve("rutabaga_gfx.tgz"))
         inputs.dir(wayondroidSubmoduleDir.resolve("deps/rutabaga-patches/rutabaga_gfx"))
         inputs.file(wayondroidSubmoduleDir.resolve("app/src/main/cpp/utils/completion_port.h"))

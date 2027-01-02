@@ -190,33 +190,17 @@ object WayondroidHostProbe {
     fun supportsAArch32(): Boolean =
         VineRuntime.isLoaded && VineRuntime.hostSupportsAArch32()
 
-    private val gpuBinaries = listOf(
-        "libvine_kumquat.so", "libgfxstream_backend.so", "libvine_vk_gfxstream.so",
-        "libvine_egl_gfxstream.so", "libvine_glesv1_gfxstream.so", "libvine_glesv2_gfxstream.so",
-        "libc++_shared.so", "libvine_gralloc.so",
-    )
+    private val coreBinaries: List<String> =
+        BuildConfig.REQUIRED_CORE_LIBS.split(',').filter { it.isNotBlank() }
+
+    private val gpuBinaries: List<String> =
+        BuildConfig.REQUIRED_GPU_LIBS.split(',').filter { it.isNotBlank() }
 
     internal fun missingGpuBinaries(nativeLibraryDir: String): List<String> =
         gpuBinaries.filterNot { File(nativeLibraryDir, it).isFile }
 
-    fun verifyRequiredBinaries(nativeLibraryDir: String): List<String> {
-        val required = listOf(
-            "libvine_runtime.so",
-            "libopendroid_rootfs.so",
-            "libvine_helper.so",
-            "libtawcroot.so",
-            "libbinderd.so",
-            "libvine_wl.so",
-            "libvine_lmkd.so",
-            "libvine_apexd_shim.so",
-            "libvine_apex_service.so",
-            "libvine_hwc_pool.so",
-            "libvine_kernel_info.so",
-            "libvine_pulse.so",
-            "libvine_vold_shim.so",
-        )
-        return required.filterNot { File(nativeLibraryDir, it).isFile } + missingGpuBinaries(nativeLibraryDir)
-    }
+    fun verifyRequiredBinaries(nativeLibraryDir: String): List<String> =
+        coreBinaries.filterNot { File(nativeLibraryDir, it).isFile } + missingGpuBinaries(nativeLibraryDir)
 }
 
 class WayondroidEngine(

@@ -33,7 +33,7 @@
 - `third_party/wayondroid/` — Git Submodule，锁定至 `0xddy/wayondroid` 的已验证提交
 - `patches/wayondroid/` — Fork 补丁索引
 - `samples/probe/` — 通过标准 Android API 检查持久化、运行环境和硬件能力的测试应用
-- `scripts/` — 子模块校验、跨平台 NDK 构建与 ROM 打包脚本
+- `scripts/` — 子模块校验、跨平台 NDK 构建与 ROM 打包脚本（性能基准在 `scripts/bench/`，原生测试驱动在 `scripts/native_tests/`）
 
 ## 初始化与构建
 
@@ -51,7 +51,8 @@
 | [Mesa 25.3.6](https://archive.mesa3d.org/mesa-25.3.6.tar.xz) | `mesa-25.3.6.tar.xz` | 客体 HAL、Vulkan 编码器和 Kumquat FFI |
 | [libdrm 2.4.123](https://dri.freedesktop.org/libdrm/libdrm-2.4.123.tar.xz) | `libdrm-2.4.123.tar.xz` | Mesa 子项目 |
 | [rutabaga_gfx](https://codeload.github.com/magma-gpu/rutabaga_gfx/tar.gz/2f0c6a55fd36e61b22a1b3679f69d4273c056602) | `rutabaga_gfx.tgz` | 与 Fork 的 Rust 源码一起编译 `libvine_kumquat.so` |
-| [Wayondroid 调试包](https://github.com/yoro1836/wayondroid/releases/download/dev/wayondroid-debug.apk) | `wayondroid-a45f80b.apk` | 仅提取 `libc++_shared.so` |
+
+`libc++_shared.so` 直接取自锁定版本 NDK 的 ARM64 sysroot，不再依赖第三方调试包。
 
 编译机需要 Python 3、Git、patch、pkg-config 和带 Cargo 的 Rust 工具链。首次构建会按 Fork 的 `deps/mesa-patches/Cargo.lock` 和 `gpu/kumquat/Cargo.lock` 下载依赖。缓存齐备后可用 `CARGO_NET_OFFLINE=true` 离线编译客体驱动。
 

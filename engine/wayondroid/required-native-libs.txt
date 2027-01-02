@@ -1,0 +1,24 @@
+# Single source of truth for ARM64 native libraries shipped by :engine:wayondroid.
+# Consumed by engine/wayondroid/build.gradle.kts (WayondroidHostProbe) and scripts/verify_all.sh.
+# Format: <group>:<library-filename>
+core:libvine_runtime.so
+core:libopendroid_rootfs.so
+core:libvine_helper.so
+core:libtawcroot.so
+core:libbinderd.so
+core:libvine_wl.so
+core:libvine_lmkd.so
+core:libvine_apexd_shim.so
+core:libvine_apex_service.so
+core:libvine_hwc_pool.so
+core:libvine_kernel_info.so
+core:libvine_pulse.so
+core:libvine_vold_shim.so
+gpu:libvine_kumquat.so
+gpu:libgfxstream_backend.so
+gpu:libvine_vk_gfxstream.so
+gpu:libvine_egl_gfxstream.so
+gpu:libvine_glesv1_gfxstream.so
+gpu:libvine_glesv2_gfxstream.so
+gpu:libc++_shared.so
+gpu:libvine_gralloc.so

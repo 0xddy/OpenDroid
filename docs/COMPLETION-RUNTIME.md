@@ -80,7 +80,7 @@ Android 13 静止页面四次采样的 [vinefb 帧头](../third_party/wayondroid
 
 ### 独立测量等待成本
 
-[真机测试程序](../scripts/test_asg_progress.cpp)编入同版本 Mesa 环实现，在两个进程之间通过共享匿名映射互发。每轮 200 次请求，对端每次人为延迟约 1 ms，6 轮交替测量。每轮另以两个方向各 32768 个值校验环绕与反压，不计入计时。程序还测了 8192 次输入唤醒、停止时没有新图形指令的情况和登记等待后立刻收到信号的竞争。[测量记录](asg-progress-samples.csv) 只比较接收侧的两种等待方式。
+[真机测试程序](../scripts/native_tests/test_asg_progress.cpp)编入同版本 Mesa 环实现，在两个进程之间通过共享匿名映射互发。每轮 200 次请求，对端每次人为延迟约 1 ms，6 轮交替测量。每轮另以两个方向各 32768 个值校验环绕与反压，不计入计时。程序还测了 8192 次输入唤醒、停止时没有新图形指令的情况和登记等待后立刻收到信号的竞争。[测量记录](asg-progress-samples.csv) 只比较接收侧的两种等待方式。
 
 | 等待方式 | 接收线程 CPU 时间中位数 | 整轮耗时中位数 |
 | --- | ---: | ---: |
@@ -92,7 +92,7 @@ Android 13 静止页面四次采样的 [vinefb 帧头](../third_party/wayondroid
 ```bash
 # MESA 指向 prepare_mesa 解开的源码，CXX 指向 NDK 的 aarch64-linux-android29-clang++
 "$CXX" -O2 -std=c++17 -static-libstdc++ -Ithird_party/wayondroid/gpu \
-  -I"$MESA/src/gfxstream/aemu/include" scripts/test_asg_progress.cpp \
+  -I"$MESA/src/gfxstream/aemu/include" scripts/native_tests/test_asg_progress.cpp \
   "$MESA/src/gfxstream/aemu/ring_buffer.cpp" -o "$OUT/asg-progress"
 target="/data/local/tmp/od-asg-$$"
 adb -s "$SERIAL" push "$OUT/asg-progress" "$target"
@@ -166,11 +166,11 @@ adb -s "$SERIAL" shell rm -f "$target"
 bash scripts/verify_all.sh
 python3 -B scripts/verify_bundled_roms.py "$APK" && adb -s "$SERIAL" install -r "$APK"
 # 在客体中启动 Probe 后
-python3 -B scripts/benchmark_async_engine.py --serial "$SERIAL" --instance "$INSTANCE" \
+python3 -B scripts/bench/benchmark_async_engine.py --serial "$SERIAL" --instance "$INSTANCE" \
   --probe-tap 540 1004 --output "$TAG.json"
-python3 -B scripts/benchmark_completion_load.py --serial "$SERIAL" --instance "$INSTANCE" --output "$TAG-load.json"
-python3 -B scripts/benchmark_async_idle.py --serial "$SERIAL" --instance "$INSTANCE" --output "$TAG-idle.json"
-python3 -B scripts/benchmark_bridge_completion.py --serial "$SERIAL" --instance "$INSTANCE" --output "$TAG-bridge.json"
+python3 -B scripts/bench/benchmark_completion_load.py --serial "$SERIAL" --instance "$INSTANCE" --output "$TAG-load.json"
+python3 -B scripts/bench/benchmark_async_idle.py --serial "$SERIAL" --instance "$INSTANCE" --output "$TAG-idle.json"
+python3 -B scripts/bench/benchmark_bridge_completion.py --serial "$SERIAL" --instance "$INSTANCE" --output "$TAG-bridge.json"
 ```
 
 Linux 上可在 Wayondroid 的 `app/src/main/cpp/tests/native` 中运行 rootless、wayland、pulse、display 四个脚本。另在 OpenDroid 仓库根目录验证 HAL 握手和中断。
@@ -178,5 +178,5 @@ Linux 上可在 Wayondroid 的 `app/src/main/cpp/tests/native` 中运行 rootles
 ```bash
 g++ -std=c++17 -pthread -fsanitize=address,undefined -g -Wall -Wextra \
   -Iguest/common -Ithird_party/wayondroid/app/src/main/cpp/utils \
-  scripts/test_worker_wake.cpp -o /tmp/test_worker_wake && /tmp/test_worker_wake
+  scripts/native_tests/test_worker_wake.cpp -o /tmp/test_worker_wake && /tmp/test_worker_wake
 ```

@@ -7,13 +7,10 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
-import zipfile
 
 PATCHES = Path(__file__).resolve().parents[1] / "third_party/wayondroid/deps/gfxstream-patches/gfxstream"
 SOURCE = "58829c6233f8df2c7301de3de674ee26ca7e60493decfc963d213cf9fcc171c2"
-BRIDGE = "785ad82a1b135e7b85419c17b5098337a1f339847d8a837749d03474bda7207e"
 RUTABAGA = "b71a9a598437fe5108b11023cc26db4fa865ed48bc42839688cc54641f7b3daa"
-LIBS = ("libc++_shared.so",)
 
 
 def checked(path, digest):
@@ -74,8 +71,8 @@ def build(cache, ndk, out, work):
     for tool in ("meson", "ninja"):
         if not shutil.which(tool):
             raise SystemExit(f"{tool} is required for Vulkan rendering. See README.md for setup.")
-    bridge = checked(cache / "wayondroid-a45f80b.apk", BRIDGE)
     tools = next((ndk / "toolchains/llvm/prebuilt").glob("*/bin/llvm-strip")).parent
+    libcpp = next((ndk / "toolchains/llvm/prebuilt").glob("*/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so"))
     backend = prepare_source(cache, work)
     include = work / "include/cutils"
     include.mkdir(parents=True)
@@ -104,9 +101,7 @@ endian = 'little'
     name = "libgfxstream_backend.so"
     subprocess.run([tools / "llvm-strip", "--strip-unneeded", "-o", out / name, obj / "host" / name], check=True)
     build_kumquat(cache, tools, out, work)
-    with zipfile.ZipFile(bridge) as apk:
-        for lib in LIBS:
-            (out / lib).write_bytes(apk.read("lib/arm64-v8a/" + lib))
+    shutil.copyfile(libcpp, out / "libc++_shared.so")
 
 
 if __name__ == "__main__":

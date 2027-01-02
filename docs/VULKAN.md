@@ -75,7 +75,7 @@ cache="$HOME/AndroidDev/addons-cache/gpu"
 python3 -B scripts/test_vulkan_dispatch.py --cache "$cache"
 python3 -B scripts/test_guest_vulkan.py --cache "$cache"
 adb -s "$ANDROID_SERIAL" shell cmd gpu vkjson > /tmp/opendroid-vk.json
-python3 -B scripts/audit_vulkan.py --cache "$cache" \
+python3 -B scripts/bench/audit_vulkan.py --cache "$cache" \
     --vkjson /tmp/opendroid-vk.json --out /tmp/opendroid-vulkan.tsv
 ```
 

@@ -38,10 +38,11 @@ def check(guest, work):
         function(tracker, "uint32_t ResourceTracker::syncEncodersForQueue("),
     ]
     (work / "lifetime.inc").write_text("\n".join(code))
+    native_tests = Path(__file__).with_name("native_tests")
     exe = work / "lifetime"
     subprocess.run([os.environ.get("CXX", "c++"), "-std=c++17", "-I", work,
                     "-I", guest / "iostream/include",
-                    Path(__file__).with_suffix(".cpp"), "-o", exe], check=True)
+                    native_tests / "test_guest_vulkan.cpp", "-o", exe], check=True)
     subprocess.run([exe], check=True, timeout=10)
     print("Mesa stream release and encoder handoff passed")
     platform = guest / "platform"
@@ -56,7 +57,7 @@ def check(guest, work):
                     "-I", work, "-I", enc, "-I", guest.parents[2] / "include",
                     "-I", platform / "include", "-I", sync,
                     sync / "VirtGpuKumquatSync.cpp",
-                    Path(__file__).with_name("test_kumquat_sync.cpp"), "-o", exe], check=True)
+                    native_tests / "test_kumquat_sync.cpp", "-o", exe], check=True)
     subprocess.run([exe], check=True, timeout=10)
     print("Kumquat descriptor readiness and ownership passed")
 

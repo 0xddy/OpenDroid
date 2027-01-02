@@ -19,9 +19,9 @@ python3 -B scripts/test_vulkan_dispatch.py --cache "${OPENDROID_ADDONS_CACHE:-$H
 python3 -B scripts/test_guest_vulkan.py --cache "${OPENDROID_ADDONS_CACHE:-$HOME/AndroidDev/addons-cache}/gpu"
 python3 -B scripts/test_prepare_r14_host.py -b
 python3 -B scripts/test_prepare_bundled_addons.py -b
-python3 -B scripts/test_benchmark_async_engine.py -b
-python3 -B scripts/test_benchmark_pacing.py -b
-python3 -B scripts/test_benchmark_game.py -b
+python3 -B scripts/bench/test_benchmark_async_engine.py -b
+python3 -B scripts/bench/test_benchmark_pacing.py -b
+python3 -B scripts/bench/test_benchmark_game.py -b
 ANDROID_HOME="$SDK_DIR" python3 -B tools/rom-builder/test_package.py -b
 ./gradlew \
   :engine:api:test \
@@ -69,28 +69,14 @@ fi
 REQUIRED_LIBS=(
   "lib/arm64-v8a/libconscrypt_jni.so"
   "lib/arm64-v8a/libspake2.so"
-  "lib/arm64-v8a/libvine_runtime.so"
-  "lib/arm64-v8a/libopendroid_rootfs.so"
-  "lib/arm64-v8a/libvine_helper.so"
-  "lib/arm64-v8a/libtawcroot.so"
-  "lib/arm64-v8a/libbinderd.so"
-  "lib/arm64-v8a/libvine_wl.so"
-  "lib/arm64-v8a/libvine_lmkd.so"
-  "lib/arm64-v8a/libvine_apexd_shim.so"
-  "lib/arm64-v8a/libvine_apex_service.so"
-  "lib/arm64-v8a/libvine_hwc_pool.so"
-  "lib/arm64-v8a/libvine_kernel_info.so"
-  "lib/arm64-v8a/libvine_pulse.so"
-  "lib/arm64-v8a/libvine_gralloc.so"
-  "lib/arm64-v8a/libvine_kumquat.so"
-  "lib/arm64-v8a/libgfxstream_backend.so"
-  "lib/arm64-v8a/libvine_vk_gfxstream.so"
-  "lib/arm64-v8a/libvine_egl_gfxstream.so"
-  "lib/arm64-v8a/libvine_glesv1_gfxstream.so"
-  "lib/arm64-v8a/libvine_glesv2_gfxstream.so"
-  "lib/arm64-v8a/libc++_shared.so"
-  "lib/arm64-v8a/libvine_vold_shim.so"
 )
+while IFS= read -r entry; do
+  entry="${entry%%#*}"
+  entry="${entry//[[:space:]]/}"
+  [ -z "$entry" ] && continue
+  lib_name="${entry#*:}"
+  REQUIRED_LIBS+=("lib/arm64-v8a/$lib_name")
+done < "$ROOT_DIR/engine/wayondroid/required-native-libs.txt"
 
 REQUIRED_GUEST_BINARIES=(
   "assets/guest/su"

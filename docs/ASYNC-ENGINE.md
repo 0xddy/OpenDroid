@@ -52,10 +52,10 @@
 bash scripts/verify_all.sh
 python3 -B scripts/verify_bundled_roms.py "$APK"
 # 完整包通过校验并安装后，在已运行的实例上分别采样。
-python3 -B scripts/benchmark_async_engine.py --serial "$SERIAL" --instance "$INSTANCE" \
+python3 -B scripts/bench/benchmark_async_engine.py --serial "$SERIAL" --instance "$INSTANCE" \
   --probe-tap 540 1004 --output "$RESULT_JSON"
 ```
 
-[复测脚本](../scripts/benchmark_async_engine.py)只对运行中的 Debug 实例发命令，省略 --probe-tap 即只测控制通道。它会在点击前检查宿主与客体焦点，校验慢命令退出和新的 12/12 日志。Android 13 对照使用相同的计时区间，额外采集了区间外的 SurfaceFlinger 数据。Android 16 使用仓库中的复测脚本。
+[复测脚本](../scripts/bench/benchmark_async_engine.py)只对运行中的 Debug 实例发命令，省略 --probe-tap 即只测控制通道。它会在点击前检查宿主与客体焦点，校验慢命令退出和新的 12/12 日志。Android 13 对照使用相同的计时区间，额外采集了区间外的 SurfaceFlinger 数据。Android 16 使用仓库中的复测脚本。
 
 改造版通过 verify_all 的构建、13 个模块的 119 项单测、打包与校验，原生 rootless、LMKD、Wayland、PulseAudio 和帧缓冲读写共 213 项检查通过。Linux 上另以模拟的 GPU 服务延后 100 ms 回包，分别测试查询显示状态和停止渲染，各 10 次均在回复前返回。只在 4 KB 页真机测试过，16 KB 页完成了镜像和 ELF 对齐校验。摄像头、麦克风、定位和长时负载下的音频质量仍缺真机验证。
