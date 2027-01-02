@@ -5,7 +5,7 @@
 - **上游基线仓库**: `https://github.com/yoro1836/wayondroid`
 - **上游基线提交**: `99f64b19a62500f03ee3b82175fe06ebcf54299c`
 - **子模块路径**: `third_party/wayondroid/`
-- **当前锁定 Fork 提交**: `6c191fb71c2a7848c15b45d3e2efd3a5d1ea86f1`（`perf/async-engine`）
+- **当前锁定 Fork 提交**: `99b2ba02b825e852bc94c5418079a9843820407d`（`perf/async-engine`）
 
 | 补丁编号 | 涉及文件 | 目的 | Fork 提交号 | 对应上游基线 | 上游 PR | 移除条件 |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -50,6 +50,8 @@
 | P40 | `tawcroot` AArch64 `fastpath` 扩展至 `unlinkat` 及无阻塞 FS 变更系统调用 | 将不依赖 `ucontext_t` 且不阻塞的 `unlinkat`、`mkdirat`、`renameat2`、`fchmodat`、`fchownat`、`utimensat`、`symlinkat`、`getpid`、`getppid` 加入 `fastpath.c:eligible()`，消除高频删除/重命名操作的内核 `SIGSYS` + `rt_sigreturn` 往返（保持原有 4 KB/16 KB 页大小自适应与 `TAWCROOT_FASTPATH=1` 信号屏蔽安全不变） | `7395716` | `99f64b1` | 待提 | 上游扩展 `fastpath.c` 白名单后移除 |
 | P41 | `tawcroot` AArch64 `ioctl` fastpath 与 passthrough 守护及信号掩码捕获 | 将 `TAWC_SYS_ioctl` 纳入 `fastpath.c:eligible()`，在 `tawcroot_fast_entry` 入口增加与 `LEAF_IOCTL`/`handle_ioctl` 对齐的 `fast_ioctl_is_passthrough()` 使非模拟高频 `ioctl`（`SYNC_IOC_*`、`DMA_BUF_IOCTL_SYNC`、ashmem、DRM/GPU、`TIOCGWINSZ`、`FIONREAD` 等）跳过信号屏蔽与分发直通 `TAWC_RAW`；对模拟 `ioctl`（Binder 等）强制经 `rt_sigprocmask` 捕获并透传 `saved_sigmask` 至 `binder.c:round_trip()`，确保 `signalfd4` + `BW_CANCEL` 与 ART `SIGUSR1` GC 挂起语义完全一致 | `f6edc29` | `99f64b1` | 待提 | 上游为 Binder `ioctl` 提供等效 fastpath 与信号掩码透传后移除 |
 | P42 | `binder`/`binderd` 共享内存 MPSC 请求环与每线程 futex doorbell | 在现有每线程 2.25 MiB 共享暂存 memfd 尾部 64 B 缓存行预留 `struct bw_doorbell`，并在 `binderd` 侧创建 16 KiB（4 KB/16 KB 页对齐）全局无锁单 64-bit CAS 共享 MPSC 请求环（`struct bw_ring`，1024 槽位）+ 唤醒 `eventfd`，随 `BW_HELLO` 应答经 `SCM_RIGHTS` 下发（向后兼容旧 `binderd`）；`BW_NEW_THREAD` 零额外握手回写 `(slot_id, gen)`；零 fd 请求与回复全程走共享内存 + 自适应短自旋（`binderd` 35 µs / 客体按非阻塞、同步 RPC、空闲 looper 分别 30/45/4 µs）+ Dekker `SEQ_CST` 唤醒（空闲 `do_epoll_wait` 0% CPU），阻塞等待经原子 `CAS(PENDING→SLEEP_SOCK)` 无缝切回 `ppoll(sock, sigfd)`（支持 `BW_CANCEL` 与 `SCM_RIGHTS` 回复 fd）并内置 5 ms 死槽 CAS 回收防 `SIGKILL` 阻塞 | `6c191fb` | `99f64b1` | 待提 | 上游在 `binder`/`binderd` 引入等效共享内存传输并通过并发、fd 传递与 `SIGKILL` 回归后移除 |
+| P43 | 多图层 GPU Overlay 协议、客体 HWC1 多层直通、`vine_wl` 与 `vinefb` 4 KB 扩展图层表 | 在 `wayland-0.sync` 新增向后兼容的多图层包（`VINE_SYNC_MULTILAYER_MAGIC | count`，1–8 个 64 B `vine_sync_layer_desc_t` + 每层 `release_ev`/可选 `acquire_fd`）；在 `hwc_passthrough.h`/`hwc_pool.c` 将符合条件的 1–8 层 GPU 图层（支持裁剪、`PREMULT` 混合、alpha 与 HAL 旋转，遇到 `SolidColor`/`COVERAGE`/越界滑入动画自动安全回退 `CLIENT`）在 `prepare()` 全员标记为 `VINE_HWC_OVERLAY`（`DEVICE`）彻底免除客体 SurfaceFlinger RenderEngine GPU 合成；利用 `vinefb` 4 KB 头内偏移 `256` 处存放 576 B `VineFbLayerTable`（保持 v1 64 B 头完全兼容与 seqlock 无撕裂发布），扩展 `watch_fence` 携带全部图层 `acquireFenceFd`，并修正 `Client::hold_with_fences()` 在底层静态 `wl_buffer` 跨帧复用时保留上一帧上层 overlay 的 `release_fds` 直至宿主 DPU 真正退休 | `1baf127` | `99f64b1` | 待提 | 上游实现多图层直通协议与安全释放栅栏生命周期并通过日常 UI/游戏回归后移除 |
+| P44 | 宿主 `DisplayBridge` 与 `GpuPresenter` 原子多 `ASurfaceControl` DPU 硬件合成 | 扩展 `VineFbReader::read_layers()` 与 `DisplayBridge` 多 fence 接收分发；`GpuPresenter` 动态加载 API 29 `ASurfaceTransaction_setZOrder` 与 `ASurfaceTransaction_setBufferAlpha`、将 AHB 缓存 `kMaxBuffers` 从 `8` 扩至 `48`、惰性维护最多 8 个子 `ASurfaceControl`（`wayondroid-gpu-0..7`），在单次原子 `ASurfaceTransaction` 中同步更新全部活动图层并隐藏/解绑多余槽位（统一单层 `present()` 经 `present_layers()` 复用），同时在 `on_complete()` 通过内核 `SYNC_IOC_MERGE` 合并所有涉及槽位的 `previousReleaseFenceFd`，确保所有图层缓冲区均在物理 DPU 退休后才推进 `host_shown_seq` | `99b2ba0` | `99f64b1` | 待提 | 上游具备同等宿主多 `ASurfaceControl` 原子 DPU 合成与合并释放栅栏回归后移除 |
 
 ## 引擎开发与发布
 
