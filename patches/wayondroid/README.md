@@ -5,7 +5,7 @@
 - **上游基线仓库**: `https://github.com/yoro1836/wayondroid`
 - **上游基线提交**: `99f64b19a62500f03ee3b82175fe06ebcf54299c`
 - **子模块路径**: `third_party/wayondroid/`
-- **当前锁定 Fork 提交**: `0f12bb862a49a2c0f6335ab4146b6e5b0212bebf`（`perf/async-engine`）
+- **当前锁定 Fork 提交**: `5f4880f71778dbde28e9acab9f1ee6c5ce07e917`（`perf/async-engine`）
 
 | 补丁编号 | 涉及文件 | 目的 | Fork 提交号 | 对应上游基线 | 上游 PR | 移除条件 |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -43,6 +43,7 @@
 | P33 | Gfxstream `VkDecoderGlobalState` 读写锁/免锁热路径与 `HybridEntityManager` 16 分片锁优化 | 将 `VkDecoderGlobalState::mMutex` 替换为基于 Bionic `pthread_rwlock_t`（Win32 `SRWLOCK`）的 `DecoderRwMutex`，38 处只读查询改为共享读锁；通过原子活跃设备计数（模拟纹理/DebugUtils）在 `GuestVulkanOnly` 且未启用快照时为命令录制热路径开启免锁快速路径；将宿主 Vulkan 对象创建/销毁及 `vkDeviceWaitIdle` 移出全局锁外并消除无外部栅栏时 `on_vkResetFences` 的二次加锁；将 `BoxedHandleManager` 免锁 SeqLock 快速槽扩容至 `32768`，并将 `HybridEntityManager` 高位句柄映射由全局互斥锁改为 16 分片读写锁与原子索引递增 | `efcd875` | `99f64b1` | 待提 | 上游具备同等解码器与句柄表并发优化并通过真机多线程游戏回归后移除 |
 | P34 | Gfxstream GLES 宿主直通（`libEGL.so`/`libGLESv2.so`）、AHB 零拷贝共享、异步 `glFenceSync` 与客体编码流水线优化 | 在 Kumquat 与宿主后端启用 `gfxstream-gles`（`EglOnEgl` + `AsyncComposeSupport`），让客体 GLES 经 ASG 直通宿主物理机 `/system/lib64/libEGL.so` + `libGLESv2.so`（绕过客体 ANGLE 双重翻译）同时保留 P33 Vulkan 免锁热路径；惰性创建 `ColorBufferGl` 零拷贝导入 `ColorBufferVk` 的 `AHardwareBuffer` 并通过 `EGL_ANDROID_native_fence_sync` 导出原生 `sync_file` 栅栏；新增单遍硬件 `glBlitFramebuffer` Y 轴翻转、宿主 `GfxRender` 渲染线程 `nice=-8` / Kumquat 主线程 `nice=-4` 调度提升以及异步客户端分配 `OP_glFenceSyncAsyncAEMU`；新增 16 KB 对齐客体 `libEGL_emulation.so`/`libGLESv1_CM_emulation.so`/`libGLESv2_emulation.so` 构建与 `rootless_prep` 注入（含 Android 16 `/data/misc/waydroid_settings` 自动迁移），优化 Type-1 ASG 内联缓冲与纹理上传、批量客体 Buffer/VAO ID 池、`m_drawCallFlushInterval=16` 并行解码与延迟 `dequeueBuffer` | `d57163a` | `99f64b1` | 待提 | 上游具备同等 Android 宿主 GLES 直通、AHB 共享与零阻塞编码路径并通过 Android 13/16 真机 GLES/Vulkan 双回归后移除 |
 | P35 | 宿主 GLES Translator 热路径、`swapBuffers` 单次 `glFlush`、`tawcroot` cBPF 放行、`binder`/`binderd` 与 HWC 属性去重 | 宿主 GLES 后端独立正交补丁（`21-host-gles-translator-opt.patch`）引入 `NameSpace` 平坦 O(1) 槽位表、单上下文免锁 `ShareGroup`（以 `Lock` 替代自旋）、VAO `bufferBackedDirty` 缓存与直接指针表、高频 `glEnable`/`glDisable` 位图快路径、精简 `glBindTexture`/`glUseProgram`、平坦 Uniform 位置表、Android `EGL_KHR_create_context_no_error`、省略每帧 reset 状态查询与经 `eglSetImageFenceNoFlushANDROID` 合并 blit+sync_fd 为单次 `glFlush`；客体 GLES（`02-guest-gles-texture-cache.patch`）增加 `SharedTextureDataMap` O(1) 纹理快表；`tawcroot` 新增已连接 `sendto` 与非拦截 `getsockopt` cBPF 原生放行、`tawcroot_identity_euid` 原子快读、`binder.c` 复用 `MADV_WIPEONFORK` PID 缓存/零 fd `sendto`/跳过非阻塞 `ppoll`/合并 `tawc_writev_to_guest` 写回；`binderd` 新增 256 桶 `node_hash`、O(1) `unwaited_todo_threads` 计数与有界对象池；`hwc_pool.c` 对 `waydroid.open_windows`/`waydroid.active_apps` 帧级去重消除每帧 60 次 `init` 唤醒 | `0f12bb8` | `99f64b1` | 待提 | 上游合入同等 GLES Translator、cBPF/Binder 与 HWC 优化并通过 Android 13/16 真机回归后移除 |
+| P36 | 深度定制显示与 HWC 模块化拆解（`wl_server`、`hwc_pool` 与共享 `wl_sync_protocol.h`） | 仅拆分我方深度定制的 Wayland 显示服务与 HWC1 直通垫片，不动上游未改动 `tawcroot` 代码：抽出共享协议头 `wl_sync_protocol.h` 消除 `wayland-0.sync` 魔数双写；将 `wl_server.cpp`（1,601 行）拆为 `wl_server.cpp`（协议对象与提交）、`wl_client.cpp`（连接 I/O 与缓冲生命周期）、`wl_sync.cpp`（同步栅栏通道）、`wl_input.cpp`（输入与帧监听）与 `wl_internal.h`；将 `hwc_pool.c`（532 行）拆出 `hwc_sync_client.{h,c}` 与 `hwc_key_arena.{h,c}` 并隐藏内部符号，保持对外仅导出 4 个 `LD_PRELOAD` 拦截符号 | `5f4880f` | `99f64b1` | 待提 | 随 P31/P32 显示与 HWC 补丁一并维护或在上游吸收对应模块后移除 |
 
 ## 引擎开发与发布
 
