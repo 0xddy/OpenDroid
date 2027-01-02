@@ -30,7 +30,6 @@ android {
 dependencies {
     api(project(":engine:api"))
     api(project(":core:permission-manager"))
-    api(project(":core:instance-manager"))
     api(project(":bridge:location"))
     api(project(":bridge:sensors"))
     api(project(":bridge:camera"))

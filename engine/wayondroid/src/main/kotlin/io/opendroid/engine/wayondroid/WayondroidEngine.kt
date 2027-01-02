@@ -598,6 +598,14 @@ class WayondroidEngine(
         return File(cfg.instanceDirPath, "shared/vinefb").absolutePath
     }
 
+    override fun guestDataFile(id: InstanceId, relativePath: String): File? {
+        if (relativePath.isBlank() || relativePath.startsWith("/")) return null
+        val dir = configs[id.value]?.instanceDirPath ?: File(runtimeConfig.instancesBaseDir, id.value).absolutePath
+        val dataRoot = File(dir, "rootless/data").toPath().toAbsolutePath().normalize()
+        val resolved = dataRoot.resolve(relativePath).normalize()
+        return if (resolved.startsWith(dataRoot)) resolved.toFile() else null
+    }
+
     private suspend fun handleHelperEvent(event: HelperEvent) {
         when (event.name) {
             "state" -> {

@@ -1,10 +1,10 @@
 package io.opendroid.guest
 
+import io.opendroid.engine.api.AtomicFiles
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 
 /**
  * Offline, zero-fingerprint LSPosed (Vector v2.2) overlay provisioner for rootless containers.
@@ -104,51 +104,24 @@ class LSPosedOverlayInstaller(
     }
 
     private fun copyAsset(assetPath: String, dest: File, mode: Int) {
-        val parent = dest.parentFile ?: throw IOException("Missing parent for ${dest.absolutePath}")
-        parent.mkdirs()
-        val tmp = File(parent, ".${dest.name}.tmp.${System.nanoTime()}")
         try {
-            openAsset(assetPath).use { input ->
-                tmp.outputStream().buffered(128 * 1024).use { output ->
+            AtomicFiles.replace(dest, chmodFn, mode) { output ->
+                openAsset(assetPath).use { input ->
                     input.copyTo(output, bufferSize = 128 * 1024)
                 }
             }
-            chmodFn(tmp, mode)
-            moveReplacing(tmp, dest)
-            chmodFn(dest, mode)
         } catch (e: Exception) {
-            runCatching { Files.deleteIfExists(tmp.toPath()) }
             if (e is IOException) throw e
             throw IOException("Failed to stage LSPosed asset $assetPath: ${e.message}", e)
         }
     }
 
     private fun writeTextAtomically(dest: File, content: String, mode: Int) {
-        val parent = dest.parentFile ?: throw IOException("Missing parent for ${dest.absolutePath}")
-        parent.mkdirs()
-        val tmp = File(parent, ".${dest.name}.tmp.${System.nanoTime()}")
         try {
-            tmp.writeText(content, Charsets.UTF_8)
-            chmodFn(tmp, mode)
-            moveReplacing(tmp, dest)
-            chmodFn(dest, mode)
+            AtomicFiles.writeText(dest, content, chmodFn, mode)
         } catch (e: Exception) {
-            runCatching { Files.deleteIfExists(tmp.toPath()) }
             if (e is IOException) throw e
             throw IOException("Failed to write ${dest.name}: ${e.message}", e)
-        }
-    }
-
-    private fun moveReplacing(tmp: File, dest: File) {
-        try {
-            Files.move(
-                tmp.toPath(),
-                dest.toPath(),
-                StandardCopyOption.REPLACE_EXISTING,
-                StandardCopyOption.ATOMIC_MOVE,
-            )
-        } catch (_: Exception) {
-            Files.move(tmp.toPath(), dest.toPath(), StandardCopyOption.REPLACE_EXISTING)
         }
     }
 

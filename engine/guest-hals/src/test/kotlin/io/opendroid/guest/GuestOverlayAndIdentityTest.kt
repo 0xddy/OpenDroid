@@ -3,10 +3,10 @@ package io.opendroid.guest
 import io.opendroid.engine.api.CameraLensFacing
 import io.opendroid.engine.api.CameraLensInfo
 import io.opendroid.engine.api.HostSensorDescriptor
-import io.opendroid.instance.DeviceEnvironmentProfile
-import io.opendroid.instance.DeviceProfileMode
-import io.opendroid.instance.DeviceProfilePresets
-import io.opendroid.instance.ResolvedDeviceEnvironment
+import io.opendroid.engine.api.DeviceEnvironmentProfile
+import io.opendroid.engine.api.DeviceProfileMode
+import io.opendroid.engine.api.DeviceProfilePresets
+import io.opendroid.engine.api.ResolvedDeviceEnvironment
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.nio.file.Files
@@ -452,7 +452,7 @@ class GuestOverlayAndIdentityTest {
 
     @Test
     fun colorOsOppoPresetInjectsOplusRomPropertiesWithoutContainerMarkers() {
-        val oppoPreset = io.opendroid.instance.DeviceProfilePresets.all
+        val oppoPreset = io.opendroid.engine.api.DeviceProfilePresets.all
             .first { it.id == "oppo_find_x8" }
         val hostFallback = ResolvedDeviceEnvironment(
             brand = "google",
@@ -480,7 +480,7 @@ class GuestOverlayAndIdentityTest {
             customBatteryCharging = false,
             mirrorHostVibrator = true,
         )
-        val resolved = io.opendroid.instance.DeviceProfilePresets.resolve(oppoPreset.profile, hostFallback)
+        val resolved = io.opendroid.engine.api.DeviceProfilePresets.resolve(oppoPreset.profile, hostFallback)
         val out = GuestOverlayProvisioner.sanitizeBuildProp(
             original = "ro.product.brand=waydroid\nro.lineage.version=20\n",
             env = resolved,

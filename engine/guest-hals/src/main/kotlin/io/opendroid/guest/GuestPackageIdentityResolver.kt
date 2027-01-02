@@ -3,8 +3,8 @@ package io.opendroid.guest
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
+import io.opendroid.engine.api.Digests
 import java.io.File
-import java.security.MessageDigest
 import java.util.Locale
 
 data class GuestCallerIdentity(
@@ -133,8 +133,7 @@ class GuestPackageIdentityResolver(
                 list?.firstOrNull()?.toByteArray()
             } ?: return null
 
-            val digest = MessageDigest.getInstance("SHA-256").digest(sigBytes)
-            return digest.joinToString("") { "%02x".format(it) }
+            return Digests.sha256Hex(sigBytes)
         }
     }
 }

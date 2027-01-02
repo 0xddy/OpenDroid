@@ -1,5 +1,6 @@
 package io.opendroid.engine.api
 
+import java.io.File
 import kotlinx.coroutines.flow.Flow
 import kotlinx.serialization.Serializable
 
@@ -188,4 +189,10 @@ interface ContainerEngine {
     suspend fun rawDebugDiagnostics(id: InstanceId): String = ""
 
     fun displayBufferPath(id: InstanceId): String? = null
+
+    /**
+     * Resolves a host-accessible file inside the guest `/data` partition without leaking
+     * engine-specific directory layout (`rootless/data`, etc.) into upper runtime layers.
+     */
+    fun guestDataFile(id: InstanceId, relativePath: String): File? = null
 }

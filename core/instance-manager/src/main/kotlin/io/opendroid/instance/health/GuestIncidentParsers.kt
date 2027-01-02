@@ -1,6 +1,6 @@
 package io.opendroid.instance.health
 
-import java.security.MessageDigest
+import io.opendroid.engine.api.Digests
 import java.util.Locale
 import java.util.UUID
 
@@ -342,8 +342,5 @@ object GuestIncidentParsers {
         return false
     }
 
-    fun sha256Short(input: String): String {
-        val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
-        return digest.take(10).joinToString("") { "%02x".format(it) }
-    }
+    fun sha256Short(input: String): String = Digests.sha256Short(input, byteCount = 10)
 }

@@ -55,9 +55,9 @@ import io.opendroid.app.ui.theme.OpenDroidSemantics
 import io.opendroid.engine.api.BridgeChannel
 import io.opendroid.image.BuiltInRomCatalog
 import io.opendroid.image.RomDownloadProgress
-import io.opendroid.instance.DeviceEnvironmentProfile
-import io.opendroid.instance.DeviceProfileMode
-import io.opendroid.instance.DeviceProfilePresets
+import io.opendroid.engine.api.DeviceEnvironmentProfile
+import io.opendroid.engine.api.DeviceProfileMode
+import io.opendroid.engine.api.DeviceProfilePresets
 import io.opendroid.instance.InstanceStatus
 import java.io.File
 import androidx.compose.runtime.withFrameNanos
@@ -477,7 +477,7 @@ private fun SystemAndEnvTab(
     vm: OpenDroidViewModel,
     instanceId: String,
     state: io.opendroid.instance.InstanceState,
-    resolvedEnv: io.opendroid.instance.ResolvedDeviceEnvironment,
+    resolvedEnv: io.opendroid.engine.api.ResolvedDeviceEnvironment,
     hasGmsInRootfs: Boolean,
     onShowEnvEditor: () -> Unit,
     onRegisterGoogle: () -> Unit,

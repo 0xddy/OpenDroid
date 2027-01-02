@@ -53,8 +53,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.opendroid.app.OpenDroidViewModel
 import io.opendroid.app.ui.icons.OpenDroidIcons
 import io.opendroid.app.ui.theme.OpenDroidSemantics
-import io.opendroid.instance.DeviceProfileMode
-import io.opendroid.instance.DeviceProfilePresets
+import io.opendroid.engine.api.DeviceProfileMode
+import io.opendroid.engine.api.DeviceProfilePresets
 import io.opendroid.instance.InstanceState
 import io.opendroid.instance.InstanceStatus
 import io.opendroid.instance.health.HealthLevel

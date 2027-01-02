@@ -24,12 +24,8 @@ import io.opendroid.image.ImageException
 import io.opendroid.image.ImageManager
 import io.opendroid.permission.HardwareSharePolicy
 import io.opendroid.permission.PermissionPolicyManager
-import io.opendroid.permission.RootGrantRecord
 import java.io.File
 import java.nio.file.Files
-import java.security.MessageDigest
-import java.util.Collections
-import java.util.LinkedHashMap
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -45,9 +41,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -64,41 +58,32 @@ class DefaultInstanceController(
 ) : InstanceController {
 
     private val metadataStore = InstanceMetadataStore(instancesRootDir, METADATA_FILENAME)
+    private val registry = InstanceStateRegistry(instancesRootDir)
+    private val appOps = GuestAppOperations(engine, registry)
+    private val hardwareShares = HardwareShareCoordinator(permissions, hardwareBroker, registry)
+    private val configCoordinator = InstanceConfigCoordinator(engine, permissions, hardwareBroker, metadataStore, registry)
 
     private val initMutex = Mutex()
     @Volatile
     private var initialized = false
 
     private val admissionLock = Mutex()
-    private val allStatesLock = Any()
     private val startingInstances = mutableSetOf<String>()
     private val startJobs = ConcurrentHashMap<String, Job>()
     private val importInProgress = AtomicBoolean(false)
-    private val hostInForeground = AtomicBoolean(true)
-    private val locks = ConcurrentHashMap<String, Mutex>()
-    private val states = ConcurrentHashMap<String, MutableStateFlow<InstanceState>>()
     private val eventCollectors = ConcurrentHashMap<String, Job>()
-    private val inFlightInstallRuns = ConcurrentHashMap<String, String>()
     private val bootStartMonotonicNs = ConcurrentHashMap<String, Long>()
     private val runCounter = AtomicLong(0L)
-    private val allStatesFlow = MutableStateFlow<List<InstanceState>>(emptyList())
-
-    private val recentReceipts: MutableMap<String, OperationReceipt> = Collections.synchronizedMap(
-        object : LinkedHashMap<String, OperationReceipt>(64, 0.75f, true) {
-            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, OperationReceipt>): Boolean =
-                size > MAX_RECENT_RECEIPTS
-        },
-    )
 
     override fun engineCapabilities(): EngineCapabilities = engine.capabilities()
 
     override fun observe(instanceId: String): StateFlow<InstanceState> =
-        stateFlowFor(instanceId).asStateFlow()
+        registry.observe(instanceId)
 
-    override fun observeAll(): StateFlow<List<InstanceState>> = allStatesFlow.asStateFlow()
+    override fun observeAll(): StateFlow<List<InstanceState>> = registry.observeAll()
 
     override fun setHostForeground(inForeground: Boolean) {
-        hostInForeground.set(inForeground)
+        hardwareShares.setHostForeground(inForeground)
     }
 
     override suspend fun inspectImage(vromFile: File): ImageCheckResult =
@@ -132,7 +117,7 @@ class DefaultInstanceController(
         }.orEmpty()
 
         val loadedEngineConfigs = mutableListOf<InstanceConfig>()
-        synchronized(allStatesLock) {
+        registry.withAllStatesLock {
             for (dir in dirs) {
                 if (!isValidInstanceId(dir.name)) continue
                 val meta = metadataStore.read(dir)
@@ -186,7 +171,6 @@ class DefaultInstanceController(
                 )
                 loadedEngineConfigs.add(normalizedMeta.toEngineConfig(dir))
             }
-            publishAllStatesLocked()
         }
 
         for (cfg in loadedEngineConfigs) {
@@ -204,7 +188,7 @@ class DefaultInstanceController(
             )
         }
         ensureInitialized()
-        recentReceipts[command.operationId]?.let { return it }
+        registry.getReceipt(command.operationId)?.let { return it }
 
         val receipt = when (command) {
             is InstanceCommand.ImportAndCreate -> handleImportAndCreate(command)
@@ -212,20 +196,20 @@ class DefaultInstanceController(
             is InstanceCommand.Stop -> handleStop(command)
             is InstanceCommand.Delete -> handleDelete(command)
             is InstanceCommand.MarkFirstFrame -> handleMarkFirstFrame(command)
-            is InstanceCommand.InstallApk -> handleInstallApk(command)
-            is InstanceCommand.RefreshApps -> handleRefreshApps(command)
-            is InstanceCommand.LaunchApp -> handleLaunchApp(command)
-            is InstanceCommand.UpdateHardwareShares -> handleUpdateHardwareShares(command)
-            is InstanceCommand.RevokeAllHardwareShares -> handleRevokeAllHardwareShares(command)
-            is InstanceCommand.PauseHardwareForBackground -> handlePauseHardwareForBackground(command)
-            is InstanceCommand.ResumeHardwareAfterForeground -> handleResumeHardwareAfterForeground(command)
-            is InstanceCommand.SetContainerRootEnabled -> handleSetRoot(command)
-            is InstanceCommand.UpdateEnvironmentProfile -> handleUpdateEnvironmentProfile(command)
-            is InstanceCommand.UpdateSystemAddons -> handleUpdateSystemAddons(command)
-            is InstanceCommand.GrantRootAccess -> handleGrantRoot(command)
-            is InstanceCommand.RevokeRootGrant -> handleRevokeRootGrant(command)
+            is InstanceCommand.InstallApk -> appOps.handleInstallApk(command)
+            is InstanceCommand.RefreshApps -> appOps.handleRefreshApps(command)
+            is InstanceCommand.LaunchApp -> appOps.handleLaunchApp(command)
+            is InstanceCommand.UpdateHardwareShares -> hardwareShares.handleUpdateHardwareShares(command)
+            is InstanceCommand.RevokeAllHardwareShares -> hardwareShares.handleRevokeAllHardwareShares(command)
+            is InstanceCommand.PauseHardwareForBackground -> hardwareShares.handlePauseHardwareForBackground(command)
+            is InstanceCommand.ResumeHardwareAfterForeground -> hardwareShares.handleResumeHardwareAfterForeground(command)
+            is InstanceCommand.SetContainerRootEnabled -> configCoordinator.handleSetRoot(command)
+            is InstanceCommand.UpdateEnvironmentProfile -> configCoordinator.handleUpdateEnvironmentProfile(command)
+            is InstanceCommand.UpdateSystemAddons -> configCoordinator.handleUpdateSystemAddons(command)
+            is InstanceCommand.GrantRootAccess -> configCoordinator.handleGrantRoot(command)
+            is InstanceCommand.RevokeRootGrant -> configCoordinator.handleRevokeRootGrant(command)
         }
-        recentReceipts[command.operationId] = receipt
+        registry.recordReceipt(command.operationId, receipt)
         return receipt
     }
 
@@ -273,44 +257,7 @@ class DefaultInstanceController(
     override fun buildSanitizedReport(
         hostInfo: SanitizedDiagnosticHostInfo,
         instanceId: String?,
-    ): SanitizedDiagnosticReport {
-        val caps = engine.capabilities()
-        val state = instanceId?.takeIf(::isValidInstanceId)?.let { states[it]?.value }
-        val meta = state?.metadata
-        val hwMetrics = hardwareBroker.metricsSnapshot()
-        val maxRel = hwMetrics.values.map { it.maxReleaseDurationMs }.maxOrNull()?.takeIf { it > 0L }
-        val staleDroppedTotal = hwMetrics.values.sumOf { it.staleDroppedCount }
-        return SanitizedDiagnosticReport(
-            appVersion = hostInfo.appVersion,
-            versionCode = hostInfo.versionCode,
-            engineName = caps.engineName,
-            engineVersion = caps.engineVersion,
-            engineCommit = caps.engineCommit,
-            engineCommitShort = caps.engineCommitShort,
-            adapterVersion = caps.adapterVersion,
-            deviceModel = hostInfo.deviceModel,
-            androidRelease = hostInfo.androidRelease,
-            androidBuild = hostInfo.androidBuild,
-            apiLevel = hostInfo.apiLevel,
-            pageSizeKb = hostInfo.pageSizeKb,
-            supportedAbis = hostInfo.supportedAbis,
-            freeStorageMb = hostInfo.freeStorageMb,
-            instanceFormatVersion = meta?.instanceFormatVersion,
-            imageSha256Short = meta?.imageSha256?.take(16),
-            renderer = meta?.renderer,
-            status = state?.status,
-            stage = state?.bootStage,
-            failedStage = state?.lastFailedStage,
-            anonymousRunId = state?.activeRunId?.let(::anonymizeRunId),
-            errorCode = state?.errorCode,
-            bootCount = meta?.bootCount,
-            desktopReadyDurationMs = state?.bootTimings?.desktopReadyDurationMs,
-            activeHardwareShareCount = state?.hardwareShares?.activeChannels()?.size ?: 0,
-            maxHardwareReleaseMs = maxRel,
-            staleHardwareDroppedCount = staleDroppedTotal,
-            containerRootEnabled = state?.containerRootEnabled ?: false,
-        )
-    }
+    ): SanitizedDiagnosticReport = configCoordinator.buildSanitizedReport(hostInfo, instanceId)
 
     override suspend fun rawDebugDiagnostics(instanceId: String): String {
         if (!isValidInstanceId(instanceId)) return ""
@@ -477,10 +424,7 @@ class DefaultInstanceController(
     private suspend fun handleStart(cmd: InstanceCommand.Start): OperationReceipt = coroutineScope {
         // Single-instance admission guard (dev preview runs at most one active or unconfirmed container at a time).
         val conflictId = admissionLock.withLock {
-            val active = states.entries.firstOrNull { (id, flow) ->
-                val s = flow.value
-                id != cmd.instanceId && (s.isActive || s.status == InstanceStatus.STOPPING || s.activeRunId != null)
-            }?.key
+            val active = registry.firstOtherActiveInstanceId(cmd.instanceId)
             val starting = startingInstances.firstOrNull { it != cmd.instanceId }
             val conflict = active ?: starting
             if (conflict == null) {
@@ -606,7 +550,7 @@ class DefaultInstanceController(
                 val id = InstanceId(cmd.instanceId)
                 // Invalidate prior run grants, enforce current foreground status on hardware sharing, and apply persisted root toggle.
                 permissions.invalidateRunGrants(id)
-                val shouldPauseForBg = !hostInForeground.get() && permissions.hardwareSharePolicy(id).activeChannels().isNotEmpty()
+                val shouldPauseForBg = !hardwareShares.isHostInForeground() && permissions.hardwareSharePolicy(id).activeChannels().isNotEmpty()
                 permissions.setHardwarePausedForBackground(id, shouldPauseForBg)
                 permissions.setContainerRootEnabled(id, updatedMeta.containerRootEnabled)
                 bootStartMonotonicNs[cmd.instanceId] = System.nanoTime()
@@ -834,7 +778,7 @@ class DefaultInstanceController(
                     errorCode = EngineErrorCode.BUSY,
                 )
             }
-            if (inFlightInstallRuns.containsKey(cmd.instanceId)) {
+            if (appOps.hasInFlightInstall(cmd.instanceId)) {
                 return@withLock OperationReceipt(
                     cmd.operationId,
                     accepted = false,
@@ -933,490 +877,6 @@ class DefaultInstanceController(
                 )
             }
             OperationReceipt(cmd.operationId, accepted = true)
-        }
-    }
-
-    private suspend fun handleInstallApk(cmd: InstanceCommand.InstallApk): OperationReceipt {
-        val capturedRunId = lockFor(cmd.instanceId).withLock {
-            val current = stateFlowFor(cmd.instanceId).value
-            val runId = current.activeRunId
-            if (!current.isActive || !current.bootCompleted || runId == null || current.status == InstanceStatus.STOPPING) {
-                return OperationReceipt(
-                    cmd.operationId,
-                    accepted = false,
-                    message = "请先等待容器启动完成后再安装 APK",
-                    errorCode = EngineErrorCode.BUSY,
-                )
-            }
-            if (inFlightInstallRuns.putIfAbsent(cmd.instanceId, runId) != null) {
-                return OperationReceipt(
-                    cmd.operationId,
-                    accepted = false,
-                    message = "已有 APK 正在安装中，请等待完成",
-                    errorCode = EngineErrorCode.BUSY,
-                )
-            }
-            runId
-        }
-
-        try {
-            val apkFile = File(cmd.apkPath)
-            if (!apkFile.isFile || !apkFile.canRead()) {
-                return OperationReceipt(
-                    cmd.operationId,
-                    accepted = false,
-                    message = "APK 文件不存在或无法读取",
-                    errorCode = EngineErrorCode.INSTALL_FAILED,
-                )
-            }
-            val id = InstanceId(cmd.instanceId)
-            val result = try {
-                engine.installApk(id, apkFile.absolutePath, cmd.expectedPackageName)
-            } catch (e: Exception) {
-                if (e is CancellationException) throw e
-                return OperationReceipt(
-                    cmd.operationId,
-                    accepted = false,
-                    message = "安装 APK 失败：${e.message}",
-                    errorCode = EngineErrorCode.INSTALL_FAILED,
-                )
-            }
-
-            if (!result.success) {
-                val stillSameRun = lockFor(cmd.instanceId).withLock {
-                    val nowState = stateFlowFor(cmd.instanceId).value
-                    nowState.isActive && nowState.activeRunId == capturedRunId
-                }
-                return if (!stillSameRun) {
-                    OperationReceipt(
-                        cmd.operationId,
-                        accepted = false,
-                        message = "容器在安装期间已停止或重启，本次安装结果已作废",
-                        errorCode = EngineErrorCode.STALE_SESSION,
-                    )
-                } else {
-                    OperationReceipt(
-                        cmd.operationId,
-                        accepted = false,
-                        message = result.message.ifBlank { "容器系统未能完成 APK 安装" },
-                        errorCode = EngineErrorCode.INSTALL_FAILED,
-                    )
-                }
-            }
-
-            val apps = runCatching { engine.listApps(id) }.getOrNull()
-            // Validate run identity after the final async query so a replacement run never receives stale apps or triggers launch.
-            val stillSameRun = lockFor(cmd.instanceId).withLock {
-                val nowState = stateFlowFor(cmd.instanceId).value
-                if (nowState.isActive && nowState.activeRunId == capturedRunId) {
-                    if (apps != null) {
-                        updateState(cmd.instanceId) { it.copy(installedApps = apps) }
-                    }
-                    true
-                } else {
-                    false
-                }
-            }
-            if (!stillSameRun) {
-                return OperationReceipt(
-                    cmd.operationId,
-                    accepted = false,
-                    message = "容器在安装期间已停止或重启，本次安装结果已作废",
-                    errorCode = EngineErrorCode.STALE_SESSION,
-                )
-            }
-            val pkgHint = result.packageName?.let { "（$it）" }.orEmpty()
-            return OperationReceipt(cmd.operationId, accepted = true, message = "APK 安装成功$pkgHint")
-        } finally {
-            inFlightInstallRuns.remove(cmd.instanceId, capturedRunId)
-        }
-    }
-
-    private suspend fun handleRefreshApps(cmd: InstanceCommand.RefreshApps): OperationReceipt {
-        val capturedRunId = lockFor(cmd.instanceId).withLock {
-            val current = stateFlowFor(cmd.instanceId).value
-            val runId = current.activeRunId
-            if (!current.isActive || !current.bootCompleted || runId == null) {
-                return OperationReceipt(
-                    cmd.operationId,
-                    accepted = false,
-                    message = "容器尚未启动完成",
-                    errorCode = EngineErrorCode.BUSY,
-                )
-            }
-            runId
-        }
-        val apps = try {
-            engine.listApps(InstanceId(cmd.instanceId))
-        } catch (e: Exception) {
-            if (e is CancellationException) throw e
-            return OperationReceipt(cmd.operationId, accepted = false, message = "读取容器应用列表失败：${e.message}")
-        }
-        val committed = lockFor(cmd.instanceId).withLock {
-            val current = stateFlowFor(cmd.instanceId).value
-            if (current.isActive && current.activeRunId == capturedRunId) {
-                updateState(cmd.instanceId) { it.copy(installedApps = apps) }
-                true
-            } else {
-                false
-            }
-        }
-        return if (committed) {
-            OperationReceipt(cmd.operationId, accepted = true, message = "已发现 ${apps.size} 个第三方应用")
-        } else {
-            OperationReceipt(
-                cmd.operationId,
-                accepted = false,
-                message = "容器运行状态已变更，应用列表刷新已丢弃",
-                errorCode = EngineErrorCode.STALE_SESSION,
-            )
-        }
-    }
-
-    private suspend fun handleLaunchApp(cmd: InstanceCommand.LaunchApp): OperationReceipt {
-        val current = stateFlowFor(cmd.instanceId).value
-        if (!current.isActive || !current.bootCompleted) {
-            return OperationReceipt(cmd.operationId, accepted = false, message = "容器尚未启动完成", errorCode = EngineErrorCode.BUSY)
-        }
-        if (cmd.expectedRunId != null && current.activeRunId != cmd.expectedRunId) {
-            return OperationReceipt(
-                cmd.operationId,
-                accepted = false,
-                message = "容器已重启，忽略旧运行会话的应用启动请求",
-                errorCode = EngineErrorCode.STALE_SESSION,
-            )
-        }
-        val launched = try {
-            engine.launchApp(InstanceId(cmd.instanceId), cmd.packageName)
-        } catch (e: Exception) {
-            if (e is CancellationException) throw e
-            false
-        }
-        return if (launched) {
-            OperationReceipt(cmd.operationId, accepted = true, message = "已在容器内启动 ${cmd.packageName}")
-        } else {
-            OperationReceipt(cmd.operationId, accepted = false, message = "无法在容器内启动 ${cmd.packageName}")
-        }
-    }
-
-    private suspend fun handleUpdateHardwareShares(cmd: InstanceCommand.UpdateHardwareShares): OperationReceipt {
-        return lockFor(cmd.instanceId).withLock {
-            val id = InstanceId(cmd.instanceId)
-            val previous = permissions.hardwareSharePolicy(id)
-            permissions.updateHardwareSharePolicy(id, cmd.policy)
-            val state = stateFlowFor(cmd.instanceId).value
-            val runId = state.activeRunId
-
-            if (runId != null) {
-                val removed = previous.activeChannels() - cmd.policy.activeChannels()
-                for (ch in removed) {
-                    hardwareBroker.revokeChannel(runId, ch, StopReason.USER_DISABLED)
-                }
-            }
-
-            val finalPolicy = permissions.hardwareSharePolicy(id)
-            if (finalPolicy.activeChannels().isEmpty()) {
-                permissions.setHardwarePausedForBackground(id, false)
-            } else if (!hostInForeground.get()) {
-                // Synchronous background check: queued share updates after onStop() never allow background acquisition.
-                permissions.setHardwarePausedForBackground(id, true)
-                if (runId != null) {
-                    hardwareBroker.revokeAll(runId, StopReason.BACKGROUNDED)
-                }
-            }
-
-            val isPaused = permissions.isHardwarePausedForBackground(id)
-            updateState(cmd.instanceId) {
-                it.copy(
-                    hardwareShares = finalPolicy,
-                    hardwarePausedForBackground = isPaused,
-                    hardwarePausedNotice = if (isPaused) {
-                        it.hardwarePausedNotice ?: "切回后台已暂停真机硬件采集并释放设备，回到前台后请手动恢复或保持关闭。"
-                    } else {
-                        null
-                    },
-                    hardwareMetrics = hardwareBroker.metricsSnapshot(),
-                )
-            }
-            OperationReceipt(cmd.operationId, accepted = true)
-        }
-    }
-
-    private suspend fun handleRevokeAllHardwareShares(cmd: InstanceCommand.RevokeAllHardwareShares): OperationReceipt {
-        return lockFor(cmd.instanceId).withLock {
-            val id = InstanceId(cmd.instanceId)
-            permissions.disableAllHardwareShares(id)
-            stateFlowFor(cmd.instanceId).value.activeRunId?.let { runId ->
-                hardwareBroker.revokeAll(runId, StopReason.USER_DISABLED)
-            }
-            updateState(cmd.instanceId) {
-                it.copy(
-                    hardwareShares = HardwareSharePolicy(),
-                    hardwarePausedForBackground = false,
-                    hardwarePausedNotice = null,
-                    hardwareMetrics = hardwareBroker.metricsSnapshot(),
-                )
-            }
-            OperationReceipt(cmd.operationId, accepted = true, message = "已停止全部真机硬件共享")
-        }
-    }
-
-    private suspend fun handlePauseHardwareForBackground(cmd: InstanceCommand.PauseHardwareForBackground): OperationReceipt {
-        return lockFor(cmd.instanceId).withLock {
-            val id = InstanceId(cmd.instanceId)
-            val state = stateFlowFor(cmd.instanceId).value
-            val runId = state.activeRunId ?: return@withLock OperationReceipt(cmd.operationId, accepted = true)
-            val activeChannels = state.hardwareShares.activeChannels()
-            if (activeChannels.isEmpty()) {
-                return@withLock OperationReceipt(cmd.operationId, accepted = true)
-            }
-            // Authoritatively block all broker opens BEFORE revoking existing sessions so no channel can reopen in background.
-            permissions.setHardwarePausedForBackground(id, true)
-            hardwareBroker.revokeAll(runId, StopReason.BACKGROUNDED)
-            updateState(cmd.instanceId) {
-                it.copy(
-                    hardwarePausedForBackground = true,
-                    hardwarePausedNotice = "切回后台已暂停真机硬件采集并释放设备，回到前台后请手动恢复或保持关闭。",
-                    hardwareMetrics = hardwareBroker.metricsSnapshot(),
-                )
-            }
-            OperationReceipt(cmd.operationId, accepted = true, message = "已暂停后台硬件采集")
-        }
-    }
-
-    private suspend fun handleResumeHardwareAfterForeground(cmd: InstanceCommand.ResumeHardwareAfterForeground): OperationReceipt {
-        return lockFor(cmd.instanceId).withLock {
-            if (!hostInForeground.get()) {
-                return@withLock OperationReceipt(
-                    cmd.operationId,
-                    accepted = false,
-                    message = "当前应用不在前台，无法恢复真机硬件共享",
-                    errorCode = EngineErrorCode.REVOKED,
-                )
-            }
-            val id = InstanceId(cmd.instanceId)
-            permissions.setHardwarePausedForBackground(id, false)
-            updateState(cmd.instanceId) {
-                it.copy(
-                    hardwareShares = permissions.hardwareSharePolicy(id),
-                    hardwarePausedForBackground = false,
-                    hardwarePausedNotice = null,
-                    hardwareMetrics = hardwareBroker.metricsSnapshot(),
-                )
-            }
-            OperationReceipt(cmd.operationId, accepted = true, message = "已恢复真机硬件共享")
-        }
-    }
-
-    private suspend fun handleSetRoot(cmd: InstanceCommand.SetContainerRootEnabled): OperationReceipt {
-        return lockFor(cmd.instanceId).withLock {
-            val id = InstanceId(cmd.instanceId)
-            val current = stateFlowFor(cmd.instanceId).value
-            val instanceDir = resolveInstanceDir(cmd.instanceId)
-            val diskMeta = metadataStore.read(instanceDir)
-            if (diskMeta == null || checkCompatibility(diskMeta, engine.capabilities()) != null) {
-                return@withLock OperationReceipt(
-                    cmd.operationId,
-                    accepted = false,
-                    message = "实例元数据缺失或格式不兼容，已拒绝修改配置并保留原文件",
-                    errorCode = EngineErrorCode.INSTANCE_INCOMPATIBLE,
-                )
-            }
-            val updatedMeta = diskMeta.copy(containerRootEnabled = cmd.enabled)
-            if (instanceDir.isDirectory) {
-                val written = runCatching { metadataStore.writeAtomic(instanceDir, updatedMeta) }
-                if (written.isFailure) {
-                    return@withLock OperationReceipt(
-                        cmd.operationId,
-                        accepted = false,
-                        message = "保存容器 Root 配置失败：${written.exceptionOrNull()?.message}",
-                        errorCode = EngineErrorCode.NO_SPACE,
-                    )
-                }
-            }
-
-            // R04: Enabling Root while running requires restarting the instance before grants take effect.
-            // Disabling Root immediately revokes active grants.
-            val pendingRestart = if (current.isActive) {
-                if (!cmd.enabled) {
-                    permissions.setContainerRootEnabled(id, false)
-                }
-                true
-            } else {
-                permissions.setContainerRootEnabled(id, cmd.enabled)
-                false
-            }
-            val activeRunId = current.activeRunId?.let(::RunId)
-            updateState(cmd.instanceId) {
-                it.copy(
-                    containerRootEnabled = cmd.enabled,
-                    containerRootPendingRestart = pendingRestart,
-                    activeRootGrants = permissions.activeRootGrants(id, activeRunId),
-                    metadata = updatedMeta,
-                )
-            }
-            val msg = when {
-                pendingRestart && cmd.enabled -> "已开启容器内 Root 配置，请重启容器后生效"
-                pendingRestart && !cmd.enabled -> "已关闭容器内 Root 并撤销当前授权，建议重启容器"
-                cmd.enabled -> "已开启容器内 Root 配置（下次启动生效）"
-                else -> "已关闭容器内 Root"
-            }
-            OperationReceipt(cmd.operationId, accepted = true, message = msg)
-        }
-    }
-
-    private suspend fun handleUpdateEnvironmentProfile(cmd: InstanceCommand.UpdateEnvironmentProfile): OperationReceipt {
-        return lockFor(cmd.instanceId).withLock {
-            val current = stateFlowFor(cmd.instanceId).value
-            val instanceDir = resolveInstanceDir(cmd.instanceId)
-            val diskMeta = metadataStore.read(instanceDir)
-            if (diskMeta == null || checkCompatibility(diskMeta, engine.capabilities()) != null) {
-                return@withLock OperationReceipt(
-                    cmd.operationId,
-                    accepted = false,
-                    message = "实例元数据缺失或格式不兼容，已拒绝修改设备环境配置",
-                    errorCode = EngineErrorCode.INSTANCE_INCOMPATIBLE,
-                )
-            }
-            val updatedMeta = diskMeta.copy(environmentProfile = cmd.profile)
-            if (instanceDir.isDirectory) {
-                val written = runCatching { metadataStore.writeAtomic(instanceDir, updatedMeta) }
-                if (written.isFailure) {
-                    return@withLock OperationReceipt(
-                        cmd.operationId,
-                        accepted = false,
-                        message = "保存设备环境配置失败：${written.exceptionOrNull()?.message}",
-                        errorCode = EngineErrorCode.NO_SPACE,
-                    )
-                }
-            }
-            val pendingRestart = current.isActive
-            updateState(cmd.instanceId) {
-                it.copy(
-                    environmentProfile = cmd.profile,
-                    environmentProfilePendingRestart = pendingRestart,
-                    metadata = updatedMeta,
-                )
-            }
-            val msg = if (pendingRestart) {
-                "设备环境配置已保存（重启容器后生效；电池与震动设置即时生效）"
-            } else {
-                "设备环境配置已保存（下次启动容器生效）"
-            }
-            OperationReceipt(cmd.operationId, accepted = true, message = msg)
-        }
-    }
-
-    private suspend fun handleUpdateSystemAddons(cmd: InstanceCommand.UpdateSystemAddons): OperationReceipt {
-        return lockFor(cmd.instanceId).withLock {
-            val current = stateFlowFor(cmd.instanceId).value
-            val instanceDir = resolveInstanceDir(cmd.instanceId)
-            val diskMeta = metadataStore.read(instanceDir)
-            if (diskMeta == null || checkCompatibility(diskMeta, engine.capabilities()) != null) {
-                return@withLock OperationReceipt(
-                    cmd.operationId,
-                    accepted = false,
-                    message = "实例元数据缺失或格式不兼容，已拒绝修改系统组件配置",
-                    errorCode = EngineErrorCode.INSTANCE_INCOMPATIBLE,
-                )
-            }
-            val cleanedAddons = cmd.addons.copy(
-                gappsArchivePath = cmd.addons.gappsArchivePath.trim(),
-                autoInstallApkPaths = cmd.addons.autoInstallApkPaths
-                    .map { it.trim() }
-                    .filter { it.isNotEmpty() }
-                    .distinct(),
-            )
-            val updatedMeta = diskMeta.copy(systemAddons = cleanedAddons)
-            if (instanceDir.isDirectory) {
-                val written = runCatching { metadataStore.writeAtomic(instanceDir, updatedMeta) }
-                if (written.isFailure) {
-                    return@withLock OperationReceipt(
-                        cmd.operationId,
-                        accepted = false,
-                        message = "保存系统组件配置失败：${written.exceptionOrNull()?.message}",
-                        errorCode = EngineErrorCode.NO_SPACE,
-                    )
-                }
-            }
-            val gappsOverlayChanged = current.systemAddons.gappsArchivePath != cleanedAddons.gappsArchivePath ||
-                (cleanedAddons.gappsArchivePath.isNotBlank() &&
-                    current.systemAddons.googleServicesEnabled != cleanedAddons.googleServicesEnabled)
-            val lsposedChanged = current.systemAddons.lsposedEnabled != cleanedAddons.lsposedEnabled
-            val pendingRestart = current.isActive &&
-                (current.systemAddonsPendingRestart || gappsOverlayChanged || lsposedChanged)
-            updateState(cmd.instanceId) {
-                it.copy(
-                    systemAddons = cleanedAddons,
-                    systemAddonsPendingRestart = pendingRestart,
-                    metadata = updatedMeta,
-                )
-            }
-            val msg = when {
-                pendingRestart -> "系统组件配置已保存，重启容器后生效"
-                current.isActive -> "系统组件配置已更新并生效"
-                else -> "系统组件配置已保存（下次启动生效）"
-            }
-            OperationReceipt(cmd.operationId, accepted = true, message = msg)
-        }
-    }
-
-    private suspend fun handleGrantRoot(cmd: InstanceCommand.GrantRootAccess): OperationReceipt {
-        return lockFor(cmd.instanceId).withLock {
-            val id = InstanceId(cmd.instanceId)
-            val current = stateFlowFor(cmd.instanceId).value
-            val runIdStr = current.activeRunId
-            if (!current.isActive || runIdStr == null) {
-                return@withLock OperationReceipt(
-                    cmd.operationId,
-                    accepted = false,
-                    message = "容器未运行，无法授予本次运行 Root 权限",
-                    errorCode = EngineErrorCode.DENIED,
-                )
-            }
-            if (cmd.expectedRunId != null && cmd.expectedRunId != runIdStr) {
-                return@withLock OperationReceipt(
-                    cmd.operationId,
-                    accepted = false,
-                    message = "容器运行会话已变更，本次 Root 授权请求已过期",
-                    errorCode = EngineErrorCode.STALE_SESSION,
-                )
-            }
-            if (!permissions.isContainerRootEnabled(id) || current.containerRootPendingRestart) {
-                return@withLock OperationReceipt(
-                    cmd.operationId,
-                    accepted = false,
-                    message = "请先开启容器内 Root 并重启实例",
-                    errorCode = EngineErrorCode.DENIED,
-                )
-            }
-            permissions.grantRoot(
-                RootGrantRecord(
-                    instanceId = cmd.instanceId,
-                    runId = runIdStr,
-                    packageName = cmd.packageName,
-                    signatureSha256 = cmd.signatureSha256,
-                    containerUid = cmd.containerUid,
-                    scope = cmd.scope,
-                    grantedAtMs = System.currentTimeMillis(),
-                ),
-            )
-            updateState(cmd.instanceId) {
-                it.copy(activeRootGrants = permissions.activeRootGrants(id, RunId(runIdStr)))
-            }
-            OperationReceipt(cmd.operationId, accepted = true, message = "已更新 ${cmd.packageName} 的容器内 Root 策略")
-        }
-    }
-
-    private suspend fun handleRevokeRootGrant(cmd: InstanceCommand.RevokeRootGrant): OperationReceipt {
-        return lockFor(cmd.instanceId).withLock {
-            val id = InstanceId(cmd.instanceId)
-            permissions.revokeRootGrant(id, cmd.packageName, cmd.signatureSha256, cmd.containerUid)
-            val activeRunId = stateFlowFor(cmd.instanceId).value.activeRunId?.let(::RunId)
-            updateState(cmd.instanceId) {
-                it.copy(activeRootGrants = permissions.activeRootGrants(id, activeRunId))
-            }
-            OperationReceipt(cmd.operationId, accepted = true, message = "已撤销 ${cmd.packageName} 的容器内 Root 授权")
         }
     }
 
@@ -1613,64 +1073,21 @@ class DefaultInstanceController(
         }
     }
 
-    private fun checkCompatibility(meta: InstanceMetadata, caps: EngineCapabilities): String? {
-        if (meta.instanceFormatVersion !in caps.supportedInstanceFormats) {
-            return "当前引擎仅支持实例格式 ${caps.supportedInstanceFormats.first}..${caps.supportedInstanceFormats.last}，" +
-                "该实例格式版本为 ${meta.instanceFormatVersion}，原数据已保留且未修改。"
-        }
-        val missingCaps = meta.requiredCapabilities - caps.requiredCapabilities
-        if (missingCaps.isNotEmpty()) {
-            return "当前引擎缺少所需能力：${missingCaps.joinToString()}，原数据已保留。"
-        }
-        if (meta.renderer !in caps.supportedRenderers) {
-            return "缺少必需的 Vulkan GPU 渲染组件，请安装完整版本后重试。"
-        }
-        return null
-    }
+    private fun checkCompatibility(meta: InstanceMetadata, caps: EngineCapabilities): String? =
+        registry.checkCompatibility(meta, caps)
 
-    private fun isValidInstanceId(instanceId: String): Boolean =
-        INSTANCE_ID_REGEX.matches(instanceId) && instanceId != "." && instanceId != ".."
+    private fun isValidInstanceId(instanceId: String): Boolean = registry.isValidInstanceId(instanceId)
 
-    private fun resolveInstanceDir(instanceId: String): File {
-        require(isValidInstanceId(instanceId)) { "Invalid instanceId: $instanceId" }
-        val resolved = File(instancesRootDir, instanceId)
-        val rootCanon = instancesRootDir.toPath().toAbsolutePath().normalize()
-        val resolvedCanon = resolved.toPath().toAbsolutePath().normalize()
-        require(resolvedCanon.parent == rootCanon) { "Resolved path escaped instances root" }
-        return resolved
-    }
+    private fun resolveInstanceDir(instanceId: String): File = registry.resolveInstanceDir(instanceId)
 
-    private fun anonymizeRunId(runId: String): String {
-        val digest = MessageDigest.getInstance("SHA-256").digest(runId.toByteArray(Charsets.UTF_8))
-        return "anon-" + digest.take(4).joinToString("") { "%02x".format(it) }
-    }
+    private fun lockFor(instanceId: String): Mutex = registry.lockFor(instanceId)
 
-    private fun lockFor(instanceId: String): Mutex =
-        locks.computeIfAbsent(instanceId) { Mutex() }
+    private fun stateFlowFor(instanceId: String) = registry.stateFlowFor(instanceId)
 
-    private fun stateFlowFor(instanceId: String): MutableStateFlow<InstanceState> =
-        states.computeIfAbsent(instanceId) { MutableStateFlow(InstanceState(instanceId = instanceId)) }
+    private fun updateState(instanceId: String, transform: (InstanceState) -> InstanceState) =
+        registry.updateState(instanceId, transform)
 
-    private fun updateState(instanceId: String, transform: (InstanceState) -> InstanceState) {
-        synchronized(allStatesLock) {
-            val flow = stateFlowFor(instanceId)
-            flow.value = transform(flow.value)
-            publishAllStatesLocked()
-        }
-    }
-
-    private fun removeState(instanceId: String) {
-        synchronized(allStatesLock) {
-            states.remove(instanceId)
-            publishAllStatesLocked()
-        }
-    }
-
-    private fun publishAllStatesLocked() {
-        allStatesFlow.value = states.values
-            .map { it.value }
-            .sortedByDescending { it.metadata?.createdAtMs ?: 0L }
-    }
+    private fun removeState(instanceId: String) = registry.removeState(instanceId)
 
     private fun InstanceMetadata.toEngineConfig(trustedInstanceDir: File): InstanceConfig = InstanceConfig(
         instanceId = InstanceId(instanceId),
@@ -1684,7 +1101,5 @@ class DefaultInstanceController(
 
     companion object {
         const val METADATA_FILENAME = "opendroid-instance.json"
-        private const val MAX_RECENT_RECEIPTS = 128
-        private val INSTANCE_ID_REGEX = Regex("^[A-Za-z0-9._-]{1,64}$")
     }
 }

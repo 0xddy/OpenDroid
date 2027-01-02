@@ -1,6 +1,7 @@
 package io.opendroid.instance
 
 import io.opendroid.engine.api.BridgeChannel
+import io.opendroid.engine.api.DeviceEnvironmentProfile
 import io.opendroid.engine.api.EngineErrorCode
 import io.opendroid.engine.api.GuestAppInfo
 import io.opendroid.engine.api.HardwareChannelMetrics

@@ -8,10 +8,10 @@ import android.hardware.SensorManager
 import android.os.Build
 import android.telephony.TelephonyManager
 import androidx.core.content.ContextCompat
+import io.opendroid.engine.api.DeviceEnvironmentProfile
+import io.opendroid.engine.api.DeviceProfilePresets
 import io.opendroid.engine.api.HostSensorDescriptor
-import io.opendroid.instance.DeviceEnvironmentProfile
-import io.opendroid.instance.DeviceProfilePresets
-import io.opendroid.instance.ResolvedDeviceEnvironment
+import io.opendroid.engine.api.ResolvedDeviceEnvironment
 import java.util.Locale
 import java.util.TimeZone
 

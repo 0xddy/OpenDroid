@@ -1,5 +1,6 @@
 package io.opendroid.image
 
+import io.opendroid.engine.api.Digests.finishHex as sharedFinishHex
 import java.io.File
 import java.security.MessageDigest
 import kotlin.coroutines.coroutineContext
@@ -20,4 +21,4 @@ internal suspend fun File.sha256Hex(): String {
     return digest.finishHex()
 }
 
-internal fun MessageDigest.finishHex(): String = digest().joinToString("") { "%02x".format(it) }
+internal fun MessageDigest.finishHex(): String = sharedFinishHex()

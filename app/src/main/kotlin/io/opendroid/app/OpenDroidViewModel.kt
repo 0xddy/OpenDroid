@@ -31,11 +31,11 @@ import io.opendroid.image.ImageCompatibility
 import io.opendroid.image.RomDownloadProgress
 import io.opendroid.image.RomDownloader
 import io.opendroid.image.VromInspection
-import io.opendroid.instance.DeviceEnvironmentProfile
-import io.opendroid.instance.DeviceProfilePresets
+import io.opendroid.engine.api.DeviceEnvironmentProfile
+import io.opendroid.engine.api.DeviceProfilePresets
 import io.opendroid.instance.InstanceCommand
 import io.opendroid.instance.InstanceState
-import io.opendroid.instance.ResolvedDeviceEnvironment
+import io.opendroid.engine.api.ResolvedDeviceEnvironment
 import io.opendroid.instance.SystemAddonsConfig
 import io.opendroid.instance.health.ContainerHealthSnapshot
 import io.opendroid.instance.health.ContainerIncident

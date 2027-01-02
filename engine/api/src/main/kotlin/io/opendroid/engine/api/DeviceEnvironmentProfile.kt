@@ -1,4 +1,4 @@
-package io.opendroid.instance
+package io.opendroid.engine.api
 
 import kotlinx.serialization.Serializable
 

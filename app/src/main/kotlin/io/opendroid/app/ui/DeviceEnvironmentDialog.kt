@@ -21,10 +21,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import io.opendroid.app.ui.icons.OpenDroidIcons
-import io.opendroid.instance.DeviceEnvironmentProfile
-import io.opendroid.instance.DeviceProfileMode
-import io.opendroid.instance.DeviceProfilePresets
-import io.opendroid.instance.ResolvedDeviceEnvironment
+import io.opendroid.engine.api.DeviceEnvironmentProfile
+import io.opendroid.engine.api.DeviceProfileMode
+import io.opendroid.engine.api.DeviceProfilePresets
+import io.opendroid.engine.api.ResolvedDeviceEnvironment
 
 @Composable
 internal fun DeviceEnvironmentEditorDialog(

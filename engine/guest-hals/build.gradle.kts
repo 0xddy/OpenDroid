@@ -77,7 +77,7 @@ tasks.named("preBuild") {
 
 dependencies {
     api(project(":engine:api"))
-    api(project(":core:instance-manager"))
+    implementation(project(":core:image-manager"))
 
     testImplementation(libs.junit)
 }

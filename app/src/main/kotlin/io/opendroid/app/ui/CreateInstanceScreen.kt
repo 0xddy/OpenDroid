@@ -69,8 +69,8 @@ import io.opendroid.app.supportsPageSize
 import io.opendroid.app.ui.icons.OpenDroidIcons
 import io.opendroid.app.ui.theme.OpenDroidSemantics
 import io.opendroid.image.BuiltInRomCatalog
-import io.opendroid.instance.DeviceEnvironmentProfile
-import io.opendroid.instance.DeviceProfilePresets
+import io.opendroid.engine.api.DeviceEnvironmentProfile
+import io.opendroid.engine.api.DeviceProfilePresets
 import io.opendroid.runtime.BundledAddonsInfo
 import io.opendroid.runtime.BundledRomInfo
 import java.io.File

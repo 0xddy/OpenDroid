@@ -1,5 +1,6 @@
 package io.opendroid.instance
 
+import io.opendroid.engine.api.AtomicFiles
 import java.io.File
 import java.io.IOException
 import java.nio.file.FileVisitResult
@@ -49,22 +50,9 @@ internal class InstanceMetadataStore(
         if (!instanceDir.isDirectory && !instanceDir.mkdirs()) {
             throw IOException("无法创建实例目录：${instanceDir.name}")
         }
-        val tmp = File(instanceDir, "$metadataFilename.${UUID.randomUUID()}.tmp")
-        val target = metadataFile(instanceDir)
         try {
-            tmp.writeText(json.encodeToString(meta), Charsets.UTF_8)
-            try {
-                Files.move(
-                    tmp.toPath(),
-                    target.toPath(),
-                    StandardCopyOption.REPLACE_EXISTING,
-                    StandardCopyOption.ATOMIC_MOVE,
-                )
-            } catch (_: Exception) {
-                Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
-            }
+            AtomicFiles.writeText(metadataFile(instanceDir), json.encodeToString(meta))
         } catch (e: Exception) {
-            runCatching { Files.deleteIfExists(tmp.toPath()) }
             if (e is IOException) throw e
             throw IOException("写入实例元数据失败：${e.message}", e)
         }
